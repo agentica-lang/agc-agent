@@ -646,6 +646,8 @@ end
 def retained_child(host: Spec.Host, id: String) -> Result[Protocol.Session]
   case host.snapshot.call(id)
     ok(session) -> ok(session)
+    error(e) if e.kind == Protocol.KIND_SESSION_UNAVAILABLE ->
+      error("subagent #{id} cannot be loaded (its folder may be gone); delete it with agent_delete and start again")
     error(e) -> error("subagent #{id} is gone: #{e.message}")
   end
 end

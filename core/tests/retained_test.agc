@@ -675,6 +675,10 @@ def test_missing_folder_retained_child_can_be_deleted_after_restart() -> Result[
       # Before delete, `agent_list` still shows the missing-folder child.
       before = try tools.list.run.call(parent_ctx, try JSON.parse("{}"))
       try Test.assert(before.include?(child), "missing-folder child absent before delete: #{before}")
+      # Sending to the unloaded missing-folder child is refused with guidance to `agent_delete`.
+      sent = tools.send.run.call(parent_ctx, try JSON.parse("{\"id\": \"#{child}\", \"text\": \"Ping.\"}"))
+      try Test.assert(not sent.ok?, "send to missing-folder child succeeded: #{sent}")
+      try Test.assert(message_of(sent).include?("agent_delete"), "unexpected send refusal: #{sent}")
       # A stranger cannot delete another parent's missing-folder child, and neither can a session delete itself.
       denied = tools.delete.run.call(stranger_ctx, try JSON.parse("{\"id\": \"#{child}\"}"))
       try Test.assert(not denied.ok?, "stranger deleted missing-folder child: #{denied}")
