@@ -141,6 +141,56 @@ def competing_resumes_share_one_live_turn() -> Result[Void]
   end
 end
 
+# A live child without `retain` is not listed: `agent_list` names no child the parent did not retain, while
+# `agent_send` still reaches the live child. Dropping the retained filter lists it, so this test closes that mutant.
+def test_a_live_child_without_retain_is_not_listed() -> Result[Void]
+  calls: Channel[Core.Call] = Channel.new(4)
+  replies = ["spawn.sse", "text.sse", "text.sse@hold", "text.sse", "text.sse"]
+  setup = H.Setup(replies: replies, registry: some(with_spawn(calls)), approvals: false)
+  H.using(setup) do |h|
+    parent = try H.new_session(h)
+    a = try H.subscribe(h, parent)
+    _ = try H.send(h, parent, "Ping.")
+    a = try H.until(a, Protocol.EventKind.TurnFinished)
+    H.close(a)
+    _ = try H.next_request(h)
+    _ = try H.next_request(h)
+    host = try host_of(calls)
+    tools = retained_tools()
+    ctx = retained_ctx(host, parent, h.work)
+    started = try tools.agent.run.call(
+      ctx,
+      try JSON.parse("{\"tasks\": [{\"prompt\": \"Say hi.\"}], \"wait\": false}"),
+    )
+
+    child = started.split("\n")[0].split(" ")[0]
+    # Not retained, not listed: neither the handle nor `agent_list` names it.
+    try Test.eq(try host.retained.call(), [])
+    listed = try tools.list.run.call(ctx, try JSON.parse("{}"))
+    try Test.eq(listed, "no retained subagents")
+    # But it still runs: a send queues into its held turn, which answers after the release.
+    first = try host.send.call(child, "First.")
+    try Test.assert(not first.turn_id.empty?, "the send to the live child started no turn")
+    c = try H.subscribe(h, child)
+    p = try H.subscribe(h, parent)
+    H.release(h)
+    c = try H.until(c, Protocol.EventKind.TurnFinished)
+    H.close(c)
+    said = (try H.session(h, child)).history.map { |m| m.text }.join("\n")
+    try Test.assert(said.include?("First."), "the turn lost the send")
+    try Test.assert(said.include?(ANSWER), "the turn gave no answer")
+    # Still not listed after its answer, and every model request is drained with the parent's wake turn.
+    again = try tools.list.run.call(ctx, try JSON.parse("{}"))
+    try Test.eq(again, "no retained subagents")
+    p = try H.until(p, Protocol.EventKind.TurnFinished)
+    H.close(p)
+    held = try H.next_request(h)
+    _ = try H.next_request(h)
+    _ = try H.next_request(h)
+    Test.assert(held.body.include?("Say hi."), "the child's first request lost its prompt")
+  end
+end
+
 # A stranger's handle reaches no retained child: every function that names one is not found, while the parent's own
 # handle lists, reads and resumes it.
 def test_a_stranger_is_not_found_on_a_retained_child() -> Result[Void]
