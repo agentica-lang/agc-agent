@@ -377,12 +377,16 @@ def test_child_request_hides_subagent_tools() -> Result[Void]
       try Test.assert(offered.include?("agent"), "the parent request hides agent: #{offered.join(", ")}")
       try Test.assert(offered.include?("agent_send"), "the parent request hides agent_send")
       try Test.assert(offered.include?("agent_stop"), "the parent request hides agent_stop")
+      try Test.assert(offered.include?("agent_list"), "the parent request hides agent_list")
+      try Test.assert(offered.include?("agent_delete"), "the parent request hides agent_delete")
     end
 
     child_tools = tool_names(children[0].body)
     try Test.assert(not child_tools.include?("agent"), "the child request offers agent: #{child_tools.join(", ")}")
     try Test.assert(not child_tools.include?("agent_send"), "the child request offers agent_send")
     try Test.assert(not child_tools.include?("agent_stop"), "the child request offers agent_stop")
+    try Test.assert(not child_tools.include?("agent_list"), "the child request offers agent_list")
+    try Test.assert(not child_tools.include?("agent_delete"), "the child request offers agent_delete")
     Test.assert(not child_tools.empty?, "the child request offers no tools at all")
   end
 end

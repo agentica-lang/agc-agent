@@ -611,13 +611,12 @@ def handle(registry: Registry, msg: Msg) -> Actor.Step[Registry]
       case ended(found[0])
         ok(entry) ->
           removed = Store.remove(entry.file)
-
-          Actor.reply(reply, removed)
           sessions = registry.sessions.map { |e| replaced(e, entry) }
           if removed.ok?
             sessions = without_session(registry.with(sessions: sessions), entry, "deleted")
           end
 
+          Actor.reply(reply, removed)
           Actor.continue(registry.with(sessions: sessions))
         error(e) ->
           Actor.reply(reply, error(e))
@@ -762,6 +761,7 @@ def open_session(
   wakes: ATS[String, String] = ATS.new()
   names: ATS[String, String] = ATS.new()
   locks: ATS[String, Bool] = ATS.new()
+  resuming: ATS[String, Bool] = ATS.new()
   wanted: ATS[String, Bool] = ATS.new()
 
   header = Store.Header(
@@ -805,6 +805,7 @@ def open_session(
       wakes,
       names,
       locks,
+      resuming,
       saving,
     ),
   )
@@ -872,6 +873,7 @@ def read(options: Config.Options, listed: Entry, at: Address[Msg]) -> Result[Loa
   wakes: ATS[String, String] = ATS.new()
   names: ATS[String, String] = ATS.new()
   locks: ATS[String, Bool] = ATS.new()
+  resuming: ATS[String, Bool] = ATS.new()
   wanted: ATS[String, Bool] = ATS.new()
   saving = Agents.Saving(port: none, wanted: wanted)
   if saved.header.parent.none?
@@ -891,6 +893,7 @@ def read(options: Config.Options, listed: Entry, at: Address[Msg]) -> Result[Loa
       wakes,
       names,
       locks,
+      resuming,
       saving,
     ),
   )
@@ -1016,22 +1019,12 @@ def entry(
     skills: skill_names(options, context.root, prompt.catalog),
     parent: header.parent,
     parent_at: parent_at,
+    ceiling: ceiling,
     wakes_max: options.wakes_max,
   )
 
   setup = SessionActor.switched(base, endpoint).with(model: header.model, refused: refusal(options, provider))
   setup = SessionActor.applied(setup, profiles_of(options, context.root), profile)
-  for name in option_list(ceiling)
-    setup = setup.with(shows: narrowed(setup.shows, ceiling_shows(profiles_of(options, context.root), name)))
-  end
-
-  for _ in option_list(header.parent)
-    setup = setup.with(shows: without_agents(setup.shows))
-  end
-
-  for _ in option_list(parent_at)
-    setup = setup.with(shows: without_agents(setup.shows))
-  end
 
   # Before the actor starts: a restore can end a cut turn with events of its own.
   started = lifecycle(header, "session_started", {"new": JSON.from(saved.none?), "parent": JSON.from(header.parent)})
@@ -1288,7 +1281,27 @@ def load_sessions(options: Config.Options, store: Store.Port) -> List[Entry]
     end
   end
 
-  sorted = listed.sort_by { |one| one.header.id }.sort_by { |one| one.header.created_ms }
+  ids = listed.map { |one| one.header.id }
+  kept: List[Listed] = []
+  for one in listed
+    orphan = false
+    for parent in option_list(one.header.parent)
+      if not ids.include?(parent)
+        orphan = true
+        Logger.warning("orphan child session #{one.header.id} (parent #{parent} is gone): removing")
+        case Store.remove(one.file)
+          ok(_) -> nil
+          error(e) -> Logger.warning("orphan child session #{one.header.id} was not removed: #{e.message}")
+        end
+      end
+    end
+
+    if not orphan
+      kept = kept.push(one)
+    end
+  end
+
+  sorted = kept.sort_by { |one| one.header.id }.sort_by { |one| one.header.created_ms }
   sorted.map { |one|
     Entry(summary: summary_of(options, one.header), header: one.header, file: one.file, session: none)
   }
@@ -1419,6 +1432,7 @@ def agents_late(
   wakes: ATS[String, String],
   names: ATS[String, String],
   locks: ATS[String, Bool],
+  resuming: ATS[String, Bool],
   saving: Agents.Saving,
 ) -> Optional[Fn[String, List[Tools.Tool]]]
   for _ in option_list(parent)
@@ -1427,7 +1441,10 @@ def agents_late(
 
   roster = -> { agent_roster(options, root, provider, model) }
   limits = Agents.Limits(max: options.subagents_max, timeout_ms: options.subagent_timeout_ms)
-  with_agents = ->(_root: String) { Agents.tools(roster, limits, turns, waits, wakes, names, locks, saving) }
+  with_agents = ->(_root: String) {
+    Agents.tools(roster, limits, turns, waits, wakes, names, locks, saving, options.trusted, some(resuming))
+  }
+
   case existing
     some(given) -> some(->(dir: String) { given.call(dir) + with_agents.call(dir) })
     none -> some(with_agents)
@@ -1593,38 +1610,6 @@ def ceiling_of(sessions: List[Entry], parent: Optional[String]) -> Optional[Stri
   none
 end
 
-# The tools `name` shows the model: none shown when it does not load.
-def ceiling_shows(loaded: Profiles.Loaded, name: String) -> Fn[String, Bool]
-  case Profiles.find(loaded, name)
-    ok(found) -> ->(tool: String) { Profiles.exposes?(found, tool) }
-    error(_) -> ->(_tool: String) { false }
-  end
-end
-
-# The tools both `shows` and `ceiling` show: a child is never wider than its parent, and it never shows the
-# subagent tools, which cannot start a grandchild.
-def narrowed(shows: Optional[Fn[String, Bool]], ceiling: Fn[String, Bool]) -> Optional[Fn[String, Bool]]
-  case shows
-    some(own) -> some(->(tool: String) { own.call(tool) and ceiling.call(tool) and without_agent?(tool) })
-    none -> some(->(tool: String) { ceiling.call(tool) and without_agent?(tool) })
-  end
-end
-
-# A child never shows the subagent tools, even with no ceiling to narrow it.
-def without_agents(shows: Optional[Fn[String, Bool]]) -> Optional[Fn[String, Bool]]
-  case shows
-    some(own) -> some(->(tool: String) { own.call(tool) and without_agent?(tool) })
-    none -> some(->(tool: String) { without_agent?(tool) })
-  end
-end
-
-def without_agent?(tool: String) -> Bool
-  return false if tool == "agent" or tool == "agent_send" or tool == "agent_stop"
-  return false if tool == "agent_list" or tool == "agent_delete"
-
-  true
-end
-
 # The handle of the session of `header` on itself and its children (`Core.Host`), through the registry at `at`.
 def host_of(at: Address[Msg], options: Config.Options, header: Store.Header) -> Extensions.Host
   reach = Reach(at: at, session: header.id, parent: header.parent)
@@ -1736,7 +1721,16 @@ def host_send(reach: Reach, id: String, text: String) -> Result[Protocol.Message
     return SessionActor.wake(try find_at(reach.at, id), text, "child:#{reach.session}") if id == parent
   end
 
-  SessionActor.send(try child_at(reach, id), text)
+  child = try child_at(reach, id)
+  parent = try SessionActor.snapshot(try find_at(reach.at, reach.session))
+  if parent.confine
+    seen = try SessionActor.snapshot(child)
+    if not seen.confine
+      try SessionActor.update(child, Protocol.UpdateSession(confine: some(true)))
+    end
+  end
+
+  SessionActor.send(child, text)
 end
 
 def host_stop(reach: Reach, id: String) -> Result[Bool] = SessionActor.stop(try child_at(reach, id), none)

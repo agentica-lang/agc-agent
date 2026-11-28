@@ -93,7 +93,10 @@ def tools(
   names: ATS[String, String],
   locks: ATS[String, Bool],
   saving: Saving,
+  trusted: List[String] = [],
+  resuming: Optional[ATS[String, Bool]] = none,
 ) -> List[Spec.Tool]
+  gate = resuming.unwrap_or(ATS.new())
   [
     Spec.Tool(
       name: AGENT,
@@ -118,7 +121,7 @@ def tools(
       input_schema: JSON.schema(SendArgs),
       asks: false,
       run: ->(ctx: Spec.Context, input: JSON.Value) {
-        run_send(ctx, input, limits, turns, waits, wakes, names, locks, saving)
+        run_send(ctx, input, limits, turns, waits, wakes, names, locks, saving, trusted, gate)
       },
       target: ->(_ctx: Spec.Context, input: JSON.Value) { ok(send_target(input)) },
     ),
@@ -363,6 +366,8 @@ def run_send(
   names: ATS[String, String],
   locks: ATS[String, Bool],
   saving: Saving,
+  trusted: List[String],
+  resuming: ATS[String, Bool],
 ) -> Result[String]
   args = try Spec.args(input, SendArgs.codec)
   return error("agent_send needs some text") if args.text.strip.empty?
@@ -371,15 +376,30 @@ def run_send(
   own = try need_session(ctx, SEND)
   return error("agent_send takes a subagent id, not the session's own") if args.id == own
 
-  if (try host.retained.call()).include?(args.id)
-    try resume_allowed(host, own, args.id, ctx)
+  retained = (try host.retained.call()).include?(args.id)
+  if retained
+    if not resuming.put_new(args.id, true)
+      return error("subagent #{args.id} is running; wait for its answer or stop it with agent_stop first")
+    end
+
+    case resume_allowed(host, own, args.id, trusted)
+      ok(_) -> nil
+      error(e) ->
+        resuming.delete(args.id)
+        return error(e)
+    end
+
+    if limits.max > 0 and live_count(host, turns, wakes, saving) >= limits.max
+      resuming.delete(args.id)
+      return error(capped(limits.max))
+    end
   end
 
   store = gated(ctx, saving)
   if args.wait.unwrap_or(true)
-    send_waiting(host, own, args, limits, turns, waits, wakes, names, locks, store)
+    send_waiting(host, own, args, limits, turns, waits, wakes, names, locks, store, retained, resuming)
   else
-    send_async(host, own, args, turns, waits, wakes, names, locks, store)
+    send_async(host, own, args, turns, waits, wakes, names, locks, store, retained, resuming)
   end
 end
 
@@ -470,10 +490,8 @@ def child_state(child: Protocol.Session) -> String
     return "running"
   end
 
-  for message in child.history.reverse()
-    for stop in option_list(message.stop)
-      return "idle" if stop.stop_reason == Protocol.StopReason.EndTurn
-
+  if not child.history.empty?
+    for stop in option_list(child.history.last.stop)
       return "interrupted (#{Protocol.stop_reason_name(stop.stop_reason)})"
     end
   end
@@ -551,27 +569,36 @@ end
 ## must still exist, and it must not escape the parent's current confinement or trust. Anything else is refused
 ## before any message is sent: no folder is recreated, no turn is restarted, and no unfinished tool call is replayed.
 ## A child gone since, a stranger's id and the session itself are refused exactly as the handle refuses them.
-def resume_allowed(host: Spec.Host, own: String, id: String, ctx: Spec.Context) -> Result[Void]
+def resume_allowed(host: Spec.Host, own: String, id: String, trusted: List[String]) -> Result[Void]
   child = try retained_child(host, id)
 
   for _ in option_list(child.turn_id)
     return error("subagent #{id} is running; wait for its answer or stop it with agent_stop first")
   end
 
-  if not File.stat(child.cwd).ok?
-    return error("subagent #{id}'s folder #{child.cwd} is gone; delete it with agent_delete and start again")
+  opened_child = case Sandbox.open(child.cwd)
+    ok(real) -> ok(real)
+    error(_) -> error("subagent #{id}'s folder #{child.cwd} is gone; delete it with agent_delete and start again")
   end
 
+  real_child = try opened_child
+
   parent = try host.snapshot.call(own)
-  if child.cwd != parent.cwd and parent.confine
+  opened_parent = case Sandbox.open(parent.cwd)
+    ok(real) -> ok(real)
+    error(e) -> error("session folder #{parent.cwd} cannot be opened: #{e.message}")
+  end
+
+  real_parent = try opened_parent
+
+  if parent.confine and not Sandbox.inside?(real_parent, real_child)
     return error(
       "subagent #{id} works in #{child.cwd}, outside this confined session's folder; " +
       "delete it with agent_delete and start again",
     )
   end
 
-  dirs = ctx.env.call("FINN_TRUSTED_DIRS").unwrap_or("").split(":").select { |dir| dir != "" }
-  if Sandbox.trusted?(dirs, child.cwd) and not Sandbox.trusted?(dirs, parent.cwd)
+  if Sandbox.trusted?(trusted, real_child) and not Sandbox.trusted?(trusted, real_parent)
     return error(
       "subagent #{id} works in trusted #{child.cwd}, outside this session's trust; " +
       "delete it with agent_delete and start again",
@@ -960,6 +987,8 @@ def send_waiting(
   names: ATS[String, String],
   locks: ATS[String, Bool],
   saving: Saving,
+  retained: Bool,
+  resuming: ATS[String, Bool],
 ) -> Result[String]
   done: Channel[Heard] = Channel.new(4)
   addr = done.address
@@ -972,12 +1001,22 @@ def send_waiting(
   end
 
   case ensure_watch(host, id, turns, waits, wakes, names, locks, saving)
-    error(e) -> return error(e.message)
+    error(e) ->
+      if retained
+        resuming.delete(id)
+      end
+
+      return error(e.message)
     ok(_) -> nil
   end
 
   waits.put(id, addr)
-  case host.send.call(id, args.text)
+  sent = host.send.call(id, args.text)
+  if retained
+    resuming.delete(id)
+  end
+
+  case sent
     error(e) ->
       forget(turns, waits, wakes, saving, id)
       return error(e.message)
@@ -1042,12 +1081,18 @@ def send_async(
   names: ATS[String, String],
   locks: ATS[String, Bool],
   saving: Saving,
+  retained: Bool,
+  resuming: ATS[String, Bool],
 ) -> Result[String]
   id = args.id
   # The wake is owed before the send runs, unless a waiter with a running turn owns the child's answer already.
   claim = claim_wake(host, id, own, waits, wakes)
   case ensure_watch(host, id, turns, waits, wakes, names, locks, saving)
     error(e) ->
+      if retained
+        resuming.delete(id)
+      end
+
       if not claim.contended
         abandon_wake(wakes, id, claim.prior)
       end
@@ -1056,7 +1101,12 @@ def send_async(
     ok(_) -> nil
   end
 
-  case send_turn(host, id, args.text)
+  sent = send_turn(host, id, args.text)
+  if retained
+    resuming.delete(id)
+  end
+
+  case sent
     error(e) ->
       if not claim.contended
         abandon_wake(wakes, id, claim.prior)

@@ -296,6 +296,9 @@ def test_an_interrupted_retained_child_does_not_replay_its_tool() -> Result[Void
       resumed = try tools.send.run.call(ctx, try JSON.parse("{\"id\": \"#{child}\", \"text\": \"Again.\"}"))
       try Test.assert(resumed.include?("end_turn"), "the resumed turn did not end: #{clipped(resumed)}")
       try Test.assert(resumed.include?(ANSWER), "the resumed turn did not answer: #{clipped(resumed)}")
+      after_resume = try tools.list.run.call(ctx, try JSON.parse("{}"))
+      try Test.assert(after_resume.include?("#{child} idle "), "resumed child stayed interrupted: #{after_resume}")
+      try Test.assert(not after_resume.include?("interrupted"), "resumed child still interrupted: #{after_resume}")
       asked = (try H.next_request(r)).body
       try Test.assert(asked.include?("Say hi."), "the model lost the prior prompt")
       try Test.assert(asked.include?("Again."), "the model lost the follow-up")
@@ -378,8 +381,9 @@ def test_resume_refuses_a_confined_or_untrusted_escape() -> Result[Void]
   untrusted = retained_rig(
     ["kept"],
     ->(id: String) { ok(idle_session(id).with(cwd: "/tmp")) },
-    ->(_name: String) { ok("/tmp") },
-    idle_session("parent").with(cwd: "/gone-xyz-untrusted"),
+    ->(_name: String) { error("no env") },
+    idle_session("parent").with(cwd: "/"),
+    ["/tmp"],
   )
 
   moving = untrusted.send.run.call(untrusted.ctx, try JSON.parse("{\"id\": \"kept\", \"text\": \"Again.\"}"))
@@ -399,6 +403,252 @@ def test_resume_refuses_a_confined_or_untrusted_escape() -> Result[Void]
   Test.assert(message_of(denied).include?("no child session"), "a stranger's id resumes: #{denied}")
 end
 
+# Confinement on retained-child resume: a valid subdirectory of a confined parent can resume, a regular file or a
+# symlink retargeted outside the parent is refused, and a parent that became confined propagates `confine: true`
+# onto the child before sending.
+def test_resume_confines_subdir_file_symlink_and_propagates_confine() -> Result[Void]
+  calls: Channel[Core.Call] = Channel.new(4)
+  replies = ["spawn.sse", "text.sse", "text.sse", "text.sse", "text.sse", "text.sse"]
+  setup = H.Setup(replies: replies, registry: some(with_spawn(calls)), approvals: false)
+  H.using(setup) do |h|
+    try Dir.mkdir("#{h.work}/sub")
+    try File.write_text("#{h.work}/file.txt", "not a dir\n")
+    try symlink(h.base, "#{h.work}/escape_link")
+    parent = try H.new_session(h)
+    host = try host_of_after(h, parent, calls)
+    tools = retained_tools()
+    ctx = retained_ctx(host, parent, h.work)
+    # Create two retained children while parent is unconfined: one in a valid subdir, one in parent's own folder.
+    sub_id = try host.create.call(Core.NewChild(cwd: some("#{h.work}/sub"), retain: some(true)))
+    same_id = try host.create.call(Core.NewChild(retain: some(true)))
+    try Test.eq((try host.snapshot.call(sub_id)).confine, false)
+    # Now confine the parent via PATCH.
+    change = Protocol.encode_update_session(Protocol.UpdateSession(confine: some(true)))
+    try Test.eq((try H.call(h, "PATCH", Protocol.session_path(parent), change, H.auth(h))).status, 200)
+    # A valid subdirectory of the confined parent must resume and inherit `confine: true`.
+    resumed_sub = try tools.send.run.call(ctx, try JSON.parse("{\"id\": \"#{sub_id}\", \"text\": \"In sub.\"}"))
+    try Test.assert(resumed_sub.include?(ANSWER), "confined subdir did not resume: #{resumed_sub}")
+    try Test.eq((try host.snapshot.call(sub_id)).confine, true)
+    # Same-folder child also gets `confine: true` propagated on resume.
+    resumed_same = try tools.send.run.call(ctx, try JSON.parse("{\"id\": \"#{same_id}\", \"text\": \"In root.\"}"))
+    try Test.assert(resumed_same.include?(ANSWER), "confined root child did not resume: #{resumed_same}")
+    try Test.eq((try host.snapshot.call(same_id)).confine, true)
+    # A regular file is not a folder: refused.
+    as_file = retained_rig(
+      ["kept"],
+      ->(id: String) { ok(idle_session(id).with(cwd: "#{h.work}/file.txt")) },
+      ->(_name: String) { error("no env") },
+      idle_session("parent").with(cwd: h.work, confine: true),
+    )
+
+    bad_file = as_file.send.run.call(as_file.ctx, try JSON.parse("{\"id\": \"kept\", \"text\": \"Hi.\"}"))
+    try Test.assert(message_of(bad_file).include?("is gone"), "a regular file resumed: #{bad_file}")
+    # A symlink retargeted outside the confined parent is refused.
+    as_link = retained_rig(
+      ["kept"],
+      ->(id: String) { ok(idle_session(id).with(cwd: "#{h.work}/escape_link")) },
+      ->(_name: String) { error("no env") },
+      idle_session("parent").with(cwd: h.work, confine: true),
+    )
+
+    bad_link = as_link.send.run.call(as_link.ctx, try JSON.parse("{\"id\": \"kept\", \"text\": \"Hi.\"}"))
+    Test.assert(
+      message_of(bad_link).include?("outside this confined session's folder"),
+      "a retargeted symlink resumed: #{bad_link}",
+    )
+  end
+end
+
+# A child's tool ceiling survives creation with a profile that sets `thinking:`/`model:`, parent profile `PATCH`,
+# `/reload`, and server restart.
+def test_retained_child_tool_ceiling_survives_patch_reload_and_restart() -> Result[Void]
+  calls: Channel[Core.Call] = Channel.new(4)
+  replies = ["spawn.sse", "text.sse", "text.sse", "text.sse", "spawn.sse", "text.sse", "text.sse"]
+  setup = H.Setup(replies: replies, registry: some(with_spawn(calls)), approvals: false, profiles: true)
+  H.using(setup) do |h|
+    dir = "#{h.base}/config/finn/profiles"
+    try write_file("#{dir}/reader.md", "---\ntools_deny: [write_file]\n---\n")
+    try write_file("#{dir}/writer.md", "---\ntools_allow: [write_file, spawn]\nthinking: low\n---\n")
+    parent = try H.new_session_in(h, h.work, profile: some("reader"))
+    host = try host_of_after(h, parent, calls)
+    _ = try H.next_request(h)
+    _ = try H.next_request(h)
+    child = try host.create.call(Core.NewChild(profile: some("writer"), retain: some(true)))
+    tools = retained_tools()
+    ctx = retained_ctx(host, parent, h.work)
+    # First turn after creation (profile with `thinking: low` ran `SessionActor.update`).
+    _ = try tools.send.run.call(ctx, try JSON.parse("{\"id\": \"#{child}\", \"text\": \"Turn 1.\"}"))
+    first = tool_names((try H.next_request(h)).body)
+    try Test.eq([first.include?("spawn"), first.include?("write_file")], [true, false])
+    # Widen parent via PATCH and run `/reload`: child's ceiling must stay enforced.
+    widen = Protocol.encode_update_session(Protocol.UpdateSession(profile: some("build")))
+    try Test.eq((try H.call(h, "PATCH", Protocol.session_path(parent), widen, H.auth(h))).status, 200)
+    try Test.eq((try H.post(h, Protocol.RELOAD_PATH, "")).status, 200)
+    _ = try tools.send.run.call(ctx, try JSON.parse("{\"id\": \"#{child}\", \"text\": \"Turn 2.\"}"))
+    second = tool_names((try H.next_request(h)).body)
+    try Test.eq([second.include?("spawn"), second.include?("write_file")], [true, false])
+    # Restart server: child's ceiling must still hold.
+    after_calls: Channel[Core.Call] = Channel.new(4)
+    post = H.Setup(replies: replies, registry: some(with_spawn(after_calls)), approvals: false, profiles: true)
+    H.restarted(h, post, "") do |r|
+      after_host = try host_of_after(r, parent, after_calls)
+      _ = try H.next_request(r)
+      _ = try H.next_request(r)
+      after_tools = retained_tools()
+      after_ctx = retained_ctx(after_host, parent, r.work)
+      _ = try after_tools.send.run.call(after_ctx, try JSON.parse("{\"id\": \"#{child}\", \"text\": \"Turn 3.\"}"))
+      third = tool_names((try H.next_request(r)).body)
+      Test.eq([third.include?("spawn"), third.include?("write_file")], [true, false])
+    end
+  end
+end
+
+# Two concurrent `agent_send` calls on an idle retained child cannot both pass `resume_allowed`: one starts the
+# held turn and the second is refused immediately with `"is running"`, before the held reply is released.
+def test_concurrent_agent_send_on_idle_retained_child_refuses_second_immediately() -> Result[Void]
+  calls: Channel[Core.Call] = Channel.new(4)
+  replies = ["spawn.sse", "text.sse", "text.sse@hold"]
+  setup = H.Setup(replies: replies, registry: some(with_spawn(calls)), approvals: false)
+  H.using(setup) do |h|
+    parent = try H.new_session(h)
+    host = try host_of_after(h, parent, calls)
+    tools = retained_tools()
+    ctx = retained_ctx(host, parent, h.work)
+    child = try host.create.call(Core.NewChild(retain: some(true)))
+    results: Channel[Result[String]] = Channel.new(2)
+    payload = try JSON.parse("{\"id\": \"#{child}\", \"text\": \"Go.\"}")
+    t1 = Task.spawn(-> { _ = results.send(tools.send.run.call(ctx, payload), 5000) })
+    t2 = Task.spawn(-> { _ = results.send(tools.send.run.call(ctx, payload), 5000) })
+    # The loser must be refused immediately while the winner is still blocked on the held model reply.
+    loser = try results.recv(3000)
+    try Test.assert(not loser.ok?, "the second concurrent send was not refused: #{loser}")
+    try Test.assert(message_of(loser).include?("is running"), "unexpected refusal: #{loser}")
+    H.release(h)
+    winner = try results.recv(5000)
+    Task.await(t1)
+    Task.await(t2)
+    Test.assert(winner.unwrap_or("").include?(ANSWER), "the winning send got no answer: #{winner}")
+  end
+end
+
+# Resuming an idle retained child enforces `FINN_SUBAGENTS_MAX` (`limits.max`): while another child holds the cap,
+# resuming the retained child is refused, and once the slot frees it succeeds.
+def test_resume_respects_subagents_max_cap() -> Result[Void]
+  calls: Channel[Core.Call] = Channel.new(4)
+  replies = ["spawn.sse", "text.sse", "text.sse@hold", "text.sse", "text.sse"]
+  setup = H.Setup(replies: replies, registry: some(with_spawn(calls)), approvals: false, max_rounds: some(1))
+  H.using(setup) do |h|
+    parent = try H.new_session(h)
+    host = try host_of_after(h, parent, calls)
+    tools = retained_tools(some(Agents.Limits(max: 1, timeout_ms: 0)))
+    ctx = retained_ctx(host, parent, h.work)
+    idle_child = try host.create.call(Core.NewChild(retain: some(true)))
+    # Start one async child holding the single slot.
+    started = try tools.agent.run.call(ctx, try JSON.parse("{\"tasks\": [{\"prompt\": \"Hold.\"}], \"wait\": false}"))
+
+    running_child = started.split("\n")[0].split(" ")[0]
+    refused = tools.send.run.call(ctx, try JSON.parse("{\"id\": \"#{idle_child}\", \"text\": \"Resume.\"}"))
+    try Test.assert(not refused.ok?, "capped resume succeeded: #{refused}")
+    try Test.assert(message_of(refused).include?("at most 1 subagents"), "unexpected cap message: #{refused}")
+    # Release the running child, wait for it to finish, then resume succeeds.
+    c = try H.subscribe(h, running_child)
+    p = try H.subscribe(h, parent)
+    H.release(h)
+    c = try H.until(c, Protocol.EventKind.TurnFinished)
+    H.close(c)
+    p = try H.until(p, Protocol.EventKind.TurnFinished)
+    H.close(p)
+    resumed = try tools.send.run.call(ctx, try JSON.parse("{\"id\": \"#{idle_child}\", \"text\": \"Resume.\"}"))
+    Test.assert(resumed.include?(ANSWER), "resume after slot freed failed: #{resumed}")
+  end
+end
+
+# Forking a retained child produces an independent session: it clears `retained` and `ceiling`, appears in the
+# session list, and exposes tools the parent's ceiling hid.
+def test_fork_of_retained_child_clears_retained_and_ceiling() -> Result[Void]
+  calls: Channel[Core.Call] = Channel.new(4)
+  replies = ["spawn.sse", "text.sse", "text.sse", "text.sse"]
+  setup = H.Setup(replies: replies, registry: some(with_spawn(calls)), approvals: false, profiles: true)
+  H.using(setup) do |h|
+    dir = "#{h.base}/config/finn/profiles"
+    try write_file("#{dir}/reader.md", "---\ntools_deny: [write_file]\n---\n")
+    parent = try H.new_session_in(h, h.work, profile: some("reader"))
+    host = try host_of_after(h, parent, calls)
+    _ = try H.next_request(h)
+    _ = try H.next_request(h)
+    child = try host.create.call(Core.NewChild(profile: some("build"), retain: some(true)))
+    fork_resp = try H.post(h, Protocol.fork_path(child), "{}")
+    try Test.eq(fork_resp.status, 201)
+    forked = (try Protocol.decode_branched(fork_resp.text)).id
+    listed = (try H.get(h, Protocol.SESSIONS_PATH)).text
+    try Test.assert(listed.include?(forked), "forked session is hidden from session list: #{listed}")
+    try Test.assert(not (try host.retained.call()).include?(forked), "forked session is still listed as retained")
+    f = try H.subscribe(h, forked)
+    _ = try H.send(h, forked, "In fork.")
+    f = try H.until(f, Protocol.EventKind.TurnFinished)
+    H.close(f)
+    offered = tool_names((try H.next_request(h)).body)
+    try Test.assert(offered.include?("write_file"), "fork kept parent ceiling: #{offered.join(", ")}")
+    Test.assert(offered.include?("agent"), "fork still hides subagent tools: #{offered.join(", ")}")
+  end
+end
+
+# A retained child in a managed worktree shows `worktree: PATH (branch NAME)` in `agent_list` and leaves the
+# worktree and branch intact on `agent_delete`.
+def test_retained_child_in_worktree_listed_and_kept_on_delete() -> Result[Void]
+  calls: Channel[Core.Call] = Channel.new(4)
+  replies = ["spawn.sse", "text.sse"]
+  setup = H.Setup(
+    replies: replies,
+    registry: some(with_spawn(calls)),
+    approvals: false,
+    skills: true,
+    trust: some(["work"]),
+  )
+
+  H.using(setup) do |h|
+    try init_repo(h.work)
+    parent = try H.new_session(h)
+    host = try host_of_after(h, parent, calls)
+    child = try host.create.call(Core.NewChild(worktree: some(Spec.Worktree()), retain: some(true)))
+    child_cwd = (try host.snapshot.call(child)).cwd
+    tools = retained_tools()
+    ctx = Spec.Context(
+      root: h.work,
+      env: ->(name: String) { H.fake_env(name) },
+      host: some(host),
+      session: some(parent),
+    )
+
+    listed = try tools.list.run.call(ctx, try JSON.parse("{}"))
+    try Test.assert(listed.include?("worktree: #{child_cwd} (branch finn/"), "list omits worktree: #{listed}")
+    deleted = try tools.delete.run.call(ctx, try JSON.parse("{\"id\": \"#{child}\"}"))
+    try Test.assert(deleted.include?("is left in place"), "delete omits leftover note: #{deleted}")
+    try Test.eq((try H.get(h, Protocol.session_path(child))).status, 404)
+    try Test.assert(not File.stat(H.session_file(h, child)).ok?, "deleted child file stayed")
+    kept = try git(h.work, ["worktree", "list", "--porcelain"])
+    Test.assert(kept.include?(child_cwd), "agent_delete removed the worktree: #{kept}")
+  end
+end
+
+# An orphaned retained child whose parent file is gone on disk is swept on restart.
+def test_orphan_retained_child_swept_on_restart() -> Result[Void]
+  calls: Channel[Core.Call] = Channel.new(4)
+  replies = ["spawn.sse", "text.sse"]
+  setup = H.Setup(replies: replies, registry: some(with_spawn(calls)), approvals: false)
+  H.using(setup) do |h|
+    parent = try H.new_session(h)
+    host = try host_of_after(h, parent, calls)
+    child = try host.create.call(Core.NewChild(retain: some(true)))
+    try Test.assert(File.stat(H.session_file(h, child)).ok?, "retained child file missing")
+    try Path.remove(H.session_file(h, parent))
+    H.restarted(h, setup, "") do |r|
+      try Test.eq((try H.get(r, Protocol.session_path(child))).status, 404)
+      Test.assert(not File.stat(H.session_file(r, child)).ok?, "orphan child file was not swept on restart")
+    end
+  end
+end
+
 private
 
 ## The `agent`, `agent_send`, `agent_list` and `agent_delete` tools on fresh tables, as after a server restart.
@@ -415,10 +665,10 @@ struct Rig
   ctx: Spec.Context
 end
 
-def retained_tools() -> RetainedTools
+def retained_tools(limits: Optional[Agents.Limits] = none) -> RetainedTools
   tools = Agents.tools(
     -> { [] },
-    Agents.Limits(max: 0, timeout_ms: 0),
+    limits.unwrap_or(Agents.Limits(max: 0, timeout_ms: 0)),
     ATS.new(),
     ATS.new(),
     ATS.new(),
@@ -449,6 +699,7 @@ def retained_rig(
   seen: Fn[String, Result[Protocol.Session]],
   env: Fn[String, Result[String]],
   own: Protocol.Session,
+  trusted: List[String] = [],
 ) -> Rig
   host = Spec.Host(
     create: ->(_child: Spec.NewChild) { error("no child starts here") },
@@ -473,6 +724,7 @@ def retained_rig(
     ATS.new(),
     ATS.new(),
     Agents.Saving(port: none, wanted: ATS.new()),
+    trusted,
   )
 
   ctx = Spec.Context(root: "/tmp", env: env, host: some(host), session: some("parent"))
@@ -567,3 +819,74 @@ def message_of[T](result: Result[T]) -> String
 end
 
 def clipped(body: String) -> String = body.slice(0, [body.length, 400].min.unwrap!)
+
+def write_file(path: String, text: String) -> Result[Void]
+  parts = path.split("/")
+  dir = parts.take(parts.size - 1).join("/")
+  try mkdirs(dir)
+  File.write_text(path, text)
+end
+
+def mkdirs(dir: String) -> Result[Void]
+  return ok() if dir.empty? or File.stat(dir).ok?
+
+  parts = dir.split("/")
+  try mkdirs(parts.take(parts.size - 1).join("/"))
+  Dir.mkdir(dir)
+end
+
+def symlink(target: String, link_path: String) -> Result[Void]
+  process = try Process.spawn_captured("/bin/ln", ["-s", target, link_path], Process.Options(timeout_ms: 5000))
+  out = Process.output(process, 5000)
+  exit = Process.wait(process, 5000)
+  Process.close(process)
+  _ = try out
+  case exit
+    ok(0) -> ok()
+    ok(code) -> error("ln -s exited #{code}")
+    error(e) -> error("ln -s failed: #{e.message}")
+  end
+end
+
+def tool_names(body: String) -> List[String]
+  json = JSON.parse(body).unwrap_or(JSON.object({}))
+  listed: List[JSON.Value] = JSON.list(JSON.get(json, "tools").unwrap_or(JSON.array([]))).unwrap_or([])
+  listed.map { |item|
+    case JSON.get(item, "function")
+      ok(fn_obj) -> JSON.string(JSON.get(fn_obj, "name").unwrap_or(JSON.from(""))).unwrap_or("")
+      error(_) -> JSON.string(JSON.get(item, "name").unwrap_or(JSON.from(""))).unwrap_or("")
+    end
+  }
+end
+
+def git(dir: String, args: List[String]) -> Result[String]
+  options = Process.Options(chdir: dir, pgroup: true, timeout_ms: 10000)
+  process = try Process.spawn_captured("/usr/bin/env", ["GIT_TERMINAL_PROMPT=0", "git"] + args, options)
+  result = case Process.output(process, 10000)
+    ok(out) -> report_git(out, Process.wait(process, 5000), args)
+    error(e) ->
+      _ = Process.signal_group(process, System.Signal.Kill)
+      error("git #{args.join(" ")}: #{e.message}")
+  end
+
+  Process.close(process)
+  result
+end
+
+def report_git(out: Process.Output, exit: Result[Int], args: List[String]) -> Result[String]
+  case exit
+    ok(0) -> ok(out.stdout.strip)
+    ok(status) -> error("git #{args.join(" ")}: exit #{status}\n#{out.stderr}")
+    error(e) -> error("git #{args.join(" ")}: #{e.message}")
+  end
+end
+
+def init_repo(dir: String) -> Result[Void]
+  _ = try git(dir, ["init", "-q"])
+  _ = try git(dir, ["config", "user.email", "test@example.com"])
+  _ = try git(dir, ["config", "user.name", "Test"])
+  try File.write_text("#{dir}/base.txt", "base\n")
+  _ = try git(dir, ["add", "base.txt"])
+  _ = try git(dir, ["-c", "commit.gpgsign=false", "commit", "-qm", "base"])
+  ok()
+end
