@@ -46,6 +46,13 @@ struct Header
   profile: Optional[String] = none
   ## The session that started this one (`Core.Host`); none for a session of its own.
   parent: Optional[String] = none
+  ## A retained subagent of its parent: its file lives on disk, so it stays after a server restart; an
+  ## ephemeral child's file lives in memory and is gone with the server. None in a file made before retention.
+  retained: Bool = false
+  ## The parent's effective profile when a child started: its tool ceiling is a snapshot, so a later change of
+  ## the parent leaves the child's tools alone, also across a restart. None for a session of its own, and none in
+  ## a file made before the ceiling was saved (then the parent's header profile counts).
+  ceiling: Optional[String] = none
 end
 
 struct Prompt
@@ -204,6 +211,8 @@ def create(port: Storage.Port, dir: String, header: Header) -> Result[Ref]
     "provider": JSON.from(header.provider),
     "profile": JSON.from(header.profile),
     "parent": JSON.from(header.parent),
+    "retained": JSON.from(header.retained),
+    "ceiling": JSON.from(header.ceiling),
   }
 
   try port.create.call(file.path, try line(fields))
@@ -980,6 +989,8 @@ def decode_header(json: JSON.Value) -> Result[Header]
       provider: optional_string(json, "provider"),
       profile: optional_string(json, "profile"),
       parent: optional_string(json, "parent"),
+      retained: JSON.bool(JSON.get(json, "retained").unwrap_or(JSON.from(false))).unwrap_or(false),
+      ceiling: optional_string(json, "ceiling"),
     ),
   )
 end

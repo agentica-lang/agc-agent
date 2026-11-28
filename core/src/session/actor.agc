@@ -94,6 +94,12 @@ def watch(address: Address[Session.Msg], names: List[String], handler: Fn[Extens
   ok()
 end
 
+## Re-attaches a reopened child to its parent actor: the child's events, approvals and cost reach the same parent
+## identity and authority again. A cast, never a call, so reaching a child never waits for it.
+def adopted(address: Address[Session.Msg], parent: Address[Session.Msg]) -> Void
+  _ = Actor.cast(address, Session.Msg.ParentAt(parent), Session.CALL_MS)
+end
+
 def answer(address: Address[Session.Msg], approval_id: String, decision: Protocol.Decision) -> Result[Void]
   answered: Result[Result[Void]] = Actor.call(address, Session.CALL_MS) do |reply|
     Session.Msg.Answer(approval_id, decision, reply)
@@ -299,6 +305,7 @@ def handle(state: Session.State, msg: Session.Msg) -> Actor.Step[Session.State]
       Actor.continue(state.with(watchers: watchers))
     Session.Msg.Answer(approval_id, decision, reply) ->
       Actor.continue(Turn.answer_approval(state, approval_id, decision, reply))
+    Session.Msg.ParentAt(parent) -> Actor.continue(state.with(setup: state.setup.with(parent_at: some(parent))))
     Session.Msg.Close(reply) ->
       if state.turn.some? or state.shell.some?
         Actor.reply(reply, error(Session.busy_reason(state), kind: Protocol.KIND_SESSION_BUSY))

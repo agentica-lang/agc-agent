@@ -679,6 +679,7 @@ def capped_host(
       _ = handlers.send(handler, 0)
       ok()
     },
+    retained: -> { ok([]) },
   )
 end
 
@@ -722,6 +723,7 @@ def dropped_host(
       _ = handlers.send(handler, 0)
       ok()
     },
+    retained: -> { ok([]) },
   )
 end
 
@@ -807,6 +809,7 @@ def at_once_host(
       _ = handlers.send(handler, 0)
       ok()
     },
+    retained: -> { ok([]) },
   )
 end
 
@@ -844,6 +847,7 @@ def counted_host(
       _ = handlers.send(handler, 0)
       ok()
     },
+    retained: -> { ok([]) },
   )
 end
 
@@ -871,5 +875,6 @@ def manual_host(
       _ = handlers.send(handler, 0)
       ok()
     },
+    retained: -> { ok([]) },
   )
 end

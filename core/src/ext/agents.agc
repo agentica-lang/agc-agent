@@ -1,6 +1,7 @@
 ## The built-in subagent tools: `agent` starts one child session per task, sends it its prompt and either waits
 ## for their answers or returns their ids; `agent_send` sends a follow-up message to a child, waiting or not; and
-## `agent_stop` stops a child's turn. They run over the session's own handle (`Spec.Context.host`), so a stranger's
+## `agent_stop` stops a child's turn. `agent_list` lists the session's retained subagents, and `agent_delete`
+## removes one. They run over the session's own handle (`Spec.Context.host`), so a stranger's
 ## id, a deleted child and the session itself are refused exactly as the handle refuses them. A child's answer comes
 ## back cut at `MAX_ANSWER_CHARS` characters, under its name and provider and model. A wait ends when the child's
 ## turn does or when `Limits.timeout_ms` stops it; a parent's `/stop` stops the children's turns too through the
@@ -30,8 +31,18 @@
 ## is claimed, a partial answer saves under its timeout head, and a write failure answers with a failure note and no
 ## reference. The deliverable stays after the child is deleted and after a server restart, under the store's own size
 ## limit, quota and cleanup; no sibling or stranger can read it, since `read_tool_output` reads only its own session.
+##
+## A task with `retain: true` keeps its child as a retained subagent instead: its conversation is kept on disk under
+## the parent's id, so it stays discoverable after a server restart (`agent_list`) without appearing in the session
+## list, and resumes with its prior context (`agent_send` with its id). A resumed child re-attaches to the same
+## parent identity and authority, and is refused while it runs, when its folder is gone, or when it would escape the
+## parent's confinement or trust. A retained child is removed by `agent_delete` or with its parent; its worktree or
+## folder, when it has one of its own, is always left in place for explicit cleanup by hand. A restart never restarts
+## a child: its cut turn ends as `cancelled` in its file, with no tool call replayed and no new turn started. Without
+## `retain` a waited child is deleted with its answer, as before.
 
 import Protocol from "pkg/protocol/protocol"
+import Sandbox from "../tools/sandbox"
 import Spec from "../tools/spec"
 import Spill from "../tools/spill"
 import Worktree from "../tools/worktree"
@@ -97,7 +108,8 @@ def tools(
     Spec.Tool(
       name: SEND,
       description: (
-        "Send a follow-up message to one of the session's subagents. With `wait` (the default) it answers with " +
+        "Send a follow-up message to one of the session's subagents, or resume a retained one with its prior " +
+        "context: `agent_list` lists them. With `wait` (the default) it answers with " +
         "the child's next answer, or the part of it there is when `FINN_SUBAGENT_TIMEOUT_MS` stops its turn; " +
         "without it, it answers with the id and the answer wakes this session. With `deliverable: true` it also " +
         "saves the answer as a Markdown deliverable in this session (the wake carries the reference when it " +
@@ -118,6 +130,31 @@ def tools(
       run: ->(ctx: Spec.Context, input: JSON.Value) { run_stop(ctx, input) },
       target: ->(_ctx: Spec.Context, input: JSON.Value) { ok(stop_target(input)) },
     ),
+    Spec.Tool(
+      name: LIST,
+      description: (
+        "List the session's retained subagents, oldest first: one line per child with its id, state (`idle`, " +
+        "`running`, or `interrupted (REASON)` when its last turn did not end as asked), provider/model, profile " +
+        "and folder (a managed worktree with its branch, or nothing for the session's own). Retained children " +
+        "stay after a server restart; without one the list is empty."
+      ),
+      input_schema: JSON.schema(ListArgs),
+      asks: false,
+      run: ->(ctx: Spec.Context, input: JSON.Value) { run_list(ctx, input) },
+      target: ->(_ctx: Spec.Context, input: JSON.Value) { ok(list_target(input)) },
+    ),
+    Spec.Tool(
+      name: DELETE,
+      description: (
+        "Delete one of the session's subagents: its turn stops first and its conversation and artifacts go, " +
+        "while its worktree or folder, when it has one of its own, is left in place for cleanup by hand. " +
+        "Deleting the session deletes its subagents the same way. Only the session's own children are deleted."
+      ),
+      input_schema: JSON.schema(DeleteArgs),
+      asks: false,
+      run: ->(ctx: Spec.Context, input: JSON.Value) { run_delete(ctx, input, turns, waits, wakes, names, saving) },
+      target: ->(_ctx: Spec.Context, input: JSON.Value) { ok(delete_target(input)) },
+    ),
   ]
 end
 
@@ -126,6 +163,8 @@ private
 AGENT = "agent"
 SEND = "agent_send"
 STOP = "agent_stop"
+LIST = "agent_list"
+DELETE = "agent_delete"
 ## The most characters of an answer a result keeps.
 MAX_ANSWER_CHARS = 8000
 ## How long a wait with no timeout waits at once before it checks its children again.
@@ -139,6 +178,10 @@ struct AgentTask
   ## `base_ref` (the session's own commit when none). The answer names the folder and the branch.
   cwd: Optional[String] = none
   worktree: Optional[Spec.Worktree] = none
+  ## Keep the child as a retained subagent of this session: its conversation is kept on disk, so it stays
+  ## discoverable after a server restart (`agent_list`) and resumes with its prior context (`agent_send`), until
+  ## `agent_delete` or the session's own delete removes it. Without it a waited child is deleted with its answer.
+  retain: Optional[Bool] = none
   ## Save the child's whole answer as a Markdown deliverable in this session: the result carries a stable
   ## `[deliverable: ID]` reference with a bounded preview, read back with `read_tool_output`, also after the child
   ## is gone. Without it the answer comes back cut at 8000 characters with no reference.
@@ -162,6 +205,13 @@ struct StopArgs
   id: String
 end
 
+struct ListArgs
+end
+
+struct DeleteArgs
+  id: String
+end
+
 ## A child this call waits for: its task, its display name, where it works for the coordinator (its worktree path
 ## and branch, its explicit folder when it differs from the session's, and nothing when it is the session's own),
 ## and when its turn times out (none without a timeout).
@@ -171,6 +221,9 @@ struct Active
   name: String
   place: String = ""
   deadline: Optional[Int] = none
+  ## A retained child is kept after its answer instead of deleted, and its answer names its id for `agent_list`,
+  ## `agent_send` and `agent_delete`.
+  retain: Bool = false
 end
 
 struct Reaped
@@ -204,6 +257,9 @@ def agent_description(roster: Fn[List[Profile]]) -> String
     "the answer names. With `wait` (the default) it answers with each answer in input order, each under " +
     "`NAME (provider/model): reason` and cut at 8000 characters; without it, it answers with their ids, one per " +
     "line (each with its worktree path and branch when it has one), and each answer wakes this session. A task " +
+    "with `retain: true` keeps its child after its answer instead of deleting it: the answer names its id, which " +
+    "`agent_list` lists, `agent_send` resumes with its prior context (also after a server restart), and " +
+    "`agent_delete` removes. A task " +
     "with `deliverable: true` also saves its whole answer as a Markdown deliverable in this session: the result " +
     "carries a `[deliverable: ID]` reference with the first 8000 characters, and `read_tool_output` reads the " +
     "whole answer by that ID, also after the child is gone."
@@ -242,6 +298,20 @@ def stop_target(input: JSON.Value) -> String
   case Spec.args(input, StopArgs.codec)
     ok(args) -> args.id
     error(_) -> STOP
+  end
+end
+
+def delete_target(input: JSON.Value) -> String
+  case Spec.args(input, DeleteArgs.codec)
+    ok(args) -> args.id
+    error(_) -> DELETE
+  end
+end
+
+def list_target(input: JSON.Value) -> String
+  case Spec.args(input, ListArgs.codec)
+    ok(_) -> LIST
+    error(_) -> LIST
   end
 end
 
@@ -300,6 +370,10 @@ def run_send(
   host = try need_host(ctx, SEND)
   own = try need_session(ctx, SEND)
   return error("agent_send takes a subagent id, not the session's own") if args.id == own
+
+  if (try host.retained.call()).include?(args.id)
+    try resume_allowed(host, own, args.id, ctx)
+  end
 
   store = gated(ctx, saving)
   if args.wait.unwrap_or(true)
@@ -363,6 +437,156 @@ def run_stop(ctx: Spec.Context, input: JSON.Value) -> Result[String]
     ok(false) -> ok("idle")
     ok(_) -> ok("stopped")
     error(e) -> error(e)
+  end
+end
+
+## The session's retained subagents, oldest first: one line per child with its stable id, state, provider/model,
+## profile and folder. A stranger's id never reaches here: `host.retained` lists only the session's own children.
+def run_list(ctx: Spec.Context, input: JSON.Value) -> Result[String]
+  _ = try Spec.args(input, ListArgs.codec)
+  host = try need_host(ctx, LIST)
+  own = try need_session(ctx, LIST)
+  ids = try host.retained.call()
+  return ok("no retained subagents") if ids.empty?
+
+  parent = try host.snapshot.call(own)
+  ok(ids.map { |id| describe(host, parent, id, ctx.env) }.join("\n"))
+end
+
+def describe(host: Spec.Host, parent: Protocol.Session, id: String, env: Fn[String, Result[String]]) -> String
+  case host.snapshot.call(id)
+    ok(child) ->
+      profile = child.profile.map { |shown| shown.name }.unwrap_or("build")
+      "#{id} #{child_state(child)} #{child.provider}/#{child.model} #{profile}#{listed_place(child, parent, env)}"
+    error(e) -> "#{id} gone: #{e.message}"
+  end
+end
+
+## What a retained child does now: `running` while its turn runs, else `interrupted (REASON)` when its last turn
+## did not end as asked (a restart ends a cut turn as `cancelled`, with no tool call replayed and no new turn
+## started), else `idle`.
+def child_state(child: Protocol.Session) -> String
+  for _ in option_list(child.turn_id)
+    return "running"
+  end
+
+  for message in child.history.reverse()
+    for stop in option_list(message.stop)
+      return "idle" if stop.stop_reason == Protocol.StopReason.EndTurn
+
+      return "interrupted (#{Protocol.stop_reason_name(stop.stop_reason)})"
+    end
+  end
+
+  "idle"
+end
+
+## Where a retained child works for the coordinator: its managed worktree path and branch, its explicit folder when
+## it differs from the session's, and nothing when it is the session's own. Best-effort: a folder Git does not know
+## reads as an explicit one.
+def listed_place(child: Protocol.Session, parent: Protocol.Session, env: Fn[String, Result[String]]) -> String
+  return "" if child.cwd == parent.cwd
+
+  case Worktree.branch_of(child.cwd, env)
+    ok(branch) -> " worktree: #{child.cwd} (branch #{branch})"
+    error(_) -> " cwd: #{child.cwd}"
+  end
+end
+
+## Delete one of the session's subagents: its turn stops first, and its conversation and artifacts go with it. Its
+## worktree or folder, when it has one of its own, is always left in place for explicit cleanup by hand, as is an
+## interrupted turn's unmerged work. Only the session's own children are deleted: a stranger's id, a deleted child
+## and the session itself are refused exactly as the handle refuses them.
+def run_delete(
+  ctx: Spec.Context,
+  input: JSON.Value,
+  turns: ATS[String, String],
+  waits: ATS[String, Address[Heard]],
+  wakes: ATS[String, String],
+  names: ATS[String, String],
+  saving: Saving,
+) -> Result[String]
+  args = try Spec.args(input, DeleteArgs.codec)
+  host = try need_host(ctx, DELETE)
+  own = need_session(ctx, DELETE).unwrap_or("")
+  return error("agent_delete takes a subagent id, not the session's own") if args.id == own and not own.empty?
+
+  leftover = ""
+  case host.snapshot.call(args.id)
+    ok(child) ->
+      for _ in option_list(child.turn_id)
+        _ = host.stop.call(args.id)
+      end
+
+      case host.snapshot.call(own)
+        ok(parent) -> leftover = delete_leftover(child, parent, ctx.env)
+        error(_) -> nil
+      end
+
+    error(e) -> return error("subagent #{args.id} is gone: #{e.message}")
+  end
+
+  try host.delete.call(args.id)
+  forget(turns, waits, wakes, saving, args.id)
+  names.delete(args.id)
+  ok("deleted #{args.id}#{leftover}")
+end
+
+## What a delete leaves behind: nothing for a child in the session's own folder, else its worktree or folder path
+## for cleanup by hand. A delete never merges or removes work, dirty or merged: removing it stays explicit.
+def delete_leftover(child: Protocol.Session, parent: Protocol.Session, env: Fn[String, Result[String]]) -> String
+  return "" if child.cwd == parent.cwd
+
+  case Worktree.branch_of(child.cwd, env)
+    ok(branch) ->
+      (
+        " (its worktree #{child.cwd} (branch #{branch}) is left in place; remove it by hand: " +
+        "`git worktree remove #{child.cwd}`, then `git branch -d #{branch}`)"
+      )
+    error(_) -> " (its folder #{child.cwd} is left in place; remove it by hand)"
+  end
+end
+
+## Whether `agent_send` may resume the retained child `id`: it must be idle (one live writer per child), its folder
+## must still exist, and it must not escape the parent's current confinement or trust. Anything else is refused
+## before any message is sent: no folder is recreated, no turn is restarted, and no unfinished tool call is replayed.
+## A child gone since, a stranger's id and the session itself are refused exactly as the handle refuses them.
+def resume_allowed(host: Spec.Host, own: String, id: String, ctx: Spec.Context) -> Result[Void]
+  child = try retained_child(host, id)
+
+  for _ in option_list(child.turn_id)
+    return error("subagent #{id} is running; wait for its answer or stop it with agent_stop first")
+  end
+
+  if not File.stat(child.cwd).ok?
+    return error("subagent #{id}'s folder #{child.cwd} is gone; delete it with agent_delete and start again")
+  end
+
+  parent = try host.snapshot.call(own)
+  if child.cwd != parent.cwd and parent.confine
+    return error(
+      "subagent #{id} works in #{child.cwd}, outside this confined session's folder; " +
+      "delete it with agent_delete and start again",
+    )
+  end
+
+  dirs = ctx.env.call("FINN_TRUSTED_DIRS").unwrap_or("").split(":").select { |dir| dir != "" }
+  if Sandbox.trusted?(dirs, child.cwd) and not Sandbox.trusted?(dirs, parent.cwd)
+    return error(
+      "subagent #{id} works in trusted #{child.cwd}, outside this session's trust; " +
+      "delete it with agent_delete and start again",
+    )
+  end
+
+  ok()
+end
+
+## The retained child `id` for a resume, or why it is gone: a stranger's id, a deleted child and the session itself
+## are refused exactly as the handle refuses them.
+def retained_child(host: Spec.Host, id: String) -> Result[Protocol.Session]
+  case host.snapshot.call(id)
+    ok(session) -> ok(session)
+    error(e) -> error("subagent #{id} is gone: #{e.message}")
   end
 end
 
@@ -665,9 +889,13 @@ def run_async(
 
   started: List[String] = []
   shown: Map[String, String] = {}
+  kept: Map[String, Bool] = {}
   for task in tasks
     name = named(task, parent)
-    created = host.create.call(Spec.NewChild(profile: profile_of(task), cwd: task.cwd, worktree: task.worktree))
+    created = host.create.call(
+      Spec.NewChild(profile: profile_of(task), cwd: task.cwd, worktree: task.worktree, retain: task.retain),
+    )
+
     case created
       error(e) ->
         cleanup_started(host, started, turns, waits, wakes, names, saving)
@@ -678,6 +906,7 @@ def run_async(
     child = created.unwrap_or("")
     started = started.push(child)
     names.put(child, name)
+    kept = kept.put(child, task.retain.unwrap_or(false))
     place = place_of(host, child, home, task.worktree.some?, env)
     shown = shown.put(child, suffixed(place))
     # The wake is owed before the send runs, unless a waiter with a running turn owns the child's answer already.
@@ -706,7 +935,14 @@ def run_async(
     end
   end
 
-  ok(started.map { |id| id + shown.get(id).unwrap_or("") }.join("\n"))
+  ok(started.map { |id| id + shown.get(id).unwrap_or("") + kept_suffix(kept, id) }.join("\n"))
+end
+
+## How an async answer names a retained child: its id with a `(retained)` mark, else its id alone.
+def kept_suffix(kept: Map[String, Bool], id: String) -> String
+  return " (retained)" if kept.get(id).unwrap_or(false)
+
+  ""
 end
 
 def capped(max: Int) -> String
@@ -858,12 +1094,19 @@ def collected(
         body = deliver(answer, saving)
       end
 
-      headed(active, head(active.name, session.provider, session.model, reason), body)
+      shown = headed(active, head(active.name, session.provider, session.model, reason), body)
+      # A retained child stays instead of going: its answer names its stable id for `agent_list`, `agent_send`
+      # and `agent_delete`.
+      if active.retain
+        shown = "#{shown}\n[retained as #{active.id}]"
+      end
+
+      shown
     error(e) -> "#{active.name}: could not read the answer: #{e.message}"
   end
 
   forget(turns, waits, wakes, saving, active.id)
-  if remove
+  if remove and not active.retain
     _ = host.delete.call(active.id)
     names.delete(active.id)
   end
@@ -936,7 +1179,10 @@ def start_child(
   home: String,
   env: Fn[String, Result[String]],
 ) -> Result[Active]
-  child = try host.create.call(Spec.NewChild(profile: profile_of(task), cwd: task.cwd, worktree: task.worktree))
+  child = try host.create.call(
+    Spec.NewChild(profile: profile_of(task), cwd: task.cwd, worktree: task.worktree, retain: task.retain),
+  )
+
   names.put(child, name)
   place = place_of(host, child, home, task.worktree.some?, env)
   addr = done.address
@@ -970,7 +1216,16 @@ def start_child(
       end
   end
 
-  ok(Active(index: index, id: child, name: name, place: place.text, deadline: deadline(limits)))
+  ok(
+    Active(
+      index: index,
+      id: child,
+      name: name,
+      place: place.text,
+      deadline: deadline(limits),
+      retain: task.retain.unwrap_or(false),
+    ),
+  )
 end
 
 ## Where the child works for the coordinator: its worktree path and branch, its explicit folder when it differs from

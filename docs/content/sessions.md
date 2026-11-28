@@ -27,6 +27,8 @@ Each session is one file under `~/.local/share/finn/sessions/` ([Configuration](
 
 Large [tool results](tools.md) are saved as private files next to the session, up to 256 artifacts per session. They are readable by ID even with file confinement on, survive a restart, and are removed with the session. A fork or clone copies artifacts referenced by the branch it copies.
 
+A retained subagent of a session ([Sub-agents](tools.md#sub-agents)) is one more file here, named by its own id: it survives a server restart with the parent's file, but the session list never shows it.
+
 ## Go back: the tree
 
 A session is a tree. `/tree` shows your messages, with a branch one step in.

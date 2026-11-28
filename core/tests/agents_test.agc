@@ -721,6 +721,7 @@ def stub_host() -> Spec.Host
     delete: ->(_id: String) { ok() },
     snapshot: ->(id: String) { ok(idle_session(id)) },
     watch: ->(_id: String, _names: List[String], _handler: Fn[Spec.Seen, Void]) { ok() },
+    retained: -> { ok([]) },
   )
 end
 
@@ -848,6 +849,7 @@ def stale_host(handlers: Channel[Fn[Spec.Seen, Void]], woken: Channel[Woke]) -> 
       _ = handlers.send(handler, 0)
       ok()
     },
+    retained: -> { ok([]) },
   )
 end
 
@@ -884,6 +886,7 @@ def failing_host() -> Spec.Host
       ok(immediate_parent(id))
     },
     watch: ->(_id: String, _names: List[String], _handler: Fn[Spec.Seen, Void]) { ok() },
+    retained: -> { ok([]) },
   )
 end
 
@@ -918,6 +921,7 @@ def hung_host(handlers: Channel[Fn[Spec.Seen, Void]], woken: Channel[Woke]) -> S
       _ = handlers.send(handler, 0)
       ok()
     },
+    retained: -> { ok([]) },
   )
 end
 
@@ -945,6 +949,7 @@ def steal_host(handlers: Channel[Fn[Spec.Seen, Void]], woken: Channel[Woke], wak
       _ = handlers.send(handler, 0)
       ok()
     },
+    retained: -> { ok([]) },
   )
 end
 
@@ -969,6 +974,7 @@ def manual_host(handlers: Channel[Fn[Spec.Seen, Void]], woken: Channel[Woke]) ->
       _ = handlers.send(handler, 0)
       ok()
     },
+    retained: -> { ok([]) },
   )
 end
 
@@ -998,6 +1004,7 @@ def immediate_host(handlers: Channel[Fn[Spec.Seen, Void]], woken: Channel[Woke])
       _ = handlers.send(handler, 0)
       ok()
     },
+    retained: -> { ok([]) },
   )
 end
 
@@ -1085,6 +1092,7 @@ def racing_host(handlers: Channel[Fn[Spec.Seen, Void]], woken: Channel[Woke], fi
       _ = handlers.send(handler, 0)
       ok()
     },
+    retained: -> { ok([]) },
   )
 end
 
@@ -1118,6 +1126,7 @@ def contended_idle_host(
       _ = handlers.send(handler, 0)
       ok()
     },
+    retained: -> { ok([]) },
   )
 end
 
@@ -1152,6 +1161,7 @@ def contended_swap_host(
       _ = handlers.send(handler, 0)
       ok()
     },
+    retained: -> { ok([]) },
   )
 end
 

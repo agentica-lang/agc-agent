@@ -20,13 +20,20 @@ end
 
 ## A child session: its provider and model (the parent's provider, and its model there, when none), its profile
 ## (the parent's, when none), and where it works: the parent's folder, `cwd` when given, or a managed Git worktree
-## (`worktree`, never both). A worktree isolates the Git changes, not the operating system access.
+## (`worktree`, never both). A worktree isolates the Git changes, not the operating system access. With `retain`,
+## the child is a retained subagent: its conversation is kept on disk under the parent's id, so it stays
+## discoverable after a server restart (`agent_list`) and resumes with its prior context (`agent_send`); without
+## it the child lives in memory and a waited child is deleted with its answer.
 struct NewChild
   provider: Optional[String] = none
   model: Optional[String] = none
   profile: Optional[String] = none
   cwd: Optional[String] = none
   worktree: Optional[Worktree] = none
+  ## Keep the child's conversation on disk as a retained subagent of its parent (listed by `agent_list`, resumed
+  ## by `agent_send`, removed by `agent_delete` or with its parent); without it the child lives in memory and a
+  ## waited child is deleted with its answer.
+  retain: Optional[Bool] = none
 end
 
 ## What an extension tool may do with its session and the sessions it started (its children), as the server's routes
@@ -42,6 +49,8 @@ struct Host
   delete: Fn[String, Result[Void]]
   snapshot: Fn[String, Result[Protocol.Session]]
   watch: Fn[String, List[String], Fn[Seen, Void], Result[Void]]
+  ## The ids of the session's retained subagents, oldest first; other sessions have none to list.
+  retained: Fn[Result[List[String]]]
 end
 
 ## An event of a session as an observer sees it: `name` is the event's name and `data` its JSON, as `GET

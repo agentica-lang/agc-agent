@@ -388,8 +388,16 @@ def fork(sessions: Sessions, id: String, entry: Optional[Int]) -> Result[Protoco
   entries: Result[List[Entry]] = Actor.call(registry, CALL_MS) do |reply| Msg.List(reply) end
   listed = try entries
   source = try listed.find { |e| e.summary.id == id }
-  # A fork is a session of its own, even of a child.
-  header = source.header.with(id: new_id(listed.size), created_ms: Time.now_ms, parent: none)
+  # A fork is a session of its own, even of a child: it keeps neither the parent nor what the parent gave
+  # the child (its retained marker and its tool ceiling).
+  header = source.header.with(
+    id: new_id(listed.size),
+    created_ms: Time.now_ms,
+    parent: none,
+    retained: false,
+    ceiling: none,
+  )
+
   copied = try SessionActor.copy(address, entry, SessionActor.Copying(header: header, dir: sessions.dir))
   adopted: Result[Bool] = Actor.call(registry, CALL_MS) do |reply| Msg.Adopt(header, copied.file, reply) end
   if not adopted.ok?
@@ -482,8 +490,9 @@ end
 enum Msg
   ## A new session, started by the session of the id when one is given (whose actor is `parent_at`), with the
   ## ceiling of its tools (the parent's effective profile then; none without a parent). The ceiling is a snapshot:
-  ## a later change of the parent's profile leaves the child's tools alone.
-  Create(Protocol.NewSession, Optional[String], Optional[String], Optional[Address[SessionActor.Msg]], Channel[Result[String]])
+  ## a later change of the parent's profile leaves the child's tools alone. `retain` keeps a child's conversation
+  ## on disk as a retained subagent of its parent; without it a child's file lives in memory.
+  Create(Protocol.NewSession, Optional[String], Optional[String], Optional[Address[SessionActor.Msg]], Bool, Channel[Result[String]])
   Find(String, Channel[Result[Found]])
   ## The address of a child `id` of the session `parent`; the session itself and any other session are not found.
   FindChild(String, String, Channel[Result[Found]])
@@ -562,7 +571,7 @@ end
 
 def handle(registry: Registry, msg: Msg) -> Actor.Step[Registry]
   case msg
-    Msg.Create(request, parent, ceiling, parent_at, reply) ->
+    Msg.Create(request, parent, ceiling, parent_at, retain, reply) ->
       for id in option_list(parent)
         if not registry.sessions.any? { |entry| entry.summary.id == id }
           Actor.reply(reply, error("no session #{id}", kind: Protocol.KIND_SESSION_NOT_FOUND))
@@ -570,7 +579,7 @@ def handle(registry: Registry, msg: Msg) -> Actor.Step[Registry]
         end
       end
 
-      case open_session(registry, request, parent, ceiling, parent_at)
+      case open_session(registry, request, parent, ceiling, parent_at, retain)
         ok(entry) ->
           Actor.reply(reply, ok(entry.summary.id))
           Actor.continue(registry.with(sessions: registry.sessions.push(entry)))
@@ -707,6 +716,7 @@ def open_session(
   parent: Optional[String],
   ceiling: Optional[String],
   parent_at: Optional[Address[SessionActor.Msg]],
+  retain: Bool,
 ) -> Result[Entry]
   options = Config.now(registry.options)
   ctx = case Tools.context(
@@ -764,11 +774,15 @@ def open_session(
     provider: some(provider),
     profile: request.profile,
     parent: parent,
+    retained: retain,
+    ceiling: ceiling,
   )
 
-  # A child's file lives on a memory port: it is gone with the server, so no orphan stays.
+  # An ephemeral child's file lives on a memory port: it is gone with the server, so no orphan stays. A retained
+  # child's file lives on disk under its parent's id, so it stays after a server restart without appearing in the
+  # session list.
   port = registry.store
-  for _ in option_list(parent)
+  if parent.some? and not retain
     port = Store.memory([folder(options)])
   end
 
@@ -885,13 +899,20 @@ def read(options: Config.Options, listed: Entry, at: Address[Msg]) -> Result[Loa
 end
 
 # Starts the session that a load read, and answers the requests that waited for it. A load of a session deleted since
-# it began is dropped.
+# it began is dropped. A child keeps the ceiling its creation saved, so a later change of the parent's profile
+# never widens it, also across a restart; a file made before the ceiling was saved falls back to the parent's
+# header profile.
 def registered(registry: Registry, id: String, read: Result[Loaded]) -> Registry
   found = registry.sessions.select { |entry| entry.summary.id == id and not entry.waiting.empty? }
   return registry if found.empty?
 
   listed = found[0]
-  case started(registry.options, listed, read, ceiling_of(registry.sessions, listed.header.parent))
+  ceiling = listed.header.ceiling
+  if ceiling.none? and listed.header.parent.some?
+    ceiling = ceiling_of(registry.sessions, listed.header.parent)
+  end
+
+  case started(registry.options, listed, read, ceiling)
     ok(entry) ->
       for waiting in listed.waiting
         Actor.reply(waiting, entry.session.map { |session| session.address }.to_result("not started"))
@@ -1530,9 +1551,10 @@ def created_at(
   profile_wins: Bool,
   ceiling: Optional[String] = none,
   parent_at: Optional[Address[SessionActor.Msg]] = none,
+  retain: Bool = false,
 ) -> Result[String]
   created: Result[Result[String]] = Actor.call(at, CALL_MS) do |reply|
-    Msg.Create(request, parent, ceiling, parent_at, reply)
+    Msg.Create(request, parent, ceiling, parent_at, retain, reply)
   end
 
   id = try try created
@@ -1598,6 +1620,7 @@ end
 
 def without_agent?(tool: String) -> Bool
   return false if tool == "agent" or tool == "agent_send" or tool == "agent_stop"
+  return false if tool == "agent_list" or tool == "agent_delete"
 
   true
 end
@@ -1614,6 +1637,19 @@ def host_of(at: Address[Msg], options: Config.Options, header: Store.Header) -> 
     watch: ->(id: String, names: List[String], handler: Fn[Extensions.Seen, Void]) {
       host_watch(reach, id, names, handler)
     },
+    retained: -> { retained_of(reach) },
+  )
+end
+
+## The ids of the session's retained subagents, oldest first: the persisted children that stay after a restart.
+## Any other session has none to list, as if it did not exist.
+def retained_of(reach: Reach) -> Result[List[String]]
+  all: Result[List[Entry]] = Actor.call(reach.at, CALL_MS) do |reply| Msg.List(reply) end
+  ok(
+    (try all)
+      .select { |entry| entry.header.parent == some(reach.session) and entry.header.retained }
+      .sort_by { |entry| entry.header.created_ms }
+      .map { |entry| entry.summary.id },
   )
 end
 
@@ -1655,7 +1691,8 @@ def child_created(
 
   ceiling = some(parent.profile.map { |shown| shown.name }.unwrap_or(Profiles.DEFAULT))
   parent_at = some(try find_at(at, header.id))
-  id = try created_at(at, options, request, some(header.id), true, ceiling, parent_at)
+  retain = child.retain.unwrap_or(false)
+  id = try created_at(at, options, request, some(header.id), true, ceiling, parent_at, retain)
   # The confinement of the file tools is a setting of the session, like the fork's: the child inherits the parent's
   # effective confinement now (a `PATCH` before this call counts), never the server's default, and a child that is
   # not as confined as its parent must not stay.
@@ -1726,8 +1763,22 @@ def own_or_child(reach: Reach, id: String) -> Result[Address[SessionActor.Msg]]
   child_at(reach, id)
 end
 
-# Another session than a child of the host's is not found, as if it did not exist.
+# Another session than a child of the host's is not found, as if it did not exist. Reaching a child also
+# re-attaches it to its parent: a restart drops the cached parent actor, so the reopened child forwards its
+# events and approvals to the same parent identity and authority again before the call runs.
 def child_at(reach: Reach, id: String) -> Result[Address[SessionActor.Msg]]
+  child = try child_loaded(reach, id)
+
+  # The parent is loaded whenever one of its tools reaches a child; a parent gone since leaves the child alone.
+  case find_at(reach.at, reach.session)
+    ok(parent) -> SessionActor.adopted(child, parent)
+    error(_) -> nil
+  end
+
+  ok(child)
+end
+
+def child_loaded(reach: Reach, id: String) -> Result[Address[SessionActor.Msg]]
   found: Result[Result[Found]] = Actor.call(reach.at, CALL_MS) do |reply| Msg.FindChild(reach.session, id, reply) end
 
   case try try found

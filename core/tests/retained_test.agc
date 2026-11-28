@@ -1,0 +1,519 @@
+## Retained subagents (`retain: true`): a waited child is kept instead of deleted, stays after a server restart
+## without appearing in the session list, and resumes with its prior context. Each turn here runs its fixture in
+## order; the child of an `agent` call shares the identical replies.
+
+import Protocol from "pkg/protocol/protocol"
+import Agents from "../src/ext/agents"
+import Core from "../core"
+import Spec from "../src/tools/spec"
+import H from "support/harness"
+
+ANSWER = "Hello! It's a pleasure to meet you."
+
+# A waited `retain` task keeps its child: the answer names its stable id, its file stays on disk, and the session
+# list hides it. After a restart the child still loads with its history, `agent_list` names it `idle` with its
+# provider, model and profile, and a resumed `agent_send` (run here directly on a fresh table, as after a restart)
+# reaches the model with the prior context. `agent_delete` then removes the session file with its artifacts and
+# refuses the next resume as gone.
+def test_retained_child_survives_restart_and_resumes_with_prior_context() -> Result[Void]
+  calls: Channel[Core.Call] = Channel.new(4)
+  replies = [
+    "agent_retain.sse", "text.sse", "text.sse", "agent_list.sse", "text.sse", "spawn.sse", "text.sse", "text.sse",
+  ]
+
+  setup = H.Setup(replies: replies, registry: some(with_spawn(calls)), approvals: false)
+  H.using(setup) do |h|
+    parent = try H.new_session(h)
+    a = try H.subscribe(h, parent)
+    _ = try H.send(h, parent, "Go.")
+    a = try H.until(a, Protocol.EventKind.TurnFinished)
+    H.close(a)
+    _ = try H.next_request(h)
+    _ = try H.next_request(h)
+    answered = (try H.next_request(h)).body
+    child = try child_from_file(h, parent)
+    try Test.assert(answered.include?("[retained as #{child}]"), "the answer names no retained id")
+    # The child is kept, on disk, and out of the session list.
+    try Test.assert(File.stat(H.session_file(h, child)).ok?, "the retained child's file is gone")
+    listed = (try H.get(h, Protocol.SESSIONS_PATH)).text
+    try Test.assert(listed.include?(parent) and not listed.include?(child), "the list: #{listed}")
+    try Test.eq((try H.get(h, Protocol.session_path(child))).status, 200)
+    kept = (try H.session(h, child)).history.map { |m| m.text }.join("\n")
+    try Test.assert(kept.include?(ANSWER), "the kept child lost its answer")
+
+    H.restarted(h, H.Setup(replies: replies, registry: some(with_spawn(calls)), approvals: false), "") do |r|
+      again = (try H.get(r, Protocol.SESSIONS_PATH)).text
+      try Test.assert(again.include?(parent) and not again.include?(child), "the list after restart: #{again}")
+      try Test.eq((try H.get(r, Protocol.session_path(child))).status, 200)
+      # `agent_list` names the retained child with its state, provider, model and profile.
+      b = try H.subscribe(r, parent)
+      _ = try H.send(r, parent, "List them.")
+      b = try H.until(b, Protocol.EventKind.TurnFinished)
+      H.close(b)
+      _ = try H.next_request(r)
+      listed_body = (try H.next_request(r)).body
+      try Test.assert(listed_body.include?(child), "the list names no id: #{clipped(listed_body)}")
+      try Test.assert(listed_body.include?("idle"), "the list names no state: #{clipped(listed_body)}")
+      try Test.assert(listed_body.include?("local/"), "the list names no provider/model")
+      # The host of a fresh turn reaches the reopened child with its history, under the same parent.
+      c = try H.subscribe(r, parent)
+      _ = try H.send(r, parent, "Ping.")
+      c = try H.until(c, Protocol.EventKind.TurnFinished)
+      H.close(c)
+      _ = try H.next_request(r)
+      _ = try H.next_request(r)
+      host = try host_of(calls)
+      before = try host.snapshot.call(child)
+      try Test.assert(before.history.map { |m| m.text }.join("\n").include?(ANSWER), "the restart lost history")
+      send_tool = retained_tools().send
+      ctx = retained_ctx(host, parent, r.work)
+      resumed = try send_tool.run.call(ctx, try JSON.parse("{\"id\": \"#{child}\", \"text\": \"Follow up.\"}"))
+      try Test.assert(resumed.include?(ANSWER), "the resumed answer is gone: #{clipped(resumed)}")
+      asked = (try H.next_request(r)).body
+      try Test.assert(asked.include?("Say hi."), "the model lost the prior prompt")
+      try Test.assert(asked.include?("Follow up."), "the model lost the follow-up")
+      # `agent_delete` removes the session file with its artifacts, and the next resume is refused as gone.
+      delete_tool = retained_tools().delete
+      deleted = try delete_tool.run.call(ctx, try JSON.parse("{\"id\": \"#{child}\"}"))
+      try Test.assert(deleted == "deleted #{child}", "the delete answers: #{deleted}")
+      try Test.assert(not File.stat(H.session_file(r, child)).ok?, "the deleted child's file stays")
+      try Test.eq((try H.get(r, Protocol.session_path(child))).status, 404)
+      refused = send_tool.run.call(ctx, try JSON.parse("{\"id\": \"#{child}\", \"text\": \"Again.\"}"))
+      try Test.assert(not refused.ok?, "a deleted child resumed")
+      Test.assert(message_of(refused).include?("no child session"), "a deleted child resumes: #{refused}")
+    end
+  end
+end
+
+# Two resumes racing the same idle retained child share its one live turn: both are accepted with the same turn id,
+# the turn reads both messages, and exactly one answer ends it. The held reply is the deterministic barrier; the
+# whole run repeats, since races must stay quiet every time.
+def test_competing_resumes_share_one_live_turn() -> Result[Void]
+  for _round in 1..5
+    try competing_resumes_share_one_live_turn()
+  end
+
+  ok()
+end
+
+def competing_resumes_share_one_live_turn() -> Result[Void]
+  calls: Channel[Core.Call] = Channel.new(4)
+  replies = ["spawn.sse", "text.sse", "text.sse@hold", "text.sse", "text.sse"]
+  setup = H.Setup(replies: replies, registry: some(with_spawn(calls)), approvals: false)
+  H.using(setup) do |h|
+    parent = try H.new_session(h)
+    a = try H.subscribe(h, parent)
+    _ = try H.send(h, parent, "Ping.")
+    a = try H.until(a, Protocol.EventKind.TurnFinished)
+    H.close(a)
+    _ = try H.next_request(h)
+    _ = try H.next_request(h)
+    host = try host_of(calls)
+    tools = retained_tools()
+    ctx = retained_ctx(host, parent, h.work)
+    started = try tools.agent.run.call(
+      ctx,
+      try JSON.parse("{\"tasks\": [{\"prompt\": \"Say hi.\", \"retain\": true}], \"wait\": false}"),
+    )
+
+    child = started.split("\n")[0].split(" ")[0]
+    # The child's first turn holds its model reply: both resumes below queue into it while it runs.
+    first = try host.send.call(child, "First.")
+    second = try host.send.call(child, "Second.")
+    try Test.assert(not first.turn_id.empty?, "the first resume started no turn")
+    try Test.eq(first.turn_id, second.turn_id)
+    c = try H.subscribe(h, child)
+    p = try H.subscribe(h, parent)
+    H.release(h)
+    c = try H.until(c, Protocol.EventKind.TurnFinished)
+    H.close(c)
+    said = (try H.session(h, child)).history.map { |m| m.text }.join("\n")
+    try Test.assert(said.include?("First."), "the turn lost the first resume")
+    try Test.assert(said.include?("Second."), "the turn lost the second resume")
+    try Test.assert(said.include?(ANSWER), "the turn gave no answer")
+    # The async finish wakes the parent: await its turn and every model request, so no turn or request is left.
+    p = try H.until(p, Protocol.EventKind.TurnFinished)
+    H.close(p)
+    held = try H.next_request(h)
+    _ = try H.next_request(h)
+    _ = try H.next_request(h)
+    Test.assert(held.body.include?("Say hi."), "the child's first request lost its prompt")
+  end
+end
+
+# A stranger's handle reaches no retained child: every function that names one is not found, while the parent's own
+# handle lists, reads and resumes it.
+def test_a_stranger_is_not_found_on_a_retained_child() -> Result[Void]
+  calls: Channel[Core.Call] = Channel.new(4)
+  replies = ["agent_retain.sse", "text.sse", "text.sse", "spawn.sse", "text.sse", "spawn.sse", "text.sse"]
+
+  setup = H.Setup(replies: replies, registry: some(with_spawn(calls)), approvals: false)
+  H.using(setup) do |h|
+    parent = try H.new_session(h)
+    a = try H.subscribe(h, parent)
+    _ = try H.send(h, parent, "Go.")
+    a = try H.until(a, Protocol.EventKind.TurnFinished)
+    H.close(a)
+    child = try child_from_file(h, parent)
+    b = try H.subscribe(h, parent)
+    _ = try H.send(h, parent, "Ping.")
+    b = try H.until(b, Protocol.EventKind.TurnFinished)
+    H.close(b)
+    host = try host_of(calls)
+    stranger = try H.new_session(h)
+    c = try H.subscribe(h, stranger)
+    _ = try H.send(h, stranger, "Ping.")
+    c = try H.until(c, Protocol.EventKind.TurnFinished)
+    H.close(c)
+    other = try host_of(calls)
+    try Test.eq(try host.retained.call(), [child])
+    try Test.eq(try other.retained.call(), [])
+    for id in [child]
+      try Test.eq(kind_of(other.send.call(id, "Hi.")), Protocol.KIND_SESSION_NOT_FOUND)
+      try Test.eq(kind_of(other.stop.call(id)), Protocol.KIND_SESSION_NOT_FOUND)
+      try Test.eq(kind_of(other.delete.call(id)), Protocol.KIND_SESSION_NOT_FOUND)
+      try Test.eq(kind_of(other.snapshot.call(id)), Protocol.KIND_SESSION_NOT_FOUND)
+      try Test.eq(
+        kind_of(other.watch.call(id, ["turn_finished"], ->(_seen: Core.Seen) { nil })),
+        Protocol.KIND_SESSION_NOT_FOUND,
+      )
+    end
+
+    resumed = try host.snapshot.call(child)
+    Test.assert(resumed.history.map { |m| m.text }.join("\n").include?(ANSWER), "the parent lost its child")
+  end
+end
+
+# A restart that cuts a retained child's turn while its tool runs ends it as `cancelled` in its file, without
+# replaying its unfinished call and without starting a new turn. `agent_list` marks it `interrupted (cancelled)`,
+# and the resumed turn reaches the model with the paired history but no dangling tool call: the file still holds
+# exactly one `tool_started` with no `tool_finished` for it, the parked tool ran exactly once, and the resumed
+# request carries the prior conversation with no `tool_calls` on the wire.
+def test_an_interrupted_retained_child_does_not_replay_its_tool() -> Result[Void]
+  pre_calls: Channel[Core.Call] = Channel.new(4)
+  parked: Channel[Core.Call] = Channel.new(4)
+  gate: Channel[Bool] = Channel.new(1)
+  replies = ["agent_retain_nowait.sse", "block.sse", "spawn.sse", "text.sse", "text.sse"]
+  pre = H.Setup(
+    replies: replies,
+    registry: some(with_spawn_and_block(pre_calls, parked, gate)),
+    approvals: false,
+    max_rounds: some(1),
+  )
+
+  H.using(pre) do |h|
+    parent = try H.new_session(h)
+    a = try H.subscribe(h, parent)
+    _ = try H.send(h, parent, "Go.")
+    # `max_rounds: 1` ends the parent's turn right after its `agent` call, so the parent is done while the child
+    # parks in `block`: the two model requests below are the parent's and then the child's, in that order.
+    a = try H.until(a, Protocol.EventKind.TurnFinished)
+    H.close(a)
+    started = try parked.recv(5000)
+    child = try started.session.to_result("the parked call names no session")
+    parent_request = try H.next_request(h)
+    child_request = try H.next_request(h)
+    try Test.assert(parent_request.body.include?("Go."), "the first request is not the parent's")
+    try Test.assert(child_request.body.include?("Say hi."), "the second request is not the child's")
+    # The cut lands while the tool runs; the stored records are checked after the restart below, once the
+    # stopped server flushed them.
+
+    # The fake answers from one shared script, so the post-restart requests continue its order; the fresh
+    # channel below keeps the after-restart host isolated from anything sent before it.
+    calls: Channel[Core.Call] = Channel.new(4)
+    post = H.Setup(replies: replies, registry: some(with_spawn_and_block(calls, parked, gate)), approvals: false)
+    H.restarted(h, post, "\n{cut") do |r|
+      host = try host_of_after(r, parent, calls)
+      try Test.assert(not calls.recv(0).ok?, "a second call reached the fresh channel")
+      idle = try host.snapshot.call(child)
+      try Test.eq(idle.turn_id, none)
+      tools = retained_tools()
+      ctx = retained_ctx(host, parent, r.work)
+      listed = try tools.list.run.call(ctx, try JSON.parse("{}"))
+      try Test.assert(listed.include?("#{child} interrupted (cancelled)"), "the list marks nothing: #{listed}")
+      # No turn restarted on its own: the only model requests so far are the parent's own two.
+      first = try H.next_request(r)
+      second = try H.next_request(r)
+      try Test.assert(first.body.include?("Ping."), "a child request ran before the parent's")
+      try Test.assert(first.body.include?("spawn"), "the parent's turn lost the tool")
+      try Test.assert(second.body.include?(child), "the parent's second request lost the child")
+      # Neither the restart nor the turns above replayed the unfinished call: it ran exactly once.
+      try Test.assert(not parked.recv(0).ok?, "the restart replayed the parked tool")
+      # The cut landed while the tool ran: `tool_started` is saved, with no `tool_finished` for it.
+      cut = try File.read_text(H.session_file(r, child))
+      try Test.eq(cut.split("\"tool_started\"").size - 1, 1)
+      try Test.eq(cut.split("\"tool_finished\"").size - 1, 0)
+      resumed = try tools.send.run.call(ctx, try JSON.parse("{\"id\": \"#{child}\", \"text\": \"Again.\"}"))
+      try Test.assert(resumed.include?("end_turn"), "the resumed turn did not end: #{clipped(resumed)}")
+      try Test.assert(resumed.include?(ANSWER), "the resumed turn did not answer: #{clipped(resumed)}")
+      asked = (try H.next_request(r)).body
+      try Test.assert(asked.include?("Say hi."), "the model lost the prior prompt")
+      try Test.assert(asked.include?("Again."), "the model lost the follow-up")
+      # The unfinished call is omitted from the wire history, not left dangling: no message carries a tool call.
+      try Test.assert(not asked.include?("\"tool_calls\""), "the resumed request replays the cut call")
+      text = try File.read_text(H.session_file(r, child))
+      try Test.eq(text.split("\"tool_started\"").size - 1, 1)
+      try Test.eq(text.split("\"tool_finished\"").size - 1, 0)
+      Test.assert(not parked.recv(0).ok?, "the resumed turn replayed the parked tool")
+    end
+  end
+end
+
+# Without `retain` nothing changes: a waited child is deleted with its answer, and its file is gone at once.
+def test_a_waited_child_without_retain_is_still_deleted() -> Result[Void]
+  calls: Channel[Core.Call] = Channel.new(4)
+  replies = ["agent_one.sse", "bash_echo.sse", "text.sse", "text.sse"]
+  H.using(H.Setup(replies: replies, registry: some(with_spawn(calls)), approvals: false)) do |h|
+    parent = try H.new_session(h)
+    a = try H.subscribe(h, parent)
+    _ = try H.send(h, parent, "Go.")
+    a = try H.until(a, Protocol.EventKind.TurnFinished)
+    H.close(a)
+    child = try child_from_file(h, parent)
+    try Test.eq((try H.get(h, Protocol.session_path(child))).status, 404)
+    try Test.assert(not File.stat(H.session_file(h, child)).ok?, "the child's file stays")
+    said = (try H.session(h, parent)).history.map { |m| m.text }.join("\n")
+    Test.assert(not said.include?("[retained as"), "a plain child reads as retained")
+  end
+end
+
+# A resume is refused before anything is sent when the child runs, when its folder is gone, or when it would escape
+# the parent's confinement or trust. A stranger's id and the session's own are refused as the handle refuses them.
+def test_resume_refusals_are_explicit() -> Result[Void]
+  running = retained_rig(
+    ["kept"],
+    ->(id: String) { ok(running_session(id).with(cwd: "/tmp", confine: false)) },
+    ->(_name: String) { error("no env") },
+    idle_session("parent"),
+  )
+
+  busy = running.send.run.call(running.ctx, try JSON.parse("{\"id\": \"kept\", \"text\": \"Again.\"}"))
+  try Test.assert(message_of(busy).include?("is running"), "a running child resumes: #{busy}")
+
+  gone = retained_rig(
+    ["kept"],
+    ->(id: String) { ok(idle_session(id).with(cwd: "/gone-xyz-retained-test")) },
+    ->(_name: String) { error("no env") },
+    idle_session("parent"),
+  )
+
+  missing = gone.send.run.call(gone.ctx, try JSON.parse("{\"id\": \"kept\", \"text\": \"Again.\"}"))
+  Test.assert(message_of(missing).include?("is gone"), "a missing folder resumes: #{missing}")
+end
+
+def test_resume_refuses_a_confined_or_untrusted_escape() -> Result[Void]
+  confined = retained_rig(
+    ["kept"],
+    ->(id: String) { ok(idle_session(id).with(cwd: "/")) },
+    ->(_name: String) { error("no env") },
+    Protocol.Session(
+      id: "parent",
+      cwd: "/tmp",
+      model: "m",
+      last_event_id: 0,
+      turn_id: none,
+      turn_from_event_id: none,
+      pending_approvals: [],
+      history: [],
+      confine: true,
+    ),
+  )
+
+  narrowing = confined.send.run.call(confined.ctx, try JSON.parse("{\"id\": \"kept\", \"text\": \"Again.\"}"))
+  try Test.assert(
+    message_of(narrowing).include?("outside this confined session's folder"),
+    "a confined escape resumes: #{narrowing}",
+  )
+
+  untrusted = retained_rig(
+    ["kept"],
+    ->(id: String) { ok(idle_session(id).with(cwd: "/tmp")) },
+    ->(_name: String) { ok("/tmp") },
+    idle_session("parent").with(cwd: "/gone-xyz-untrusted"),
+  )
+
+  moving = untrusted.send.run.call(untrusted.ctx, try JSON.parse("{\"id\": \"kept\", \"text\": \"Again.\"}"))
+  try Test.assert(
+    message_of(moving).include?("outside this session's trust"),
+    "an untrusted escape resumes: #{moving}",
+  )
+
+  stranger = retained_rig(
+    [],
+    ->(id: String) { error("no child session #{id}", kind: Protocol.KIND_SESSION_NOT_FOUND) },
+    ->(_name: String) { error("no env") },
+    idle_session("parent"),
+  )
+
+  denied = stranger.send.run.call(stranger.ctx, try JSON.parse("{\"id\": \"kept\", \"text\": \"Again.\"}"))
+  Test.assert(message_of(denied).include?("no child session"), "a stranger's id resumes: #{denied}")
+end
+
+private
+
+## The `agent`, `agent_send`, `agent_list` and `agent_delete` tools on fresh tables, as after a server restart.
+struct RetainedTools
+  agent: Spec.Tool
+  send: Spec.Tool
+  list: Spec.Tool
+  delete: Spec.Tool
+end
+
+## A rig whose `retained` lists `kept` and whose snapshots come from `seen`, for the refusal tests.
+struct Rig
+  send: Spec.Tool
+  ctx: Spec.Context
+end
+
+def retained_tools() -> RetainedTools
+  tools = Agents.tools(
+    -> { [] },
+    Agents.Limits(max: 0, timeout_ms: 0),
+    ATS.new(),
+    ATS.new(),
+    ATS.new(),
+    ATS.new(),
+    ATS.new(),
+    Agents.Saving(port: none, wanted: ATS.new()),
+  )
+
+  RetainedTools(agent: tools[0], send: tools[1], list: tools[3], delete: tools[4])
+end
+
+def retained_ctx(host: Core.Host, session: String, root: String) -> Spec.Context
+  Spec.Context(root: root, env: ->(_name: String) { error("no env") }, host: some(host), session: some(session))
+end
+
+# The host of a turn the restarted server runs for `parent`: the model calls `spawn`, as at first start.
+def host_of_after(h: H.Harness, parent: String, calls: Channel[Core.Call]) -> Result[Core.Host]
+  b = try H.subscribe(h, parent)
+  _ = try H.send(h, parent, "Ping.")
+  b = try H.until(b, Protocol.EventKind.TurnFinished)
+  H.close(b)
+  host_of(calls)
+end
+
+## A rig whose snapshots come from `seen`: `idle_session` is the child or the parent with no turn running.
+def retained_rig(
+  kept: List[String],
+  seen: Fn[String, Result[Protocol.Session]],
+  env: Fn[String, Result[String]],
+  own: Protocol.Session,
+) -> Rig
+  host = Spec.Host(
+    create: ->(_child: Spec.NewChild) { error("no child starts here") },
+    send: ->(id: String, _text: String) { error("no child session #{id}", kind: Protocol.KIND_SESSION_NOT_FOUND) },
+    stop: ->(_id: String) { error("no child stops here") },
+    delete: ->(_id: String) { ok() },
+    snapshot: ->(id: String) {
+      return seen.call(id) if id != "parent"
+
+      ok(own)
+    },
+    watch: ->(_id: String, _names: List[String], _handler: Fn[Spec.Seen, Void]) { ok() },
+    retained: -> { ok(kept) },
+  )
+
+  tools = Agents.tools(
+    -> { [] },
+    Agents.Limits(max: 0, timeout_ms: 0),
+    ATS.new(),
+    ATS.new(),
+    ATS.new(),
+    ATS.new(),
+    ATS.new(),
+    Agents.Saving(port: none, wanted: ATS.new()),
+  )
+
+  ctx = Spec.Context(root: "/tmp", env: env, host: some(host), session: some("parent"))
+  Rig(send: tools[1], ctx: ctx)
+end
+
+def idle_session(id: String) -> Protocol.Session
+  Protocol.Session(
+    id: id,
+    cwd: "/tmp",
+    model: "m",
+    last_event_id: 0,
+    turn_id: none,
+    turn_from_event_id: none,
+    pending_approvals: [],
+    history: [],
+  )
+end
+
+def running_session(id: String) -> Protocol.Session = idle_session(id).with(turn_id: some("turn-1"))
+
+# The child id the parent's file names besides its own: the forwarded events carry it.
+def child_from_file(h: H.Harness, parent: String) -> Result[String]
+  text = try File.read_text(H.session_file(h, parent))
+  for piece in text.split("\"")
+    return ok(piece) if piece.start_with?("s") and piece.include?("-") and piece.length < 20 and piece != parent
+  end
+
+  error("the parent's file names no child")
+end
+
+def with_spawn(calls: Channel[Core.Call]) -> Core.Registry = Core.registry() |> Core.add_tool(spawn_tool(calls))
+
+# The `spawn` tool that hands the test its host, beside a `block` tool that parks its run.
+def with_spawn_and_block(calls: Channel[Core.Call], parked: Channel[Core.Call], gate: Channel[Bool]) -> Core.Registry
+  (
+    Core.registry()
+    |> Core.add_tool(spawn_tool(calls))
+    |> Core.add_tool(block_tool(parked, gate))
+  )
+end
+
+# A test-only tool that parks its run: it hands the test its call, then waits for a gate the test never opens
+# before the restart, so the cut lands with `tool_started` saved and no `tool_finished`. The wait is bounded, as
+# a held fake reply is: afterwards the old turn ends against the stopped server.
+def block_tool(parked: Channel[Core.Call], gate: Channel[Bool]) -> Core.Tool
+  Core.Tool(
+    name: "block",
+    description: "Parks its run until the test restarts the server.",
+    input_schema: JSON.object({"type": JSON.from("object")}),
+    asks: false,
+    run: ->(call: Core.Call) {
+      _ = parked.send(call, 5000)
+      _ = gate.recv(5000)
+      ok("blocked")
+    },
+    target: ->(_call: Core.Call) { ok("") },
+  )
+end
+
+# A tool that gives the test the call, with its handle.
+def spawn_tool(calls: Channel[Core.Call]) -> Core.Tool
+  Core.Tool(
+    name: "spawn",
+    description: "Gives the test its call.",
+    input_schema: JSON.object({"type": JSON.from("object")}),
+    asks: false,
+    run: ->(call: Core.Call) {
+      _ = calls.send(call, 1000)
+      ok("ok")
+    },
+    target: ->(_call: Core.Call) { ok("") },
+  )
+end
+
+def host_of(calls: Channel[Core.Call]) -> Result[Core.Host] = host_of_call(try calls.recv(5000))
+
+def host_of_call(call: Core.Call) -> Result[Core.Host] = call.host.to_result("the call has no host")
+
+def kind_of[T](result: Result[T]) -> String
+  case result
+    ok(_) -> "ok"
+    error(e) -> e.kind
+  end
+end
+
+def message_of[T](result: Result[T]) -> String
+  case result
+    ok(_) -> ""
+    error(e) -> e.message
+  end
+end
+
+def clipped(body: String) -> String = body.slice(0, [body.length, 400].min.unwrap!)

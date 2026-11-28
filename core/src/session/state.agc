@@ -136,6 +136,9 @@ enum Msg
   ## Gives the events of `names` to `handler` until the session stops; watching the same names again keeps the first.
   Watch(List[String], Fn[Extensions.Seen, Void], Channel[Bool])
   Answer(String, Protocol.Decision, Channel[Result[Void]])
+  ## The actor of the session that started this one, after a restart dropped the cached one: the reopened child
+  ## reaches the same parent identity and authority again.
+  ParentAt(Address[Msg])
   Stop(Optional[String], Channel[Bool])
   Place(Channel[Place])
   Close(Channel[Result[Void]])
