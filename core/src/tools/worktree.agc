@@ -96,6 +96,35 @@ def branch_of(root: String, env: Fn[String, Result[String]]) -> Result[String]
   ok(branch)
 end
 
+## The branch of `root` when it is a Finn-managed worktree of `parent_root`'s repository (a linked worktree rooted
+## under `.finn/worktrees` of that repository, on a branch), else an error. An ordinary folder, a subdirectory
+## inside a Git repository, or another repository is not a managed worktree.
+def managed_branch(parent_root: String, root: String, env: Fn[String, Result[String]]) -> Result[String]
+  return error("#{root} is not a managed worktree") if not git_file?(root)
+
+  out = try git(root, ["rev-parse", "--show-toplevel", "--git-dir", "--git-common-dir", "--abbrev-ref", "HEAD"], env)
+  lines = out.split("\n")
+  return error("#{root} is not a managed worktree") if lines.size != 4
+
+  real_root = try Path.real(root)
+  real_top = try Path.real(lines[0])
+  return error("#{root} is not a worktree root") if real_root != real_top
+
+  git_dir = try canonical_git_path(real_root, lines[1])
+  common_dir = try canonical_git_path(real_root, lines[2])
+  return error("#{root} is not a linked worktree") if git_dir == common_dir
+
+  parent_top = try Path.real(try git(parent_root, ["rev-parse", "--show-toplevel"], env))
+  if not inside_base?(parent_top, real_root) or real_root == base_of(parent_top)
+    return error("#{root} is not a managed worktree of #{parent_top}")
+  end
+
+  branch = lines[3]
+  return error("the worktree at #{root} is on no branch") if branch.empty? or branch == "HEAD"
+
+  ok(branch)
+end
+
 ## Removes the managed worktree at `root` with `branch`, but only when it is safe: a worktree Git refuses (dirty or
 ## with untracked files) stays, a directory Git does not list as a worktree stays unless it holds nothing but the
 ## checkout, and the branch stays when it is not fully merged. Never fails: rollback is best-effort.
@@ -317,6 +346,25 @@ def linked?(path: String) -> Bool
     ok(found) -> found.kind == "link"
     error(_) -> false
   end
+end
+
+## Whether `root/.git` is a regular file, as every linked worktree has (a main repository has a directory and a
+## subdirectory has none).
+def git_file?(root: String) -> Bool
+  case File.lstat("#{root}/.git")
+    ok(found) -> found.kind == "file"
+    error(_) -> false
+  end
+end
+
+## The real path of a Git directory reported relative to `root` or already absolute.
+def canonical_git_path(root: String, dir: String) -> Result[String]
+  full = dir
+  if not dir.start_with?("/")
+    full = "#{root}/#{dir}"
+  end
+
+  Path.real(full)
 end
 
 ## Whether the branch `branch` already exists in `dir`.

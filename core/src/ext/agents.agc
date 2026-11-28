@@ -104,7 +104,7 @@ def tools(
       input_schema: JSON.schema(AgentArgs),
       asks: false,
       run: ->(ctx: Spec.Context, input: JSON.Value) {
-        run_all(ctx, input, roster, limits, turns, waits, wakes, names, locks, saving)
+        run_all(ctx, input, roster, limits, turns, waits, wakes, names, locks, saving, gate)
       },
       target: ->(_ctx: Spec.Context, input: JSON.Value) { ok(agent_target(input)) },
     ),
@@ -172,6 +172,8 @@ DELETE = "agent_delete"
 MAX_ANSWER_CHARS = 8000
 ## How long a wait with no timeout waits at once before it checks its children again.
 WAIT_MS = 3_600_000
+## Lock key serializing slot checks and reservations in `locks` (never matches a session id).
+CAP_LOCK = "$cap"
 
 struct AgentTask
   agent: Optional[String] = none
@@ -329,6 +331,7 @@ def run_all(
   names: ATS[String, String],
   locks: ATS[String, Bool],
   saving: Saving,
+  resuming: ATS[String, Bool],
 ) -> Result[String]
   args = try Spec.args(input, AgentArgs.codec)
   return error("agent needs at least one task") if args.tasks.empty?
@@ -350,9 +353,38 @@ def run_all(
   parent = try parent_profile(host, own)
   store = gated(ctx, saving)
   if args.wait.unwrap_or(true)
-    run_waiting(host, parent, args.tasks, limits, turns, waits, wakes, names, locks, store, ctx.root, ctx.env)
+    run_waiting(
+      host,
+      parent,
+      args.tasks,
+      limits,
+      turns,
+      waits,
+      wakes,
+      names,
+      locks,
+      store,
+      ctx.root,
+      ctx.env,
+      resuming,
+    )
   else
-    run_async(host, own, parent, args.tasks, limits, turns, waits, wakes, names, locks, store, ctx.root, ctx.env)
+    run_async(
+      host,
+      own,
+      parent,
+      args.tasks,
+      limits,
+      turns,
+      waits,
+      wakes,
+      names,
+      locks,
+      store,
+      ctx.root,
+      ctx.env,
+      resuming,
+    )
   end
 end
 
@@ -378,7 +410,8 @@ def run_send(
 
   retained = (try host.retained.call()).include?(args.id)
   if retained
-    if not resuming.put_new(args.id, true)
+    # `false` blocks a second concurrent resume of this child without claiming a cap slot before `resume_allowed`.
+    if not resuming.put_new(args.id, false)
       return error("subagent #{args.id} is running; wait for its answer or stop it with agent_stop first")
     end
 
@@ -389,10 +422,7 @@ def run_send(
         return error(e)
     end
 
-    if limits.max > 0 and live_count(host, turns, wakes, saving) >= limits.max
-      resuming.delete(args.id)
-      return error(capped(limits.max))
-    end
+    try claim_resume_slot(host, args.id, limits, turns, wakes, locks, saving, resuming)
   end
 
   store = gated(ctx, saving)
@@ -500,12 +530,12 @@ def child_state(child: Protocol.Session) -> String
 end
 
 ## Where a retained child works for the coordinator: its managed worktree path and branch, its explicit folder when
-## it differs from the session's, and nothing when it is the session's own. Best-effort: a folder Git does not know
-## reads as an explicit one.
+## it differs from the session's, and nothing when it is the session's own. Best-effort: anything other than a
+## Finn-managed worktree reads as an explicit folder.
 def listed_place(child: Protocol.Session, parent: Protocol.Session, env: Fn[String, Result[String]]) -> String
   return "" if child.cwd == parent.cwd
 
-  case Worktree.branch_of(child.cwd, env)
+  case Worktree.managed_branch(parent.cwd, child.cwd, env)
     ok(branch) -> " worktree: #{child.cwd} (branch #{branch})"
     error(_) -> " cwd: #{child.cwd}"
   end
@@ -541,6 +571,9 @@ def run_delete(
         error(_) -> nil
       end
 
+    # An unloaded child whose folder is gone cannot be loaded for a snapshot, yet still belongs to this session
+    # (`FindChild` already refused strangers with `KIND_SESSION_NOT_FOUND`): proceed straight to `host.delete`.
+    error(e) if e.kind == Protocol.KIND_SESSION_UNAVAILABLE -> nil
     error(e) -> return error("subagent #{args.id} is gone: #{e.message}")
   end
 
@@ -555,7 +588,7 @@ end
 def delete_leftover(child: Protocol.Session, parent: Protocol.Session, env: Fn[String, Result[String]]) -> String
   return "" if child.cwd == parent.cwd
 
-  case Worktree.branch_of(child.cwd, env)
+  case Worktree.managed_branch(parent.cwd, child.cwd, env)
     ok(branch) ->
       (
         " (its worktree #{child.cwd} (branch #{branch}) is left in place; remove it by hand: " +
@@ -633,13 +666,22 @@ def run_waiting(
   saving: Saving,
   home: String,
   env: Fn[String, Result[String]],
+  resuming: ATS[String, Bool],
 ) -> Result[String]
   done: Channel[Heard] = Channel.new([2 * tasks.size + 2, 4].max.unwrap!)
   live: List[Active] = []
   results: Map[Int, String] = {}
   next = 0
   while next < tasks.size or not live.empty?
-    while next < tasks.size and (limits.max == 0 or live_count(host, turns, wakes, saving) < limits.max)
+    while next < tasks.size
+      slot = ""
+      if limits.max > 0
+        case claim_new_slots(host, 1, limits, turns, wakes, locks, saving, resuming)
+          ok(reserved) -> slot = reserved[0]
+          error(_) -> break
+        end
+      end
+
       name = named(tasks[next], parent)
       case start_child(
         host,
@@ -656,6 +698,8 @@ def run_waiting(
         saving,
         home,
         env,
+        resuming,
+        slot,
       )
         ok(active) -> live = live.push(active)
         error(e) -> results = results.put(next, "#{name}: #{e.message}")
@@ -909,14 +953,13 @@ def run_async(
   saving: Saving,
   home: String,
   env: Fn[String, Result[String]],
+  resuming: ATS[String, Bool],
 ) -> Result[String]
-  if limits.max > 0 and live_count(host, turns, wakes, saving) + tasks.size > limits.max
-    return error(capped(limits.max))
-  end
-
+  slots = try claim_new_slots(host, tasks.size, limits, turns, wakes, locks, saving, resuming)
   started: List[String] = []
   shown: Map[String, String] = {}
   kept: Map[String, Bool] = {}
+  index = 0
   for task in tasks
     name = named(task, parent)
     created = host.create.call(
@@ -925,6 +968,7 @@ def run_async(
 
     case created
       error(e) ->
+        release_slots(resuming, slots)
         cleanup_started(host, started, turns, waits, wakes, names, saving)
         return error(e.message)
       ok(_) -> nil
@@ -940,6 +984,7 @@ def run_async(
     claim = claim_wake(host, child, own, waits, wakes)
     case ensure_watch(host, child, turns, waits, wakes, names, locks, saving)
       error(e) ->
+        release_slots(resuming, slots)
         unstarted(host, child, place, turns, waits, wakes, names, saving, env)
         cleanup_started(host, started, turns, waits, wakes, names, saving)
         return error(e.message)
@@ -948,18 +993,27 @@ def run_async(
 
     case send_turn(host, child, task.prompt)
       error(e) ->
+        release_slots(resuming, slots)
         unstarted(host, child, place, turns, waits, wakes, names, saving, env)
         cleanup_started(host, started, turns, waits, wakes, names, saving)
         return error(e.message)
       ok(accepted) ->
         want(saving, child, task.deliverable)
-        case reconcile_async(host, child, own, accepted, claim, turns, wakes, names, locks, saving)
+        reconciled = reconcile_async(host, child, own, accepted, claim, turns, wakes, names, locks, saving)
+        if index < slots.size
+          resuming.delete(slots[index])
+        end
+
+        case reconciled
           ok(_) -> nil
           error(e) ->
+            release_slots(resuming, slots)
             cleanup_started(host, started, turns, waits, wakes, names, saving)
             return error(e.message)
         end
     end
+
+    index = index + 1
   end
 
   ok(started.map { |id| id + shown.get(id).unwrap_or("") + kept_suffix(kept, id) }.join("\n"))
@@ -1012,22 +1066,34 @@ def send_waiting(
 
   waits.put(id, addr)
   sent = host.send.call(id, args.text)
-  if retained
-    resuming.delete(id)
-  end
-
   case sent
     error(e) ->
+      if retained
+        resuming.delete(id)
+      end
+
       forget(turns, waits, wakes, saving, id)
       return error(e.message)
-    ok(_) -> nil
+    ok(accepted) ->
+      if not accepted.turn_id.empty?
+        turns.put(id, accepted.turn_id)
+      end
   end
 
   want(saving, id, args.deliverable)
   active = Active(index: 0, id: id, name: name, deadline: deadline(limits))
   case turn_of_child(host, id)
-    ok(turn) -> turns.put(id, turn)
+    ok(turn) ->
+      turns.put(id, turn)
+      if retained
+        resuming.delete(id)
+      end
+
     error(e) ->
+      if retained
+        resuming.delete(id)
+      end
+
       # The turn may have finished between `send` and the snapshot: its finish is already waiting, so it is
       # collected instead of failing a child that has an answer.
       case done.recv(0)
@@ -1102,12 +1168,12 @@ def send_async(
   end
 
   sent = send_turn(host, id, args.text)
-  if retained
-    resuming.delete(id)
-  end
-
   case sent
     error(e) ->
+      if retained
+        resuming.delete(id)
+      end
+
       if not claim.contended
         abandon_wake(wakes, id, claim.prior)
       end
@@ -1115,7 +1181,12 @@ def send_async(
       error(e.message)
     ok(accepted) ->
       want(saving, id, args.deliverable)
-      case reconcile_async(host, id, own, accepted, claim, turns, wakes, names, locks, saving)
+      reconciled = reconcile_async(host, id, own, accepted, claim, turns, wakes, names, locks, saving)
+      if retained
+        resuming.delete(id)
+      end
+
+      case reconciled
         ok(_) -> ok(id)
         error(e) -> error(e.message)
       end
@@ -1228,16 +1299,28 @@ def start_child(
   saving: Saving,
   home: String,
   env: Fn[String, Result[String]],
+  resuming: ATS[String, Bool],
+  slot: String,
 ) -> Result[Active]
-  child = try host.create.call(
+  created = host.create.call(
     Spec.NewChild(profile: profile_of(task), cwd: task.cwd, worktree: task.worktree, retain: task.retain),
   )
+
+  case created
+    ok(_) -> nil
+    error(e) ->
+      release_slot(resuming, slot)
+      return error(e.message)
+  end
+
+  child = created.unwrap_or("")
 
   names.put(child, name)
   place = place_of(host, child, home, task.worktree.some?, env)
   addr = done.address
   case ensure_watch(host, child, turns, waits, wakes, names, locks, saving)
     error(e) ->
+      release_slot(resuming, slot)
       unstarted(host, child, place, turns, waits, wakes, names, saving, env)
       return error(e.message)
     ok(_) -> nil
@@ -1246,21 +1329,30 @@ def start_child(
   waits.put(child, addr)
   case host.send.call(child, task.prompt)
     error(e) ->
+      release_slot(resuming, slot)
       unstarted(host, child, place, turns, waits, wakes, names, saving, env)
       return error(e.message)
-    ok(_) -> nil
+    ok(accepted) ->
+      if not accepted.turn_id.empty?
+        turns.put(child, accepted.turn_id)
+      end
   end
 
   want(saving, child, task.deliverable)
 
   case turn_of_child(host, child)
-    ok(turn) -> turns.put(child, turn)
+    ok(turn) ->
+      turns.put(child, turn)
+      release_slot(resuming, slot)
     error(e) ->
       # The turn may have finished between `send` and the snapshot: its finish is already waiting for the waiter,
       # so the child keeps its turn instead of failing with an answer on its way.
       case done.recv(0)
-        ok(heard) -> turns.put(child, heard.turn_id)
+        ok(heard) ->
+          turns.put(child, heard.turn_id)
+          release_slot(resuming, slot)
         error(_) ->
+          release_slot(resuming, slot)
           cleanup_one(host, child, turns, waits, wakes, names, saving)
           return error(e.message)
       end
@@ -1508,28 +1600,132 @@ def forget(
   saving.wanted.delete(child)
 end
 
-# How many children of this session run a turn now: the slots the cap counts. A child whose turn has ended since
-# (its parent `/stop` stopped it, or its answer is on its way) is idle and frees its slot at once, instead of
-# waiting for its `turn_finished` to reach the watcher; a call a stop cancelled still frees its slots even though it
-# never cleans up. An async turn owed its wake keeps its entry until the watcher delivers it, so freeing the slot
-# never loses the wake. Freeing the slot only drops the expected turn, never a deliverable flag: the waiter or the
-# reaper still owns that answer and consumes the flag while saving it. Children gone since leave the table with
-# their flag, whose answer is unreadable anyway. `send` starts a turn before it answers, so a snapshot
-# right after it already shows the turn: two calls in a row cannot evade the cap while a started turn is not yet
-# visible.
-def live_count(host: Spec.Host, turns: ATS[String, String], wakes: ATS[String, String], saving: Saving) -> Int
-  count = 0
+# Atomically reserve a cap slot for the retained child `id` (which already holds `resuming[id] == false`): dead turns
+# are pruned outside `CAP_LOCK`, and the active count plus reservation run under `CAP_LOCK` with table operations
+# alone, so two concurrent resumes of distinct children cannot both pass `limits.max`.
+def claim_resume_slot(
+  host: Spec.Host,
+  id: String,
+  limits: Limits,
+  turns: ATS[String, String],
+  wakes: ATS[String, String],
+  locks: ATS[String, Bool],
+  saving: Saving,
+  resuming: ATS[String, Bool],
+) -> Result[Void]
+  return ok() if limits.max == 0
+
+  idle = prune_turns(host, turns, wakes, saving)
+  claim_lock(locks, CAP_LOCK)
+  allowed = active_count(turns, resuming, idle) < limits.max
+  if allowed
+    resuming.put(id, true)
+  else
+    resuming.delete(id)
+  end
+
+  release_lock(locks, CAP_LOCK)
+  return ok() if allowed
+
+  error(capped(limits.max))
+end
+
+# Atomically reserve `count` cap slots for newly started children under `CAP_LOCK`, returning their keys in `resuming`.
+def claim_new_slots(
+  host: Spec.Host,
+  count: Int,
+  limits: Limits,
+  turns: ATS[String, String],
+  wakes: ATS[String, String],
+  locks: ATS[String, Bool],
+  saving: Saving,
+  resuming: ATS[String, Bool],
+) -> Result[List[String]]
+  return ok([]) if limits.max == 0
+
+  idle = prune_turns(host, turns, wakes, saving)
+  claim_lock(locks, CAP_LOCK)
+  slots: List[String] = []
+  allowed = active_count(turns, resuming, idle) + count <= limits.max
+  if allowed
+    for _i in 0...count
+      slots = slots.push(reserve_key(resuming))
+    end
+  end
+
+  release_lock(locks, CAP_LOCK)
+  return ok(slots) if allowed
+
+  error(capped(limits.max))
+end
+
+def reserve_key(resuming: ATS[String, Bool]) -> String
+  while true
+    slot = "$slot-#{OpenSSL.Random.hex(8)}"
+    return slot if resuming.put_new(slot, true)
+  end
+
+  ""
+end
+
+def release_slot(resuming: ATS[String, Bool], slot: String) -> Void
+  if not slot.empty?
+    resuming.delete(slot)
+  end
+end
+
+def release_slots(resuming: ATS[String, Bool], slots: List[String]) -> Void
+  for slot in slots
+    resuming.delete(slot)
+  end
+end
+
+# Inspect `turns` outside `CAP_LOCK`: a child whose turn has ended since (its parent `/stop` stopped it, or its answer
+# is on its way) frees its slot at once, while an async turn still owed its wake keeps its entry and is recorded in
+# the returned map so `active_count` skips that turn id. Freeing the slot never drops a deliverable flag unless the
+# child itself is gone (`KIND_SESSION_NOT_FOUND`).
+def prune_turns(
+  host: Spec.Host,
+  turns: ATS[String, String],
+  wakes: ATS[String, String],
+  saving: Saving,
+) -> Map[String, String]
+  idle: Map[String, String] = {}
   for id in turns.keys()
+    recorded = turns.get(id).unwrap_or("")
     case host.snapshot.call(id)
-      ok(session) if session.turn_id.some? -> count = count + 1
+      ok(session) if session.turn_id.some? -> nil
       ok(_) ->
         case wakes.get(id)
-          ok(_) -> nil
-          error(_) -> turns.delete(id)
+          ok(_) -> idle = idle.put(id, recorded)
+          error(_) -> forget_turn_if(turns, id, recorded)
         end
 
       error(e) if e.kind == Protocol.KIND_SESSION_NOT_FOUND -> forget_turn(turns, saving, id)
-      error(_) -> count = count + 1
+      error(_) -> nil
+    end
+  end
+
+  idle
+end
+
+# How many slots are held now under `CAP_LOCK`: tracked turns (excluding async turns `prune_turns` already saw idle
+# on the same turn id) plus in-flight slot reservations (`resuming[key] == true`), deduplicated by key. Only table
+# reads run here, never a host call.
+def active_count(turns: ATS[String, String], resuming: ATS[String, Bool], idle: Map[String, String]) -> Int
+  count = 0
+  counted: List[String] = []
+  for id in turns.keys()
+    recorded = turns.get(id).unwrap_or("")
+    if not recorded.empty? and idle.get(id) != some(recorded)
+      count = count + 1
+      counted = counted.push(id)
+    end
+  end
+
+  for id in resuming.keys()
+    if resuming.get(id) == ok(true) and not counted.include?(id)
+      count = count + 1
     end
   end
 

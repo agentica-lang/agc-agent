@@ -497,6 +497,8 @@ enum Msg
   ## The address of a child `id` of the session `parent`; the session itself and any other session are not found.
   FindChild(String, String, Channel[Result[Found]])
   Delete(String, Channel[Result[Void]])
+  ## Deletes a child `id` of the session `parent`, stopping a loaded turn first without loading an unloaded child.
+  DeleteChild(String, String, Channel[Result[Void]])
   List(Channel[List[Entry]])
   Load(String, Result[Loaded])
   ## What a list read of session files, kept for the next list.
@@ -608,20 +610,20 @@ def handle(registry: Registry, msg: Msg) -> Actor.Step[Registry]
         return Actor.continue(registry)
       end
 
-      case ended(found[0])
-        ok(entry) ->
-          removed = Store.remove(entry.file)
-          sessions = registry.sessions.map { |e| replaced(e, entry) }
-          if removed.ok?
-            sessions = without_session(registry.with(sessions: sessions), entry, "deleted")
-          end
+      delete_entry(registry, found[0], reply)
 
-          Actor.reply(reply, removed)
-          Actor.continue(registry.with(sessions: sessions))
-        error(e) ->
-          Actor.reply(reply, error(e))
-          Actor.continue(registry)
+    Msg.DeleteChild(parent, id, reply) ->
+      found = registry.sessions.select { |entry| entry.summary.id == id and entry.header.parent == some(parent) }
+      if found.empty?
+        Actor.reply(reply, error("no child session #{id}", kind: Protocol.KIND_SESSION_NOT_FOUND))
+        return Actor.continue(registry)
       end
+
+      for session in option_list(found[0].session)
+        _ = SessionActor.stop(session.address, none)
+      end
+
+      delete_entry(registry, found[0], reply)
 
     Msg.Listed(read) ->
       sessions = registry.sessions.map { |entry| with_listed(entry, read) }
@@ -634,6 +636,23 @@ def handle(registry: Registry, msg: Msg) -> Actor.Step[Registry]
       Actor.reply(reply, true)
       adopted = Entry(summary: summary_of(registry.options, header), header: header, file: file, session: none)
       Actor.continue(registry.with(sessions: registry.sessions.push(adopted)))
+  end
+end
+
+def delete_entry(registry: Registry, target: Entry, reply: Channel[Result[Void]]) -> Actor.Step[Registry]
+  case ended(target)
+    ok(entry) ->
+      removed = Store.remove(entry.file)
+      sessions = registry.sessions.map { |e| replaced(e, entry) }
+      if removed.ok?
+        sessions = without_session(registry.with(sessions: sessions), entry, "deleted")
+      end
+
+      Actor.reply(reply, removed)
+      Actor.continue(registry.with(sessions: sessions))
+    error(e) ->
+      Actor.reply(reply, error(e))
+      Actor.continue(registry)
   end
 end
 
@@ -1735,10 +1754,13 @@ end
 
 def host_stop(reach: Reach, id: String) -> Result[Bool] = SessionActor.stop(try child_at(reach, id), none)
 
-# A child's turn stops first: a session with a running turn is not deleted.
+# A child's turn stops first: a session with a running turn is not deleted. An unloaded child is deleted directly
+# without loading its actor, so a retained child whose folder is gone can still be removed.
 def host_delete(reach: Reach, id: String) -> Result[Void]
-  _ = try SessionActor.stop(try child_at(reach, id), none)
-  deleted: Result[Result[Void]] = Actor.call(reach.at, CALL_MS) do |reply| Msg.Delete(id, reply) end
+  deleted: Result[Result[Void]] = Actor.call(reach.at, CALL_MS) do |reply|
+    Msg.DeleteChild(reach.session, id, reply)
+  end
+
   try try deleted
   ok()
 end

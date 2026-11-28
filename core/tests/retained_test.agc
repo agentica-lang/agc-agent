@@ -649,6 +649,107 @@ def test_orphan_retained_child_swept_on_restart() -> Result[Void]
   end
 end
 
+# A retained child whose explicit folder was removed before restart can still be deleted with `agent_delete` and
+# disappears from `agent_list`, while a stranger's id, the session's own id, and an already-deleted id stay refused.
+def test_missing_folder_retained_child_can_be_deleted_after_restart() -> Result[Void]
+  calls: Channel[Core.Call] = Channel.new(4)
+  replies = ["spawn.sse", "text.sse", "spawn.sse", "text.sse", "spawn.sse", "text.sse"]
+  setup = H.Setup(replies: replies, registry: some(with_spawn(calls)), approvals: false)
+  H.using(setup) do |h|
+    gone = "#{h.work}/gone_dir"
+    try Dir.mkdir(gone)
+    parent = try H.new_session(h)
+    stranger = try H.new_session(h)
+    host = try host_of_after(h, parent, calls)
+    child = try host.create.call(Core.NewChild(cwd: some(gone), retain: some(true)))
+    try Test.assert(File.stat(H.session_file(h, child)).ok?, "retained child file missing")
+    try Path.remove(gone)
+    post_calls: Channel[Core.Call] = Channel.new(4)
+    post = H.Setup(replies: replies, registry: some(with_spawn(post_calls)), approvals: false)
+    H.restarted(h, post, "") do |r|
+      parent_host = try host_of_after(r, parent, post_calls)
+      stranger_host = try host_of_after(r, stranger, post_calls)
+      tools = retained_tools()
+      parent_ctx = retained_ctx(parent_host, parent, r.work)
+      stranger_ctx = retained_ctx(stranger_host, stranger, r.work)
+      # Before delete, `agent_list` still shows the missing-folder child.
+      before = try tools.list.run.call(parent_ctx, try JSON.parse("{}"))
+      try Test.assert(before.include?(child), "missing-folder child absent before delete: #{before}")
+      # A stranger cannot delete another parent's missing-folder child, and neither can a session delete itself.
+      denied = tools.delete.run.call(stranger_ctx, try JSON.parse("{\"id\": \"#{child}\"}"))
+      try Test.assert(not denied.ok?, "stranger deleted missing-folder child: #{denied}")
+      try Test.assert(File.stat(H.session_file(r, child)).ok?, "stranger removed child file")
+      self_del = tools.delete.run.call(parent_ctx, try JSON.parse("{\"id\": \"#{parent}\"}"))
+      try Test.assert(not self_del.ok?, "parent deleted itself: #{self_del}")
+      # The parent deletes its own missing-folder child cleanly without needing to load its actor.
+      deleted = try tools.delete.run.call(parent_ctx, try JSON.parse("{\"id\": \"#{child}\"}"))
+      try Test.eq(deleted, "deleted #{child}")
+      try Test.assert(not File.stat(H.session_file(r, child)).ok?, "deleted child file stayed")
+      try Test.eq((try H.get(r, Protocol.session_path(child))).status, 404)
+      after = try tools.list.run.call(parent_ctx, try JSON.parse("{}"))
+      try Test.eq(after, "no retained subagents")
+      # Deleting the already-deleted id again is refused.
+      again = tools.delete.run.call(parent_ctx, try JSON.parse("{\"id\": \"#{child}\"}"))
+      Test.assert(not again.ok?, "already-deleted child deleted twice: #{again}")
+    end
+  end
+end
+
+# An explicit `cwd` subdirectory inside a Git repository is listed as `cwd:` (not `worktree:`) and deleted with the
+# folder leftover note (never recommending `git worktree remove` or `git branch -d`).
+def test_explicit_cwd_subdir_in_git_repo_is_not_listed_as_worktree() -> Result[Void]
+  calls: Channel[Core.Call] = Channel.new(4)
+  replies = ["spawn.sse", "text.sse"]
+  setup = H.Setup(
+    replies: replies,
+    registry: some(with_spawn(calls)),
+    approvals: false,
+    skills: true,
+    trust: some(["work"]),
+  )
+
+  H.using(setup) do |h|
+    try init_repo(h.work)
+    sub = "#{h.work}/sub"
+    try Dir.mkdir(sub)
+    parent = try H.new_session(h)
+    host = try host_of_after(h, parent, calls)
+    child = try host.create.call(Core.NewChild(cwd: some(sub), retain: some(true)))
+    sub_cwd = (try host.snapshot.call(child)).cwd
+    tools = retained_tools()
+    ctx = Spec.Context(
+      root: h.work,
+      env: ->(name: String) { H.fake_env(name) },
+      host: some(host),
+      session: some(parent),
+    )
+
+    listed = try tools.list.run.call(ctx, try JSON.parse("{}"))
+    try Test.assert(listed.include?("cwd: #{sub_cwd}"), "list omits explicit cwd: #{listed}")
+    try Test.assert(not listed.include?("worktree:"), "list misclassified subdir as worktree: #{listed}")
+    deleted = try tools.delete.run.call(ctx, try JSON.parse("{\"id\": \"#{child}\"}"))
+    try Test.assert(
+      deleted.include?("its folder #{sub_cwd} is left in place"),
+      "delete omits folder leftover note: #{deleted}",
+    )
+
+    try Test.assert(not deleted.include?("git worktree remove"), "delete suggested worktree remove: #{deleted}")
+    try Test.assert(not deleted.include?("git branch -d"), "delete suggested branch delete: #{deleted}")
+    Test.assert(File.stat(sub_cwd).ok?, "delete removed explicit subdir")
+  end
+end
+
+# Two concurrent `agent_send` resumes of distinct idle retained children with `FINN_SUBAGENTS_MAX=1` cannot both
+# pass the cap check: one starts its turn and the other is refused with the cap message, verified both with a
+# deterministic barrier at `resume_allowed` and end-to-end against a real server.
+def test_concurrent_resumes_of_distinct_children_respect_subagents_max() -> Result[Void]
+  for _round in 1..3
+    try deterministic_distinct_resume_cap_race()
+  end
+
+  server_distinct_resume_cap_race()
+end
+
 private
 
 ## The `agent`, `agent_send`, `agent_list` and `agent_delete` tools on fresh tables, as after a server restart.
@@ -889,4 +990,103 @@ def init_repo(dir: String) -> Result[Void]
   _ = try git(dir, ["add", "base.txt"])
   _ = try git(dir, ["-c", "commit.gpgsign=false", "commit", "-qm", "base"])
   ok()
+end
+
+def deterministic_distinct_resume_cap_race() -> Result[Void]
+  arrived: Channel[Bool] = Channel.new(2)
+  barrier: Channel[Bool] = Channel.new(2)
+  send_gate: Channel[Bool] = Channel.new(2)
+  held: ATS[String, Bool] = ATS.new()
+  running: ATS[String, String] = ATS.new()
+  host = Spec.Host(
+    create: ->(_child: Spec.NewChild) { error("no child starts here") },
+    send: ->(id: String, _text: String) {
+      running.put(id, "turn-1")
+      if held.put_new("first", true)
+        _ = send_gate.recv(3000)
+      end
+
+      ok(Protocol.MessageAccepted(turn_id: "turn-1"))
+    },
+    stop: ->(_id: String) { ok(false) },
+    delete: ->(_id: String) { ok() },
+    snapshot: ->(id: String) {
+      if id == "parent"
+        _ = arrived.send(true, 3000)
+        _ = barrier.recv(3000)
+        return ok(idle_session("parent"))
+      end
+
+      case running.get(id)
+        ok(turn) -> ok(idle_session(id).with(turn_id: some(turn)))
+        error(_) -> ok(idle_session(id))
+      end
+    },
+    watch: ->(_id: String, _names: List[String], _handler: Fn[Spec.Seen, Void]) { ok() },
+    retained: -> { ok(["c1", "c2"]) },
+  )
+
+  tools = Agents.tools(
+    -> { [] },
+    Agents.Limits(max: 1, timeout_ms: 0),
+    ATS.new(),
+    ATS.new(),
+    ATS.new(),
+    ATS.new(),
+    ATS.new(),
+    Agents.Saving(port: none, wanted: ATS.new()),
+  )
+
+  send_tool = tools[1]
+  ctx = Spec.Context(
+    root: "/tmp",
+    env: ->(_name: String) { error("no env") },
+    host: some(host),
+    session: some("parent"),
+  )
+
+  p1 = try JSON.parse("{\"id\": \"c1\", \"text\": \"Go.\", \"wait\": false}")
+  p2 = try JSON.parse("{\"id\": \"c2\", \"text\": \"Go.\", \"wait\": false}")
+  results: Channel[Result[String]] = Channel.new(2)
+  t1 = Task.spawn(-> { _ = results.send(send_tool.run.call(ctx, p1), 5000) })
+  t2 = Task.spawn(-> { _ = results.send(send_tool.run.call(ctx, p2), 5000) })
+  _ = try arrived.recv(3000)
+  _ = try arrived.recv(3000)
+  _ = barrier.send(true, 1000)
+  _ = barrier.send(true, 1000)
+  first = try results.recv(3000)
+  _ = send_gate.send(true, 1000)
+  second = try results.recv(3000)
+  Task.await(t1)
+  Task.await(t2)
+  try Test.assert(not first.ok?, "second concurrent distinct resume was not capped: #{first}")
+  try Test.assert(message_of(first).include?("at most 1 subagents"), "unexpected cap message: #{first}")
+  Test.assert(second.ok?, "winning concurrent distinct resume failed: #{second}")
+end
+
+def server_distinct_resume_cap_race() -> Result[Void]
+  calls: Channel[Core.Call] = Channel.new(4)
+  replies = ["spawn.sse", "text.sse", "text.sse@hold", "text.sse"]
+  setup = H.Setup(replies: replies, registry: some(with_spawn(calls)), approvals: false)
+  H.using(setup) do |h|
+    parent = try H.new_session(h)
+    host = try host_of_after(h, parent, calls)
+    tools = retained_tools(some(Agents.Limits(max: 1, timeout_ms: 0)))
+    ctx = retained_ctx(host, parent, h.work)
+    c1 = try host.create.call(Core.NewChild(retain: some(true)))
+    c2 = try host.create.call(Core.NewChild(retain: some(true)))
+    results: Channel[Result[String]] = Channel.new(2)
+    p1 = try JSON.parse("{\"id\": \"#{c1}\", \"text\": \"First.\"}")
+    p2 = try JSON.parse("{\"id\": \"#{c2}\", \"text\": \"Second.\"}")
+    t1 = Task.spawn(-> { _ = results.send(tools.send.run.call(ctx, p1), 5000) })
+    t2 = Task.spawn(-> { _ = results.send(tools.send.run.call(ctx, p2), 5000) })
+    first = try results.recv(3000)
+    H.release(h)
+    second = try results.recv(5000)
+    Task.await(t1)
+    Task.await(t2)
+    try Test.assert(not first.ok?, "both concurrent distinct resumes succeeded: #{first}")
+    try Test.assert(message_of(first).include?("at most 1 subagents"), "unexpected cap message: #{first}")
+    Test.assert(second.unwrap_or("").include?(ANSWER), "winning distinct resume got no answer: #{second}")
+  end
 end
