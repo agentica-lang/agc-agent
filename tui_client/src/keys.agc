@@ -2,28 +2,30 @@
 
 import Client from "pkg/client/client"
 import TUI from "pkg/tui/tui"
-import Approvals from "approvals"
-import Input from "input"
-import Prompt from "prompt"
-import Select from "select"
-import Sides from "sides"
-import Selecting from "selecting"
-import Screen from "screen"
-import Transcript from "transcript"
-import State from "state"
-import Keymap from "keymap"
-import Level from "level"
+import AgentsPanel from "agents_panel"
 import Answering from "answering"
+import Approvals from "approvals"
+import Commands from "commands"
 import Editor from "editor"
 import Files from "files"
+import Input from "input"
+import Keymap from "keymap"
+import Level from "level"
 import Logins from "logins"
-import Turn from "turn"
-import Commands from "commands"
 import McpPanel from "mcp_panel"
+import Prompt from "prompt"
+import Screen from "screen"
+import Select from "select"
+import Selecting from "selecting"
+import Sides from "sides"
+import State from "state"
+import Transcript from "transcript"
+import Turn from "turn"
 import Views from "views"
 
 def on_key(model: State.Model, event: TUI.Event) -> State.Model
   return McpPanel.on_key(model, event) if model.mcp.some? and not State.ctrl_c?(event)
+  return AgentsPanel.on_key(model, event) if model.agents_panel.some? and not State.ctrl_c?(event)
   return unmarked(model, event) if clears_selection?(model, event)
 
   Files.asked(keyed(aimed(Sides.focused_by(unmarked(model, event), event), event), event))
@@ -151,6 +153,7 @@ def on_prompt_key(app: State.Model, event: TUI.Event) -> State.Model
     TUI.Event.Key(TUI.Key.Tab, _) -> app.with(approvals: Approvals.toggled(app.approvals, app.now))
     TUI.Event.Key(TUI.Key.BackTab, _) -> Commands.next_profile(app)
     TUI.Event.Key(TUI.Key.F(2), _) -> Level.leveled(app)
+    TUI.Event.Key(TUI.Key.F(4), _) -> AgentsPanel.opened(app)
     TUI.Event.Key(TUI.Key.Escape, _) if app.approvals.focused ->
       app.with(approvals: Approvals.toggled(app.approvals, app.now))
     TUI.Event.Key(TUI.Key.Escape, _) if app.side.some? -> Sides.closed(app)

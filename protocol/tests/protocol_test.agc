@@ -702,3 +702,31 @@ def test_the_wire_shape_has_every_path() -> Result[Void]
   try Test.assert(shape.include?(Protocol.auth_path("P")), "auth_path")
   Test.eq(shape.select { |s| s.start_with?("/v1/sessions/ID") }.size, defs)
 end
+
+def test_agent_list_round_trips_with_and_without_worktree() -> Result[Void]
+  with_worktree = Protocol.AgentSummary(
+    id: "c1",
+    state: "running",
+    provider: "anthropic",
+    model: "claude-sonnet-4-6",
+    profile: "build",
+    cwd: "/tmp/repo/.finn/worktrees/c1",
+    retained: true,
+    worktree: some("finn/c1"),
+  )
+
+  without_worktree = Protocol.AgentSummary(
+    id: "c2",
+    state: "idle",
+    provider: "anthropic",
+    model: "claude-sonnet-4-6",
+    profile: "explore",
+    cwd: "/tmp/repo",
+    retained: false,
+  )
+
+  list = Protocol.AgentList(agents: [with_worktree, without_worktree])
+  encoded = Protocol.encode_agent_list(list)
+  try Test.eq(Protocol.decode_agent_list(encoded), ok(list))
+  Test.eq(Protocol.agents_path("s1"), "/v1/sessions/s1/agents")
+end

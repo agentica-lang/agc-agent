@@ -1,6 +1,7 @@
 ## The frame of the screen: the prompt or a picker, the approval panel, the rules and the footer. Pure.
 
 import Client from "pkg/client/client"
+import Protocol from "pkg/protocol/protocol"
 import Approvals from "approvals"
 import Footer from "footer"
 import Input from "input"
@@ -54,6 +55,7 @@ def laid_out(app: State.Model, counted: Bool) -> Screen.Frame
       app.waiting.map { |w| Client.waiting_line(w.text, w.source) } +
       app.follow_ups.map { |text| "follow-up: #{Client.printable(text)}" }
     ),
+    agents: running_agent_lines(app.agents),
     banner: app.banner,
     cover: covering(app),
     keys: some(app.keys),
@@ -153,10 +155,15 @@ def hints(app: State.Model) -> List[String]
     if Side.active?(side, app.screen_width)
       keys = (
         mcp_hints(app) +
+        agents_hints(app) +
         ["Esc close panel", focus, "#{scroll_hint(app)} scroll panel", "#{short(app, "logs")} close panel", "^C quit"]
       )
 
-      detail = app.mcp.map { |panel| panel.view != "" }.unwrap_or(false)
+      detail = (
+        app.mcp.map { |panel| panel.view != "" }.unwrap_or(false) or
+        app.agents_panel.map { |panel| panel.view != "" or panel.confirming_stop.some? }.unwrap_or(false)
+      )
+
       keys = keys.select { |text| text != "" and not (detail and text == "Esc close panel") }
       return keys + hint_list(app).select { |text| not rest_of_keys?(app, text) }
     end
@@ -168,6 +175,27 @@ def hints(app: State.Model) -> List[String]
   closed_hints(app)
 end
 
+def running_agent_lines(agents: List[Protocol.AgentSummary]) -> List[String]
+  running = State.running_agents(agents)
+  return [] if running.empty?
+
+  noun = "subagent"
+  if running.size != 1
+    noun = "subagents"
+  end
+
+  items = running.map { |agent| running_tag(agent) }.join(" · ")
+  ["#{running.size} #{noun} running · #{items}"]
+end
+
+def running_tag(agent: Protocol.AgentSummary) -> String
+  id = Client.printable(agent.id)
+  profile = Client.printable(agent.profile)
+  return id if profile.empty?
+
+  "#{id} #{profile}"
+end
+
 # What the keys of the MCP panel do, while it has them.
 def mcp_hints(app: State.Model) -> List[String]
   return [] if app.prompt != ""
@@ -176,6 +204,17 @@ def mcp_hints(app: State.Model) -> List[String]
     return ["Esc back", "r reconnect", "t tools", "l log"] if panel.view != ""
 
     return ["↑↓/jk move", "r reconnect", "t/Enter tools", "l log"]
+  end
+
+  []
+end
+
+def agents_hints(app: State.Model) -> List[String]
+  for panel in State.option_list(app.agents_panel)
+    return ["y/Enter confirm", "n/Esc cancel"] if panel.confirming_stop.some?
+    return ["Esc back", "↑↓/jk scroll"] if panel.view != ""
+
+    return ["↑↓/jk move", "Enter view", "s stop"]
   end
 
   []

@@ -44,6 +44,8 @@ export Http.send_message
 export Http.approve
 export Http.delete_session
 export Http.stop
+export Http.list_agents
+export Http.stop_agent
 export Http.files
 export Http.list_sessions
 export Http.list_providers

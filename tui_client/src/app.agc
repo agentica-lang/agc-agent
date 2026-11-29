@@ -10,6 +10,7 @@
 
 import Client from "pkg/client/client"
 import TUI from "pkg/tui/tui"
+import AgentsPanel from "agents_panel"
 import Approvals from "approvals"
 import Args from "args"
 import Clipboard from "clipboard"
@@ -253,8 +254,8 @@ def update(model: State.Model, msg: State.Msg) -> TUI.Step[State.Model, State.Ms
 end
 
 def view(model: State.Model) -> TUI.Node
-  if model.mcp.some? and model.side.some?
-    behind = Screen.view(Views.framed(model.with(side: none, mcp: none)), model.theme)
+  if (model.mcp.some? or model.agents_panel.some?) and model.side.some?
+    behind = Screen.view(Views.framed(model.with(side: none, mcp: none, agents_panel: none)), model.theme)
     return Screen.modal(behind, model.side.unwrap!, model.screen_width, model.height, model.keys, model.theme)
   end
 
@@ -267,7 +268,7 @@ end
 
 def subscriptions(model: State.Model) -> List[TUI.Sub[State.Msg]]
   subs = [TUI.Sub.Events(->(event) { State.Msg.Key(event) })]
-  if Status.polls?(model)
+  if Status.polls?(model) or AgentsPanel.polls?(model)
     subs = subs.push(TUI.Sub.Tick(Status.STATUS_MS, State.Msg.StatusTick))
   end
 
@@ -286,12 +287,12 @@ private
 
 def handled(app: State.Model, msg: State.Msg) -> State.Model
   case msg
-    State.Msg.StatusTick -> Status.tick(app)
+    State.Msg.StatusTick -> AgentsPanel.tick(Status.tick(app))
     State.Msg.StatusRead(opened, serving, generation, result) if opened == app.opened and serving == app.serving and generation == app.status_generation ->
       Status.read(app, result)
 
     State.Msg.StatusRead(_, _, _, _) -> app
-    State.Msg.Key(TUI.Event.Resize(width, height)) -> Sides.resized(app, width, height)
+    State.Msg.Key(TUI.Event.Resize(width, height)) -> AgentsPanel.redrawn(Sides.resized(app, width, height))
     State.Msg.Key(event) -> Keys.on_key(app, event)
     State.Msg.Signal(signal) -> Session.signalled(app, signal)
     State.Msg.Edited(result) -> Editor.closed(app, result)
@@ -302,6 +303,14 @@ def handled(app: State.Model, msg: State.Msg) -> State.Model
     State.Msg.LogRead(serial, result) -> Sides.read(app, serial, result)
     State.Msg.McpRead(serial, result) -> McpPanel.read(app, serial, result)
     State.Msg.McpLogRead(serial, name, result) -> McpPanel.log_read(app, serial, name, result)
+    State.Msg.AgentsRead(opened, result) if opened == app.opened -> AgentsPanel.read(app, result)
+    State.Msg.AgentsRead(_, _) -> app
+    State.Msg.AgentTranscriptRead(opened, serial, child_id, result) if opened == app.opened ->
+      AgentsPanel.transcript_read(app, serial, child_id, result)
+    State.Msg.AgentTranscriptRead(_, _, _, _) -> app
+    State.Msg.AgentStopped(opened, serial, child_id, result) if opened == app.opened ->
+      AgentsPanel.stopped(app, serial, child_id, result)
+    State.Msg.AgentStopped(_, _, _, _) -> app
     State.Msg.Copied(text, method, result, checked) -> Selecting.finished(app, text, method, result, checked)
     State.Msg.Answered(approval_id, result) ->
       outcome = Approvals.answered(app.approvals, approval_id, result, app.now)

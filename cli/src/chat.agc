@@ -427,6 +427,7 @@ def on_command(chat: Chat, command: Client.Command) -> Result[Step]
     Client.Command.Confine(on) -> confine_command(chat, on)
     Client.Command.Profile(name) -> tried(chat, profile_command(chat, name))
     Client.Command.Mcp(name, reconnecting) -> tried(chat, mcp_command(chat, name, reconnecting))
+    Client.Command.Agents -> tried(chat, agents_command(chat))
     Client.Command.Compact -> said(compact_command(chat), "[compacting the history]")
     Client.Command.Logs(count) -> logs_command(chat, count)
     Client.Command.Reload -> reload_command(chat)
@@ -444,6 +445,23 @@ def export_command(chat: Chat, path: Optional[String], force: Bool) -> Result[St
     ok(file) -> said(chat, "[exported to #{Client.printable(file)}]")
     error(e) -> said(chat, "[error] #{Client.printable(e.message)}")
   end
+end
+
+def agents_command(chat: Chat) -> Result[Chat]
+  listed = try Client.list_agents(chat.server, chat.id)
+  return ok(note(chat, "[no subagents]")) if listed.agents.empty?
+
+  lines = listed.agents.map { |agent|
+    place = agent.worktree.map { |branch| " (worktree #{branch})" }.unwrap_or("")
+    kind = "ephemeral"
+    if agent.retained
+      kind = "retained"
+    end
+
+    "#{agent.id} [#{agent.state}] #{agent.provider}/#{agent.model} #{agent.profile} (#{kind})#{place}"
+  }
+
+  ok(note(chat, lines.join("\n")))
 end
 
 # `/profile` lists the profiles, `*` before the session's; `/profile NAME` changes it, and says what it changed.

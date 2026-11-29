@@ -3,6 +3,7 @@
 import Client from "pkg/client/client"
 import Protocol from "pkg/protocol/protocol"
 import TUI from "pkg/tui/tui"
+import AgentsPanel from "agents_panel"
 import Picker from "picker"
 import Side from "side"
 import Sides from "sides"
@@ -44,6 +45,7 @@ def on_command(app: State.Model, command: Client.Command) -> State.Model
     Client.Command.Confine(on) -> confine_command(app, on)
     Client.Command.Profile(name) -> State.tried(app, profile_command(app, name))
     Client.Command.Mcp(name, reconnecting) -> mcp_command(app, name, reconnecting)
+    Client.Command.Agents -> AgentsPanel.opened(app)
     Client.Command.Compact -> compact_command(app)
     Client.Command.Logs(count) -> logs_command(app, count)
     Client.Command.Reload -> State.tried(app, reload_command(app))

@@ -184,6 +184,10 @@ struct Model
   side_serial: Int = 0
   ## The side panel is the list of MCP servers (`/mcp`): its keys act on the server under the cursor while it is active.
   mcp: Optional[McpPanel] = none
+  ## The subagents of the session and the open `/agents` modal.
+  agents: List[Protocol.AgentSummary] = []
+  reading_agents: Bool = false
+  agents_panel: Optional[AgentsPanel] = none
   ## The text a drag selected, and where the button went down while it may still drag.
   selection: Optional[Select.Selection] = none
   pressed: Optional[Select.Press] = none
@@ -219,6 +223,19 @@ struct McpPanel
   log: List[String] = []
 end
 
+## The `/agents` modal: the cursor row, whether it shows the roster (`view` empty) or a child's `"transcript"`,
+## any pending stop confirmation, and the loaded child session.
+struct AgentsPanel
+  cursor: Int = 0
+  view: String = ""
+  child_id: String = ""
+  confirming_stop: Optional[String] = none
+  loading_list: Bool = false
+  loading_child: Bool = false
+  child_session: Optional[Protocol.Session] = none
+  child_error: Optional[String] = none
+end
+
 enum Msg
   StatusTick
   StatusRead(Int, String, Int, Result[Protocol.StatusSegments])
@@ -237,6 +254,12 @@ enum Msg
   McpLogRead(Int, String, Result[Protocol.McpLog])
   ## The end of `/mcp reconnect`: the note, and the states of the servers read right after it, for the banner.
   Mcp(String, Optional[Protocol.McpStatus])
+  ## The children of the session read for `opened`.
+  AgentsRead(Int, Result[Protocol.AgentList])
+  ## A child session read for the `/agents` transcript view.
+  AgentTranscriptRead(Int, Int, String, Result[Protocol.Session])
+  ## The reply to stopping a child in `/agents`.
+  AgentStopped(Int, Int, String, Result[Bool])
   ## The text a program was asked to copy, which program, how it ended, and what its check said (tmux's `set-clipboard`).
   Copied(String, Clipboard.Method, Result[String], String)
   ## The server was checked again before the stream of a generation is read again.
@@ -400,4 +423,9 @@ def editor_of(visual: String, editor: String) -> String
   return visual.strip if not visual.strip.empty?
 
   editor.strip
+end
+
+## The children of the session that are currently running.
+def running_agents(agents: List[Protocol.AgentSummary]) -> List[Protocol.AgentSummary]
+  agents.select { |agent| agent.state == "running" }
 end

@@ -3,6 +3,7 @@
 import Client from "pkg/client/client"
 import Protocol from "pkg/protocol/protocol"
 import TUI from "pkg/tui/tui"
+import AgentsPanel from "agents_panel"
 import Approvals from "approvals"
 import Calls from "calls"
 import Args from "args"
@@ -71,6 +72,9 @@ def create(app: State.Model) -> Result[State.Model]
     serving: serving,
     status_segments: [],
     reading_status: false,
+    agents: [],
+    reading_agents: false,
+    agents_panel: none,
     usage: none,
     branch: "",
     profile: profile_name(session),
@@ -226,6 +230,9 @@ def attach(app: State.Model, session: Protocol.Session, skip_replay: Bool) -> St
     opened: app.opened + 1,
     status_segments: [],
     reading_status: false,
+    agents: [],
+    reading_agents: false,
+    agents_panel: none,
     cwd: session.cwd,
     usage: session.usage,
     branch: same_folder(app, session.cwd),
@@ -300,7 +307,10 @@ def on_event(app: State.Model, id: Optional[Int], event: Protocol.Event) -> Stat
       woken(shown, started).with(turn: true, yolo: Yolo.running(shown.yolo, some(started.turn_id)), streamed: none)
     Protocol.Event.TurnFinished(done) ->
       ended = shown.with(turn: false, stopping: false, new_model: none, yolo: Yolo.running(shown.yolo, none))
-      read_branch(Turn.after_turn(finished(ended, done), done.stop_reason))
+      after = read_branch(Turn.after_turn(finished(ended, done), done.stop_reason))
+      return AgentsPanel.refresh(after) if not State.running_agents(after.agents).empty?
+
+      after
     Protocol.Event.Usage(usage) ->
       shown.with(usage: some(usage), streamed: none, rate: Rate.exact(usage).map { |r| some(r) }.unwrap_or(shown.rate))
     Protocol.Event.ApprovalRequested(request) if Yolo.allows?(shown.yolo) -> Answering.allowed(shown, request)
@@ -309,8 +319,19 @@ def on_event(app: State.Model, id: Optional[Int], event: Protocol.Event) -> Stat
     Protocol.Event.ApprovalResolved(done) ->
       decided = "approval #{done.approval_id}: #{Protocol.decision_name(done.decision)}"
       State.noted(Answering.resolved(shown, done.approval_id), "#{decided} (#{Protocol.source_name(done.source)})")
-    Protocol.Event.ToolStarted(tool) -> shown.with(entries: Transcript.tool_started(shown.entries, tool))
-    Protocol.Event.ToolFinished(tool) -> shown.with(entries: Transcript.tool_finished(shown.entries, tool))
+    Protocol.Event.ToolStarted(tool) if tool.session.some? -> shown
+    Protocol.Event.ToolStarted(tool) ->
+      started_app = shown.with(entries: Transcript.tool_started(shown.entries, tool))
+      return AgentsPanel.refresh(started_app) if ["agent", "agent_send", "agent_stop"].include?(tool.name)
+
+      started_app
+    Protocol.Event.ToolFinished(tool) if tool.session.some? -> shown
+    Protocol.Event.ToolFinished(tool) ->
+      was_agent = agent_call?(shown.entries, tool.call_id)
+      finished_app = shown.with(entries: Transcript.tool_finished(shown.entries, tool))
+      return AgentsPanel.refresh(finished_app) if was_agent or not State.running_agents(finished_app.agents).empty?
+
+      finished_app
     Protocol.Event.ShellStarted(started) ->
       tool = Protocol.ToolStarted(call_id: started.shell_id, name: Calls.BASH, summary: started.command)
       shown.with(shell: true, entries: Transcript.tool_started(shown.entries, tool))
@@ -439,4 +460,13 @@ def reconnect(app: State.Model, reason: String) -> State.Model
   )
 
   State.effect(app.with(reconnects: reconnects), back)
+end
+
+def agent_call?(entries: List[Transcript.Entry], call_id: String) -> Bool
+  entries.any? do |entry|
+    (
+      entry.call_id == call_id and
+      entry.call.map { |c| ["agent", "agent_send", "agent_stop"].include?(c.name) }.unwrap_or(false)
+    )
+  end
 end
