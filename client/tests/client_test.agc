@@ -1,6 +1,7 @@
 import HTTP from "std/http"
 import Protocol from "pkg/protocol/protocol"
 import Client from "../client"
+import Discovery from "../src/discovery"
 import Export from "../src/export"
 import Http from "../src/http"
 
@@ -678,4 +679,27 @@ def test_mcp_commands_parse_and_their_lines_show_the_states() -> Result[Void]
   try Test.eq(once, ["3 warnings", other, row])
   try Test.eq(Client.mcp_banner(once, status), once)
   Test.eq(Client.mcp_banner(once, later), ["3 warnings", other])
+end
+
+# Without `/proc/self/cmdline` (such as on macOS), the default server command falls back to `System.program_name()`
+# and `AGENTICA` (or `agentica` on PATH) instead of failing with a missing-file error.
+def test_default_command_falls_back_without_proc_cmdline() -> Result[Void]
+  root = try Path.resolve("..")
+  main = "#{root}/tui_client/main.agc"
+  core = "#{root}/core/main.agc"
+  missing_proc = "/nonexistent/proc/self/cmdline"
+  try Test.eq(
+    Discovery.default_command_from("tui_client/main.agc", missing_proc, main, ""),
+    ok(["agentica", core, "serve"]),
+  )
+
+  try Test.eq(
+    Discovery.default_command_from("tui_client/main.agc", missing_proc, main, "/opt/bin/agentica"),
+    ok(["/opt/bin/agentica", core, "serve"]),
+  )
+
+  case Discovery.default_command_from("tui_client/main.agc", missing_proc, "/tmp/other/main.agc", "")
+    ok(cmd) -> error("expected no_command, got #{cmd}")
+    error(e) -> Test.eq(e.kind, Client.KIND_SERVER)
+  end
 end

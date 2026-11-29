@@ -219,6 +219,21 @@ def server_process?(dir: String, pid: Int) -> Bool
   started_before_file?(dir, pid) and serves_dir?(dir, pid)
 end
 
+## The default server command (`core/main.agc serve` next to `main_file`), reading `cmdline_path` when it exists
+## (Linux `/proc/self/cmdline`) and falling back to `agentica_env` (else `agentica`) and `program_name` where it does
+## not (macOS).
+def default_command_from(
+  main_file: String,
+  cmdline_path: String,
+  program_name: String,
+  agentica_env: String,
+) -> Result[List[String]]
+  case cmdline_program_and_main(cmdline_path)
+    some(pair) -> core_command(pair[0], pair[1], main_file)
+    none -> core_command(agentica_program(agentica_env), program_name, main_file)
+  end
+end
+
 private
 
 enum Probe
@@ -469,18 +484,35 @@ def command_words(options: Launch) -> Result[List[String]]
   default_command(options.main)
 end
 
-# `core/main.agc serve` of the repository this client runs from, found by the path of the main file on the command line
-# of this process (Linux). Never the current folder: a repository you cd into must not run its code.
+# `core/main.agc serve` of the repository this client runs from, found by `/proc/self/cmdline` (Linux) or
+# `System.program_name()` (macOS and other systems without `/proc`). Never the current folder: a repository you cd
+# into must not run its code.
 def default_command(main_file: String) -> Result[List[String]]
-  words = (try File.read_text("/proc/self/cmdline")).split(String.from_code(0))
-  found = words.find { |word| word.end_with?("main.agc") }
-  case found
-    ok(main) -> core_command(words[0], main, main_file)
-    error(_) -> no_command()
+  default_command_from(main_file, "/proc/self/cmdline", System.program_name(), System.env("AGENTICA").unwrap_or(""))
+end
+
+def cmdline_program_and_main(cmdline_path: String) -> Optional[List[String]]
+  read = File.read_text(cmdline_path)
+  return none if not read.ok?
+
+  words = read.unwrap!.split(NUL)
+  return none if words.empty?
+
+  case words.find { |word| word.end_with?("main.agc") }
+    ok(main) -> some([words[0], main])
+    error(_) -> none
   end
 end
 
+def agentica_program(agentica_env: String) -> String
+  return agentica_env if agentica_env != ""
+
+  "agentica"
+end
+
 def core_command(program: String, main: String, main_file: String) -> Result[List[String]]
+  return no_command() if main == ""
+
   resolved = try Path.resolve(main)
   return no_command() if not resolved.end_with?("/#{main_file}")
 
