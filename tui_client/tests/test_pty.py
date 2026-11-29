@@ -1169,6 +1169,8 @@ class FinnCommandTest(unittest.TestCase):
         ]
         for args in forms:
             self.assertEqual(self.finn(args, tty_in=False, tty_out=False), (0, [self.cli, *args]), args)
+        for args in [["status"], ["start"], ["stop", "--now"], ["restart"], ["logs", "-f"]]:
+            self.assertEqual(self.finn(args, tty_in=False, tty_out=False), (0, [self.cli, "server", *args]), args)
 
     def test_the_full_screen_without_a_terminal_refuses(self) -> None:
         for tty_in, tty_out in [(False, False), (True, False), (False, True)]:

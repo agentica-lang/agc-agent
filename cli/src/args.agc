@@ -7,6 +7,7 @@ VALUE_OPTIONS = [
   "--state-dir", "--server-command", "--session", "--cwd", "--model", "--api", "--provider", "--profile", "--prompt",
   "-p", "--delete", "--logout",
 ]
+SERVER_ACTIONS = Set.new(["status", "start", "stop", "restart", "logs"])
 
 ## The options of a run. `none` takes the default: the state folder from the environment, a new session in the current
 ## folder, the server command of `FINN_SERVER_COMMAND`. The server command is the words after `--`, or the
@@ -344,6 +345,11 @@ end
 def server_command(parsed: Parsed) -> Result[Optional[List[String]]]
   after = OP.after_dashes(parsed)
   if OP.rest(parsed).size != after.size
+    first = OP.rest(parsed)[0]
+    if SERVER_ACTIONS.include?(first)
+      return error("unexpected argument #{first}: did you mean `finn server #{first}`?", kind: "cli.usage")
+    end
+
     return error("unexpected argument: the server command goes after --", kind: "cli.usage")
   end
 

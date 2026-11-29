@@ -2,6 +2,8 @@ import OP from "std/option_parser"
 import {Kind, Opt, Parsed} from "std/option_parser"
 import Client from "pkg/client/client"
 
+SERVER_ACTIONS = Set.new(["status", "start", "stop", "restart", "logs"])
+
 ## The options of a run; `none` takes the default, as in the line-mode client.
 struct Options
   state_dir: Optional[String]
@@ -98,7 +100,7 @@ private
 
 def command(parsed: Parsed) -> Result[Command]
   return ok(Command.Version) if OP.flag(parsed, "version")
-  return error("unexpected argument: the server command goes after --", kind: "tui.usage") if extra?(parsed)
+  return extra_error(parsed) if extra?(parsed)
 
   after = OP.after_dashes(parsed)
   server_command: Optional[List[String]] = none
@@ -127,3 +129,12 @@ def command(parsed: Parsed) -> Result[Command]
 end
 
 def extra?(parsed: Parsed) -> Bool = OP.rest(parsed).size != OP.after_dashes(parsed).size
+
+def extra_error(parsed: Parsed) -> Result[Command]
+  first = OP.rest(parsed)[0]
+  if SERVER_ACTIONS.include?(first)
+    return error("unexpected argument #{first}: did you mean `finn server #{first}`?", kind: "tui.usage")
+  end
+
+  error("unexpected argument: the server command goes after --", kind: "tui.usage")
+end

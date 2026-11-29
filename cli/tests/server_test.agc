@@ -493,8 +493,18 @@ def test_the_server_action_and_its_options_are_parsed() -> Result[Void]
   end
 
   case try Args.parse(["--no-codemode", "-p", "hi"])
-    Args.Command.Run(options) -> Test.eq(Args.launch(options).code_mode, false)
-    _ -> error("not a run")
+    Args.Command.Run(options) -> try Test.eq(Args.launch(options).code_mode, false)
+    _ -> return error("not a run")
+  end
+
+  case Args.parse(["restart"])
+    ok(_) -> return error("expected usage error for restart")
+    error(e) -> try Test.assert(e.message.include?("finn server restart"), e.message)
+  end
+
+  case Args.parse(["bogus"])
+    ok(_) -> error("expected usage error for bogus")
+    error(e) -> Test.assert(e.message.include?("after --"), e.message)
   end
 end
 
