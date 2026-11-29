@@ -78,6 +78,8 @@ export Routes.mcp_log_path
 export Routes.profiles_path
 export Routes.commands_path
 export Routes.status_segments_path
+export Routes.agents_path
+export Routes.stop_agent_path
 export Routes.auth_path
 
 export Requests.Decision
@@ -130,6 +132,8 @@ export Replies.SessionCreated
 export Replies.MessageAccepted
 export Replies.SessionSummary
 export Replies.SessionList
+export Replies.AgentSummary
+export Replies.AgentList
 export Replies.ProviderInfo
 export Replies.ProviderList
 export Replies.Profile
@@ -168,6 +172,8 @@ export Replies.encode_message_accepted
 export Replies.decode_message_accepted
 export Replies.encode_session_list
 export Replies.decode_session_list
+export Replies.encode_agent_list
+export Replies.decode_agent_list
 export Replies.encode_provider_list
 export Replies.decode_provider_list
 export Replies.McpTool

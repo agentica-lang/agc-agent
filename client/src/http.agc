@@ -295,6 +295,16 @@ def stop(server: Server, id: String, turn_id: Optional[String] = none) -> Result
   ok((try Protocol.decode_stopped(try call(server, "POST", Protocol.stop_path(id), body))).stopped)
 end
 
+## Lists the direct child subagents of session `id`, oldest first.
+def list_agents(server: Server, id: String) -> Result[Protocol.AgentList]
+  Protocol.decode_agent_list(try call(server, "GET", Protocol.agents_path(id), ""))
+end
+
+## Stops the running turn of direct child `child` of session `id`.
+def stop_agent(server: Server, id: String, child: String) -> Result[Bool]
+  ok((try Protocol.decode_stopped(try call(server, "POST", Protocol.stop_agent_path(id, child), ""))).stopped)
+end
+
 ## The files of the session's folder, for the `@` list.
 def files(server: Server, id: String) -> Result[Protocol.FileList]
   Protocol.decode_file_list(try call(server, "GET", Protocol.files_path(id), ""))

@@ -185,6 +185,8 @@ def app(token: String, sessions: Sessions.Sessions, control: Control) -> Bond.Ap
     |> Bond.get("#{one}/profiles", ->(conn) { reply(conn, 200, profiles(sessions, conn)) })
     |> Bond.get("#{one}/commands", ->(conn) { reply(conn, 200, commands(sessions, conn)) })
     |> Bond.get("#{one}/status-segments", ->(conn) { status_reply(sessions, conn, status_slots) })
+    |> Bond.get("#{one}/agents", ->(conn) { reply(conn, 200, list_agents(sessions, conn)) })
+    |> Bond.post("#{one}/agents/:child/stop", ->(conn) { reply(conn, 200, stop_agent(sessions, conn)) })
     |> Bond.post("#{one}/stop", ->(conn) { reply(conn, 200, stop_turn(sessions, conn)) })
     |> Bond.post("#{one}/approvals/:approval", ->(conn) { reply(conn, 200, approve(sessions, conn)) })
     |> Bond.get("#{one}/events", ->(conn) { events(sessions, conn) })
@@ -456,6 +458,15 @@ end
 def stop_turn(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[String]
   request = try Protocol.decode_stop_turn(try String.from_bytes(conn.body))
   stopped = try Sessions.stop_turn(sessions, try Bond.param(conn, "id"), request.turn_id)
+  ok(Protocol.encode_stopped(Protocol.Stopped(stopped: stopped)))
+end
+
+def list_agents(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[String]
+  ok(Protocol.encode_agent_list(try Sessions.list_agents(sessions, try Bond.param(conn, "id"))))
+end
+
+def stop_agent(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[String]
+  stopped = try Sessions.stop_agent(sessions, try Bond.param(conn, "id"), try Bond.param(conn, "child"))
   ok(Protocol.encode_stopped(Protocol.Stopped(stopped: stopped)))
 end
 

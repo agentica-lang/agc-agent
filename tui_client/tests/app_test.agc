@@ -1191,7 +1191,7 @@ end
 # the mark within it, and a resize keeps the selected one in view too.
 def test_the_command_list_follows_the_selection_on_a_small_screen() -> Result[Void]
   model = App.update(model_of(80, 7).with(id: "s1"), key_char("/")).model
-  for _ in 0...20
+  for _ in 0...(Client.COMMANDS.size - 1)
     model = App.update(model, down()).model
   end
 
@@ -1203,7 +1203,7 @@ def test_the_command_list_follows_the_selection_on_a_small_screen() -> Result[Vo
   )
 
   wide = App.update(model_of(80, 20).with(id: "s1"), key_char("/")).model
-  for _ in 0...20
+  for _ in 0...(Client.COMMANDS.size - 1)
     wide = App.update(wide, down()).model
   end
 
@@ -2069,6 +2069,206 @@ def test_a_device_login_shows_its_code_polls_and_esc_cancels() -> Result[Void]
     failed.entries.any? { |e| e.text.include?("the login of chatgpt failed: denied") },
     "the failure is said",
   )
+end
+
+def test_child_tool_calls_are_dropped_from_the_main_transcript() -> Result[Void]
+  model = model_of(60, 10).with(id: "s1", generation: 1, turn: true)
+  parent_start = Protocol.ToolStarted(call_id: "c0", name: "agent", summary: "run task")
+  child_start = Protocol.ToolStarted(call_id: "c1", name: "bash", summary: "ls", session: some("s2"))
+  child_done = Protocol.ToolFinished(
+    call_id: "c1",
+    ok: true,
+    summary: "ok",
+    duration_ms: 4,
+    output: some("file.txt"),
+    session: some("s2"),
+  )
+
+  parent_done = Protocol.ToolFinished(call_id: "c0", ok: true, summary: "done", duration_ms: 9)
+  items = [
+    Client.Item.Event(some(1), Protocol.Event.ToolStarted(parent_start)),
+    Client.Item.Event(some(2), Protocol.Event.ToolStarted(child_start)),
+    Client.Item.Event(some(3), Protocol.Event.ToolFinished(child_done)),
+    Client.Item.Event(some(4), Protocol.Event.ToolFinished(parent_done)),
+  ]
+
+  step = App.update(model, App.Msg.Stream(1, items))
+  try Test.eq(step.model.entries.map { |e| e.call_id }, ["c0"])
+  Test.assert(not rows(step.model).any? { |row| row.include?("child s2") }, "no child row in transcript")
+end
+
+def test_child_approval_request_still_adds_a_labelled_prompt() -> Result[Void]
+  model = model_of(80, 12).with(id: "s1", generation: 1, turn: true)
+  req = Protocol.ApprovalRequested(
+    approval_id: "a1",
+    call_id: "c1",
+    tool: "bash",
+    preview: "rm -rf /tmp/x",
+    detail: "rm -rf /tmp/x",
+    session: some("s2"),
+  )
+
+  asked = App.update(
+    model,
+    App.Msg.Stream(1, [Client.Item.Event(some(1), Protocol.Event.ApprovalRequested(req))]),
+  ).model
+
+  try Test.eq(asked.approvals.pending.size, 1)
+  Test.assert(
+    rows(asked).any? { |row| row.include?("child s2") and row.include?("rm -rf /tmp/x") },
+    "child approval is shown: #{rows(asked)}",
+  )
+end
+
+def test_running_subagents_line_shows_while_running_and_hides_when_idle() -> Result[Void]
+  c1 = Protocol.AgentSummary(
+    id: "s2",
+    state: "running",
+    provider: "anthropic",
+    model: "claude",
+    profile: "coder",
+    cwd: ".",
+    retained: false,
+  )
+
+  c2 = Protocol.AgentSummary(
+    id: "s3",
+    state: "running",
+    provider: "anthropic",
+    model: "claude",
+    profile: "reviewer",
+    cwd: ".",
+    retained: true,
+  )
+
+  idle_c1 = c1.with(state: "idle")
+  model = model_of(80, 10).with(id: "s1")
+  try Test.assert(not rows(model).any? { |row| row.include?("subagent") }, "no running line when 0 children run")
+
+  one = App.update(model, App.Msg.AgentsRead(0, ok(Protocol.AgentList(agents: [c1, idle_c1.with(id: "s9")])))).model
+  try Test.assert(rows(one).any? { |row| row == "1 subagent running · s2 coder" }, "one running line: #{rows(one)}")
+
+  two = App.update(one, App.Msg.AgentsRead(0, ok(Protocol.AgentList(agents: [c1, c2])))).model
+  try Test.assert(
+    rows(two).any? { |row| row == "2 subagents running · s2 coder · s3 reviewer" },
+    "two running line: #{rows(two)}",
+  )
+
+  # StatusTick polls list_agents while running children exist; when none run, the line disappears.
+  idle_backend = two.backend.with(list_agents: ->(_id) { ok(Protocol.AgentList(agents: [idle_c1])) })
+  ticked = App.update(two.with(backend: idle_backend), App.Msg.StatusTick)
+  try Test.eq(ticked.cmds.size, 1)
+  stopped = App.update(ticked.model, run(ticked.cmds[0])[0]).model
+  Test.assert(
+    not rows(stopped).any? { |row| row.include?("subagent") },
+    "running line disappears when none run: #{rows(stopped)}",
+  )
+end
+
+def test_agents_modal_lists_opens_transcript_and_stops_with_confirmation() -> Result[Void]
+  c1 = Protocol.AgentSummary(
+    id: "s2",
+    state: "running",
+    provider: "anthropic",
+    model: "claude",
+    profile: "coder",
+    cwd: ".",
+    retained: false,
+    worktree: some("feat-a"),
+  )
+
+  c2 = Protocol.AgentSummary(
+    id: "s3",
+    state: "idle",
+    provider: "openai",
+    model: "gpt-5",
+    profile: "tester",
+    cwd: "/other",
+    retained: true,
+  )
+
+  child_session = Protocol.Session(
+    id: "s2",
+    cwd: ".",
+    model: "claude",
+    last_event_id: 2,
+    turn_id: none,
+    turn_from_event_id: none,
+    pending_approvals: [],
+    history: [
+      Protocol.Message(role: Protocol.Role.User, text: "check tests"),
+      Protocol.Message(role: Protocol.Role.Assistant, text: "all green"),
+    ],
+  )
+
+  calls: Channel[String] = Channel.new(10)
+  after_stop: Channel[Bool] = Channel.new(1)
+  backend = Client.unreachable_backend().with(
+    list_agents: ->(id: String) {
+      _ = calls.send("list:#{id}", 0)
+      agents = [c1, c2]
+      if after_stop.recv(0).ok?
+        agents = [c1.with(state: "idle"), c2]
+      end
+
+      ok(Protocol.AgentList(agents: agents))
+    },
+    session: ->(id: String) {
+      _ = calls.send("session:#{id}", 0)
+      ok(child_session)
+    },
+    stop_agent: ->(id: String, child: String) {
+      _ = calls.send("stop:#{id}:#{child}", 0)
+      _ = after_stop.send(true, 0)
+      ok(true)
+    },
+  )
+
+  model = model_of(90, 16).with(id: "s1", cwd: ".", backend: backend, prompt: "/agents", cursor: 7)
+  opened = App.update(model, enter())
+  try Test.eq(opened.model.agents_panel.some?, true)
+  try Test.eq(opened.cmds.size, 1)
+  loaded = App.update(opened.model, run(opened.cmds[0])[0]).model
+  screen = rows(loaded).join("\n")
+  try Test.assert(screen.include?("s2 · running · anthropic/claude · coder · worktree (feat-a) · (ephemeral)"), screen)
+
+  try Test.assert(screen.include?("s3 · idle · openai/gpt-5 · tester · /other · (retained)"), screen)
+
+  # Enter opens the selected child's read-only transcript; Esc returns to the roster.
+  viewing = App.update(loaded, enter())
+  try Test.eq(viewing.cmds.size, 1)
+  shown = App.update(viewing.model, run(viewing.cmds[0])[0]).model
+  transcript_screen = rows(shown).join("\n")
+  try Test.assert(transcript_screen.include?("Subagent s2 · running · worktree (feat-a)"), transcript_screen)
+  try Test.assert(transcript_screen.include?("check tests"), transcript_screen)
+  try Test.assert(transcript_screen.include?("all green"), transcript_screen)
+  back = App.update(shown, escape()).model
+  try Test.eq(back.agents_panel.map { |p| p.view }, some(""))
+
+  # `s` on a running child asks for confirmation; `n` cancels, then `s` + `y` stops and refreshes.
+  asked = App.update(back, key_char("s")).model
+  try Test.eq(asked.agents_panel.map { |p| p.confirming_stop }, some(some("s2")))
+  cancelled = App.update(asked, key_char("n")).model
+  try Test.eq(cancelled.agents_panel.map { |p| p.confirming_stop }, some(none))
+  asked_again = App.update(cancelled, key_char("s")).model
+  confirmed = App.update(asked_again, key_char("y"))
+  try Test.eq(confirmed.cmds.size, 1)
+  stopped = App.update(confirmed.model, run(confirmed.cmds[0])[0])
+  try Test.eq(stopped.cmds.size, 1)
+  refreshed = App.update(stopped.model, run(stopped.cmds[0])[0]).model
+  seen: List[String] = []
+  while true
+    case calls.recv(0)
+      ok(item) -> seen = seen.push(item)
+      error(_) -> break
+    end
+  end
+
+  try Test.eq(seen, ["list:s1", "session:s2", "stop:s1:s2", "list:s1"])
+  try Test.assert(rows(refreshed).join("\n").include?("s2 · idle"), "roster refreshed after stop")
+
+  closed = App.update(refreshed, escape()).model
+  Test.eq([closed.agents_panel.none?, closed.side.none?], [true, true])
 end
 
 def rows(model: App.Model) -> List[String]

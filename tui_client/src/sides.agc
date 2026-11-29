@@ -15,7 +15,7 @@ LOG_MS = 1000
 ## `side` is open with the focus: local output goes here, not to the transcript.
 def shown(app: State.Model, side: Side.Side) -> State.Model
   resized(
-    app.with(side: some(side), reading_side: false, side_serial: app.side_serial + 1, mcp: none),
+    app.with(side: some(side), reading_side: false, side_serial: app.side_serial + 1, mcp: none, agents_panel: none),
     app.screen_width,
     app.height,
   )
@@ -23,13 +23,13 @@ end
 
 ## The panel is closed and the app has the whole width again.
 def closed(app: State.Model) -> State.Model
-  resized(app.with(side: none, reading_side: false, mcp: none), app.screen_width, app.height)
+  resized(app.with(side: none, reading_side: false, mcp: none, agents_panel: none), app.screen_width, app.height)
 end
 
 ## The screen is `width` by `height`: the app takes the columns the panel leaves, and the panel is cut again for its own.
 ## The selection, the press and the click were about the old rows.
 def resized(app: State.Model, width: Int, height: Int) -> State.Model
-  columns = Side.left(width, app.side.some? and app.mcp.none?)
+  columns = Side.left(width, app.side.some? and app.mcp.none? and app.agents_panel.none?)
   fit(app.with(screen_width: width, width: columns, height: height, selection: none, pressed: none, click: none))
 end
 

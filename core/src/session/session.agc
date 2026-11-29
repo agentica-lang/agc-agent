@@ -291,6 +291,37 @@ def stop_turn(sessions: Sessions, id: String, turn_id: Optional[String]) -> Resu
   ok(stopped)
 end
 
+## Lists the direct child subagents of `id`, oldest first, including both retained and ephemeral children.
+def list_agents(sessions: Sessions, id: String) -> Result[Protocol.AgentList]
+  all = try entries(sessions)
+  found = all.find { |e| e.summary.id == id }
+  return error("no session #{id}", kind: Protocol.KIND_SESSION_NOT_FOUND) if not found.ok?
+
+  parent = found.unwrap!
+  kids = children(all, id).sort_by { |e| e.header.created_ms }
+  listed: List[Protocol.AgentSummary] = []
+  for child in kids
+    listed = listed.push(agent_summary(sessions, parent.summary.cwd, child))
+  end
+
+  ok(Protocol.AgentList(agents: listed))
+end
+
+## Stops the running turn of direct child `child` of `id`, leaving it open for follow-up.
+def stop_agent(sessions: Sessions, id: String, child: String) -> Result[Bool]
+  all = try entries(sessions)
+  return error("no session #{id}", kind: Protocol.KIND_SESSION_NOT_FOUND) if not all.any? { |e| e.summary.id == id }
+
+  case all.find { |e| e.summary.id == child and e.header.parent == some(id) }
+    error(_) -> error("no subagent #{child}", kind: Protocol.KIND_SESSION_NOT_FOUND)
+    ok(entry) ->
+      case entry.session
+        some(actor) -> SessionActor.stop(actor.address, none)
+        none -> ok(false)
+      end
+  end
+end
+
 ## The files of the session's folder that its rules do not hide, read in the caller's task.
 def files(sessions: Sessions, id: String) -> Result[Protocol.FileList]
   place = try SessionActor.place(try find(sessions, id))
@@ -514,6 +545,43 @@ struct Cached
   size: Int
   modified_s: Int
   listing: Store.Listing
+end
+
+def agent_summary(sessions: Sessions, parent_cwd: String, child: Entry) -> Protocol.AgentSummary
+  snapped = case child.session
+    some(actor) -> SessionActor.snapshot(actor.address)
+    none -> snapshot(sessions, child.summary.id)
+  end
+
+  case snapped
+    ok(snap) ->
+      Protocol.AgentSummary(
+        id: snap.id,
+        state: Agents.child_state(snap),
+        provider: snap.provider,
+        model: snap.model,
+        profile: snap.profile.map { |p| p.name }.unwrap_or(Profiles.DEFAULT),
+        cwd: snap.cwd,
+        retained: child.header.retained,
+        worktree: Agents.worktree_branch(parent_cwd, snap.cwd, sessions.options.env),
+      )
+    error(e) ->
+      state = "idle"
+      if e.kind == Protocol.KIND_SESSION_UNAVAILABLE
+        state = "gone"
+      end
+
+      Protocol.AgentSummary(
+        id: child.summary.id,
+        state: state,
+        provider: child.summary.provider.unwrap_or(child.header.provider.unwrap_or("")),
+        model: child.summary.model,
+        profile: child.header.profile.unwrap_or(Profiles.DEFAULT),
+        cwd: child.summary.cwd,
+        retained: child.header.retained,
+        worktree: Agents.worktree_branch(parent_cwd, child.summary.cwd, sessions.options.env),
+      )
+  end
 end
 
 def terminate(registry: Registry) -> Void

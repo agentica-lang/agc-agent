@@ -12,6 +12,7 @@ ACTIONS = [
   Action(name: "show_thinking", key: "ctrl+t", about: "show thinking"),
   Action(name: "show_tools", key: "ctrl+o", about: "show tool output"),
   Action(name: "logs", key: "ctrl+p", about: "logs"),
+  Action(name: "agents", key: "f4", about: "agents"),
   Action(name: "side_focus", key: "f6", about: "move the focus between the side panel and the transcript"),
   Action(name: "edit_prompt", key: "ctrl+g", about: "edit the prompt in $VISUAL or $EDITOR"),
   Action(name: "page_up", key: "pgup", about: "scroll up"),

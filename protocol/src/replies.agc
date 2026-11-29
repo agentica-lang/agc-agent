@@ -144,6 +144,24 @@ struct SessionList
   sessions: List[SessionSummary]
 end
 
+## A child subagent of a session, in `GET /v1/sessions/ID/agents`. `worktree` is the branch name when the child
+## runs in a Finn-managed worktree, and none otherwise.
+struct AgentSummary
+  id: String
+  state: String
+  provider: String
+  model: String
+  profile: String
+  cwd: String
+  retained: Bool
+  worktree: Optional[String] = none
+end
+
+## The answer of `GET /v1/sessions/ID/agents`.
+struct AgentList
+  agents: List[AgentSummary]
+end
+
 ## A provider a session may use: its own model API, and the models it offers (`/model` lists them).
 struct ProviderInfo
   name: String
@@ -411,6 +429,10 @@ def encode_session_list(reply: SessionList) -> String = JSON.encode(reply)
 
 def decode_session_list(text: String) -> Result[SessionList] = Wire.decode(text, SessionList.codec)
 
+def encode_agent_list(reply: AgentList) -> String = JSON.encode(reply)
+
+def decode_agent_list(text: String) -> Result[AgentList] = Wire.decode(text, AgentList.codec)
+
 def encode_session_tree(reply: SessionTree) -> String = JSON.encode(reply)
 
 def decode_session_tree(text: String) -> Result[SessionTree] = Wire.decode(text, SessionTree.codec)
@@ -563,6 +585,8 @@ def shape() -> List[String]
     Wire.record("MessageAccepted", MessageAccepted.members),
     Wire.record("SessionSummary", SessionSummary.members),
     Wire.record("SessionList", SessionList.members),
+    Wire.record("AgentSummary", AgentSummary.members),
+    Wire.record("AgentList", AgentList.members),
     Wire.record("ProviderInfo", ProviderInfo.members),
     Wire.record("ProviderList", ProviderList.members),
     Wire.record("Profile", Profile.members),

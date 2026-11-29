@@ -27,7 +27,7 @@ Each session is one file under `~/.local/share/finn/sessions/` ([Configuration](
 
 Large [tool results](tools.md) are saved as private files next to the session, up to 256 artifacts per session. They are readable by ID even with file confinement on, survive a restart, and are removed with the session. A fork or clone copies artifacts referenced by the branch it copies.
 
-A retained subagent of a session ([Sub-agents](tools.md#sub-agents)) is one more file here, named by its own id: it survives a server restart with the parent's file, but the session list never shows it.
+A retained subagent of a session ([Sub-agents](tools.md#sub-agents)) is one more file here, named by its own id: it survives a server restart with the parent's file, but the session list never shows it. In `finn`, child subagent tool calls stay out of the main transcript (open `/agents` or press `F4` to inspect a child's read-only transcript, or stop a running child), while child approval prompts still appear on the parent's screen and a fixed line above the prompt names running children.
 
 ## Go back: the tree
 

@@ -36,6 +36,8 @@ struct Parts
   status: List[Footer.Span]
   ## The messages waiting for the end of the turn, one row each above the editor.
   queued: List[String] = []
+  ## The fixed line above the editor while subagents run.
+  agents: List[String] = []
   ## The row above the status: where the session is.
   place: String = ""
   ## The banner at the top of the screen, one row each; none shows no banner.
@@ -59,6 +61,7 @@ struct Frame
   marks: List[List[Int]] = []
   area: Int
   queued: List[String]
+  agents: List[String] = []
   label: String
   level: Optional[String]
   picker: List[Layout.Row]
@@ -104,8 +107,9 @@ def frame(width: Int, height: Int, lines: List[Transcript.Line], scroll: Int, pa
     place = [parts.place]
   end
 
-  queued = parts.queued.take([height - editor - asked.size - place.size - CHROME, 0].max.unwrap!)
-  room = [height - editor - asked.size - place.size - queued.size - CHROME, 0].max.unwrap!
+  agents = parts.agents.take([height - editor - asked.size - place.size - CHROME, 0].max.unwrap!)
+  queued = parts.queued.take([height - editor - asked.size - place.size - agents.size - CHROME, 0].max.unwrap!)
+  room = [height - editor - asked.size - place.size - agents.size - queued.size - CHROME, 0].max.unwrap!
   banner = parts.banner.take(room)
   area = room - banner.size
   hidden = [lines.size - area, 0].max.unwrap!
@@ -125,6 +129,7 @@ def frame(width: Int, height: Int, lines: List[Transcript.Line], scroll: Int, pa
     top: top,
     area: area,
     queued: queued.map { |text| Width.cut(" #{text}", width)[0] },
+    agents: agents.map { |text| Width.cut(" #{text}", width)[0] },
     label: parts.label,
     level: parts.level,
     picker: picker,
@@ -211,7 +216,8 @@ def view(frame: Frame, theme: Theme.Theme) -> TUI.Node
   placed = frame.place.map { |text| TUI.line([TUI.span(text, theme.footer.status)]) }
   footer = placed + [status_line(frame.status, theme)]
   queued = frame.queued.map { |text| TUI.line([TUI.span(text, theme.transcript.notice)]) }
-  TUI.col(shown + rows + blank + queued + [top] + editor + [bottom] + panel + footer)
+  agents = frame.agents.map { |text| TUI.line([TUI.span(text, theme.transcript.notice)]) }
+  TUI.col(shown + rows + blank + queued + agents + [top] + editor + [bottom] + panel + footer)
 end
 
 ## `left` with the side panel beside it, a column of its own between them: the rows of the panel, the full height.
@@ -229,7 +235,7 @@ def hit(frame: Frame, x: Int, screen_y: Int) -> Hit
   y = below_banner(frame, screen_y)
   return Hit.Entry(frame.transcript[y].entry) if y >= 0 and y < frame.transcript.size
 
-  editor_top = frame.area + frame.queued.size + 1
+  editor_top = frame.area + frame.queued.size + frame.agents.size + 1
   editor = editor_rows(frame)
   if y >= editor_top and y < editor_top + editor
     return Hit.Prompt(x, y - editor_top) if frame.picker.empty?

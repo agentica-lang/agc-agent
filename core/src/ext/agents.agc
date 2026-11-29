@@ -161,6 +161,33 @@ def tools(
   ]
 end
 
+## What a retained child does now: `running` while its turn runs, else `interrupted (REASON)` when its last turn
+## did not end as asked (a restart ends a cut turn as `cancelled`, with no tool call replayed and no new turn
+## started), else `idle`.
+def child_state(child: Protocol.Session) -> String
+  for _ in option_list(child.turn_id)
+    return "running"
+  end
+
+  if not child.history.empty?
+    for stop in option_list(child.history.last.stop)
+      return "interrupted (#{Protocol.stop_reason_name(stop.stop_reason)})"
+    end
+  end
+
+  "idle"
+end
+
+## The branch name when `child_cwd` is a Finn-managed worktree of `parent_cwd`, else none.
+def worktree_branch(parent_cwd: String, child_cwd: String, env: Fn[String, Result[String]]) -> Optional[String]
+  return none if child_cwd == parent_cwd
+
+  case Worktree.managed_branch(parent_cwd, child_cwd, env)
+    ok(branch) -> some(branch)
+    error(_) -> none
+  end
+end
+
 private
 
 AGENT = "agent"
@@ -512,32 +539,15 @@ def describe(host: Spec.Host, parent: Protocol.Session, id: String, env: Fn[Stri
   end
 end
 
-## What a retained child does now: `running` while its turn runs, else `interrupted (REASON)` when its last turn
-## did not end as asked (a restart ends a cut turn as `cancelled`, with no tool call replayed and no new turn
-## started), else `idle`.
-def child_state(child: Protocol.Session) -> String
-  for _ in option_list(child.turn_id)
-    return "running"
-  end
-
-  if not child.history.empty?
-    for stop in option_list(child.history.last.stop)
-      return "interrupted (#{Protocol.stop_reason_name(stop.stop_reason)})"
-    end
-  end
-
-  "idle"
-end
-
 ## Where a retained child works for the coordinator: its managed worktree path and branch, its explicit folder when
 ## it differs from the session's, and nothing when it is the session's own. Best-effort: anything other than a
 ## Finn-managed worktree reads as an explicit folder.
 def listed_place(child: Protocol.Session, parent: Protocol.Session, env: Fn[String, Result[String]]) -> String
   return "" if child.cwd == parent.cwd
 
-  case Worktree.managed_branch(parent.cwd, child.cwd, env)
-    ok(branch) -> " worktree: #{child.cwd} (branch #{branch})"
-    error(_) -> " cwd: #{child.cwd}"
+  case worktree_branch(parent.cwd, child.cwd, env)
+    some(branch) -> " worktree: #{child.cwd} (branch #{branch})"
+    none -> " cwd: #{child.cwd}"
   end
 end
 
