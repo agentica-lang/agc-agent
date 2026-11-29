@@ -167,6 +167,21 @@ def test_a_tool_call_is_a_shell_line_with_its_folded_output() -> Result[Void]
   )
 end
 
+def test_from_history_drops_child_session_tool_calls() -> Result[Void]
+  own_start = Protocol.ToolStarted(call_id: "c1", name: "bash", summary: "ls")
+  own_done = Protocol.ToolFinished(call_id: "c1", ok: true, summary: "ok", duration_ms: 10)
+  child_start = Protocol.ToolStarted(call_id: "c2", name: "bash", summary: "pwd", session: some("s2"))
+  child_done = Protocol.ToolFinished(call_id: "c2", ok: true, summary: "ok", duration_ms: 5, session: some("s2"))
+  messages = [
+    Protocol.Message(role: Protocol.Role.Assistant, text: "", tool: some(own_start), done: some(own_done)),
+    Protocol.Message(role: Protocol.Role.Assistant, text: "", tool: some(child_start), done: some(child_done)),
+  ]
+
+  entries = Transcript.from_history(messages)
+  try Test.eq(entries.size, 1)
+  Test.eq(entries[0].call_id, "c1")
+end
+
 def test_markdown_headings_lists_code_and_bold() -> Result[Void]
   text = "## Plan\n- one **two** three\n12. last\n```\n  let x = 1\n```\nsee **this**, ok"
   rows = Markdown.rows(text, 40)

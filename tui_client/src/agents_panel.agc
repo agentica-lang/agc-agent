@@ -91,7 +91,8 @@ end
 ## Handles the reply to `backend.stop_agent.call(session_id, child_id)` and refreshes the roster.
 def stopped(app: State.Model, _serial: Int, child_id: String, result: Result[Bool]) -> State.Model
   noted = case result
-    ok(_) -> State.noted(app, "stopped subagent #{Client.printable(child_id)}")
+    ok(true) -> State.noted(app, "stopped subagent #{Client.printable(child_id)}")
+    ok(_) -> State.noted(app, "subagent #{Client.printable(child_id)} is not running")
     error(e) -> State.noted(app, "error: stop subagent #{Client.printable(child_id)}: #{Client.printable(e.message)}")
   end
 
@@ -117,8 +118,10 @@ end
 
 def on_transcript_key(app: State.Model, panel: State.AgentsPanel, event: TUI.Event) -> State.Model
   case event
-    TUI.Event.Key(TUI.Key.Up, _), TUI.Event.Char("k", _) -> Sides.moved(app, -1)
-    TUI.Event.Key(TUI.Key.Down, _), TUI.Event.Char("j", _) -> Sides.moved(app, 1)
+    TUI.Event.Key(TUI.Key.Up, _) -> Sides.moved(app, -1)
+    TUI.Event.Key(TUI.Key.Down, _) -> Sides.moved(app, 1)
+    TUI.Event.Char("k", mods) if plain?(mods) -> Sides.moved(app, -1)
+    TUI.Event.Char("j", mods) if plain?(mods) -> Sides.moved(app, 1)
     TUI.Event.Key(TUI.Key.PageUp, _) -> Sides.paged(app, -1)
     TUI.Event.Key(TUI.Key.PageDown, _) -> Sides.paged(app, 1)
     TUI.Event.Mouse(TUI.Mouse.WheelUp, _, _, _) -> Sides.moved(app, -3)

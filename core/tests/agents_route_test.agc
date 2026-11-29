@@ -21,8 +21,9 @@ def test_agents_route_lists_oldest_first_stops_running_and_rejects_strangers() -
 
     c1 = try host.create.call(Core.NewChild(retain: some(true)))
     c2 = try host.create.call(Core.NewChild(retain: some(true), profile: some("plan")))
+    c3 = try host.create.call(Core.NewChild(retain: some(false)))
 
-    # Start a held turn on c1 so c1 is running while c2 stays idle.
+    # Start a held turn on c1 so c1 is running while c2 and c3 stay idle.
     c1_events = try H.subscribe(h, c1)
     _ = try host.send.call(c1, "Hold on.")
     c1_events = try H.until(c1_events, Protocol.EventKind.TurnStarted)
@@ -31,10 +32,10 @@ def test_agents_route_lists_oldest_first_stops_running_and_rejects_strangers() -
     listed_ans = try H.get(h, Protocol.agents_path(parent))
     try Test.eq(listed_ans.status, 200)
     listed = try Protocol.decode_agent_list(listed_ans.text)
-    try Test.eq(listed.agents.map { |agent| agent.id }, [c1, c2])
-    try Test.eq(listed.agents.map { |agent| agent.state }, ["running", "idle"])
-    try Test.eq(listed.agents.map { |agent| agent.retained }, [true, true])
-    try Test.eq(listed.agents.map { |agent| agent.profile }, ["build", "plan"])
+    try Test.eq(listed.agents.map { |agent| agent.id }, [c1, c2, c3])
+    try Test.eq(listed.agents.map { |agent| agent.state }, ["running", "idle", "idle"])
+    try Test.eq(listed.agents.map { |agent| agent.retained }, [true, true, false])
+    try Test.eq(listed.agents.map { |agent| agent.profile }, ["build", "plan", "build"])
     try Test.assert(not listed.agents[0].provider.empty? and not listed.agents[0].model.empty?, "missing model")
 
     # Stop the running child; release the held reply so the fake model server stays clean.

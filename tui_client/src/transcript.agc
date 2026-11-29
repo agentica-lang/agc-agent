@@ -102,6 +102,8 @@ def note(entries: List[Entry], text: String) -> List[Entry] = entries.push(Entry
 
 ## A tool call starts: its entry at the end, or in place of the one of the same call (a replay).
 def tool_started(entries: List[Entry], started: Protocol.ToolStarted) -> List[Entry]
+  return entries if started.session.some?
+
   call = Calls.Call(name: started.name, target: started.summary)
   entry = Entry(kind: Kind.ToolRunning, text: "", call_id: started.call_id, call: some(call))
 
@@ -118,6 +120,8 @@ def tool_finished(
   aside: String = "",
   timed: Bool = true,
 ) -> List[Entry]
+  return entries if done.session.some?
+
   state = Calls.State.Failed
   kind = Kind.ToolFailed
   if done.ok
