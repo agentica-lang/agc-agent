@@ -29,7 +29,7 @@ DENIED_BY_USER = "the user denied this call"
 BLOCKED_BY = "blocked by an extension: "
 ## The built-in subagent tools (`ext/agents.agc`): model calls only, never the script's vocabulary. The names
 ## match `Core.RESERVED`, so no extension tool takes them either.
-AGENT_TOOLS = ["agent", "agent_send", "agent_stop"]
+AGENT_TOOLS = ["agent", "agent_send", "agent_stop", "agent_list", "agent_delete"]
 CHANGED_BY = "an extension changed the input of this call to: "
 SKILL_INLINE_BYTES = 65_536
 

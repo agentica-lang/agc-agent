@@ -377,12 +377,16 @@ def test_child_request_hides_subagent_tools() -> Result[Void]
       try Test.assert(offered.include?("agent"), "the parent request hides agent: #{offered.join(", ")}")
       try Test.assert(offered.include?("agent_send"), "the parent request hides agent_send")
       try Test.assert(offered.include?("agent_stop"), "the parent request hides agent_stop")
+      try Test.assert(offered.include?("agent_list"), "the parent request hides agent_list")
+      try Test.assert(offered.include?("agent_delete"), "the parent request hides agent_delete")
     end
 
     child_tools = tool_names(children[0].body)
     try Test.assert(not child_tools.include?("agent"), "the child request offers agent: #{child_tools.join(", ")}")
     try Test.assert(not child_tools.include?("agent_send"), "the child request offers agent_send")
     try Test.assert(not child_tools.include?("agent_stop"), "the child request offers agent_stop")
+    try Test.assert(not child_tools.include?("agent_list"), "the child request offers agent_list")
+    try Test.assert(not child_tools.include?("agent_delete"), "the child request offers agent_delete")
     Test.assert(not child_tools.empty?, "the child request offers no tools at all")
   end
 end
@@ -721,6 +725,7 @@ def stub_host() -> Spec.Host
     delete: ->(_id: String) { ok() },
     snapshot: ->(id: String) { ok(idle_session(id)) },
     watch: ->(_id: String, _names: List[String], _handler: Fn[Spec.Seen, Void]) { ok() },
+    retained: -> { ok([]) },
   )
 end
 
@@ -848,6 +853,7 @@ def stale_host(handlers: Channel[Fn[Spec.Seen, Void]], woken: Channel[Woke]) -> 
       _ = handlers.send(handler, 0)
       ok()
     },
+    retained: -> { ok([]) },
   )
 end
 
@@ -884,6 +890,7 @@ def failing_host() -> Spec.Host
       ok(immediate_parent(id))
     },
     watch: ->(_id: String, _names: List[String], _handler: Fn[Spec.Seen, Void]) { ok() },
+    retained: -> { ok([]) },
   )
 end
 
@@ -918,6 +925,7 @@ def hung_host(handlers: Channel[Fn[Spec.Seen, Void]], woken: Channel[Woke]) -> S
       _ = handlers.send(handler, 0)
       ok()
     },
+    retained: -> { ok([]) },
   )
 end
 
@@ -945,6 +953,7 @@ def steal_host(handlers: Channel[Fn[Spec.Seen, Void]], woken: Channel[Woke], wak
       _ = handlers.send(handler, 0)
       ok()
     },
+    retained: -> { ok([]) },
   )
 end
 
@@ -969,6 +978,7 @@ def manual_host(handlers: Channel[Fn[Spec.Seen, Void]], woken: Channel[Woke]) ->
       _ = handlers.send(handler, 0)
       ok()
     },
+    retained: -> { ok([]) },
   )
 end
 
@@ -998,6 +1008,7 @@ def immediate_host(handlers: Channel[Fn[Spec.Seen, Void]], woken: Channel[Woke])
       _ = handlers.send(handler, 0)
       ok()
     },
+    retained: -> { ok([]) },
   )
 end
 
@@ -1085,6 +1096,7 @@ def racing_host(handlers: Channel[Fn[Spec.Seen, Void]], woken: Channel[Woke], fi
       _ = handlers.send(handler, 0)
       ok()
     },
+    retained: -> { ok([]) },
   )
 end
 
@@ -1118,6 +1130,7 @@ def contended_idle_host(
       _ = handlers.send(handler, 0)
       ok()
     },
+    retained: -> { ok([]) },
   )
 end
 
@@ -1152,6 +1165,7 @@ def contended_swap_host(
       _ = handlers.send(handler, 0)
       ok()
     },
+    retained: -> { ok([]) },
   )
 end
 

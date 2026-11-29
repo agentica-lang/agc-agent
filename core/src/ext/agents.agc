@@ -1,6 +1,7 @@
 ## The built-in subagent tools: `agent` starts one child session per task, sends it its prompt and either waits
 ## for their answers or returns their ids; `agent_send` sends a follow-up message to a child, waiting or not; and
-## `agent_stop` stops a child's turn. They run over the session's own handle (`Spec.Context.host`), so a stranger's
+## `agent_stop` stops a child's turn. `agent_list` lists the session's retained subagents, and `agent_delete`
+## removes one. They run over the session's own handle (`Spec.Context.host`), so a stranger's
 ## id, a deleted child and the session itself are refused exactly as the handle refuses them. A child's answer comes
 ## back cut at `MAX_ANSWER_CHARS` characters, under its name and provider and model. A wait ends when the child's
 ## turn does or when `Limits.timeout_ms` stops it; a parent's `/stop` stops the children's turns too through the
@@ -30,8 +31,18 @@
 ## is claimed, a partial answer saves under its timeout head, and a write failure answers with a failure note and no
 ## reference. The deliverable stays after the child is deleted and after a server restart, under the store's own size
 ## limit, quota and cleanup; no sibling or stranger can read it, since `read_tool_output` reads only its own session.
+##
+## A task with `retain: true` keeps its child as a retained subagent instead: its conversation is kept on disk under
+## the parent's id, so it stays discoverable after a server restart (`agent_list`) without appearing in the session
+## list, and resumes with its prior context (`agent_send` with its id). A resumed child re-attaches to the same
+## parent identity and authority, and is refused while it runs, when its folder is gone, or when it would escape the
+## parent's confinement or trust. A retained child is removed by `agent_delete` or with its parent; its worktree or
+## folder, when it has one of its own, is always left in place for explicit cleanup by hand. A restart never restarts
+## a child: its cut turn ends as `cancelled` in its file, with no tool call replayed and no new turn started. Without
+## `retain` a waited child is deleted with its answer, as before.
 
 import Protocol from "pkg/protocol/protocol"
+import Sandbox from "../tools/sandbox"
 import Spec from "../tools/spec"
 import Spill from "../tools/spill"
 import Worktree from "../tools/worktree"
@@ -82,7 +93,10 @@ def tools(
   names: ATS[String, String],
   locks: ATS[String, Bool],
   saving: Saving,
+  trusted: List[String] = [],
+  resuming: Optional[ATS[String, Bool]] = none,
 ) -> List[Spec.Tool]
+  gate = resuming.unwrap_or(ATS.new())
   [
     Spec.Tool(
       name: AGENT,
@@ -90,14 +104,15 @@ def tools(
       input_schema: JSON.schema(AgentArgs),
       asks: false,
       run: ->(ctx: Spec.Context, input: JSON.Value) {
-        run_all(ctx, input, roster, limits, turns, waits, wakes, names, locks, saving)
+        run_all(ctx, input, roster, limits, turns, waits, wakes, names, locks, saving, gate)
       },
       target: ->(_ctx: Spec.Context, input: JSON.Value) { ok(agent_target(input)) },
     ),
     Spec.Tool(
       name: SEND,
       description: (
-        "Send a follow-up message to one of the session's subagents. With `wait` (the default) it answers with " +
+        "Send a follow-up message to one of the session's subagents, or resume a retained one with its prior " +
+        "context: `agent_list` lists them. With `wait` (the default) it answers with " +
         "the child's next answer, or the part of it there is when `FINN_SUBAGENT_TIMEOUT_MS` stops its turn; " +
         "without it, it answers with the id and the answer wakes this session. With `deliverable: true` it also " +
         "saves the answer as a Markdown deliverable in this session (the wake carries the reference when it " +
@@ -106,7 +121,7 @@ def tools(
       input_schema: JSON.schema(SendArgs),
       asks: false,
       run: ->(ctx: Spec.Context, input: JSON.Value) {
-        run_send(ctx, input, limits, turns, waits, wakes, names, locks, saving)
+        run_send(ctx, input, limits, turns, waits, wakes, names, locks, saving, trusted, gate)
       },
       target: ->(_ctx: Spec.Context, input: JSON.Value) { ok(send_target(input)) },
     ),
@@ -118,6 +133,31 @@ def tools(
       run: ->(ctx: Spec.Context, input: JSON.Value) { run_stop(ctx, input) },
       target: ->(_ctx: Spec.Context, input: JSON.Value) { ok(stop_target(input)) },
     ),
+    Spec.Tool(
+      name: LIST,
+      description: (
+        "List the session's retained subagents, oldest first: one line per child with its id, state (`idle`, " +
+        "`running`, or `interrupted (REASON)` when its last turn did not end as asked), provider/model, profile " +
+        "and folder (a managed worktree with its branch, or nothing for the session's own). Retained children " +
+        "stay after a server restart; without one the list is empty."
+      ),
+      input_schema: JSON.schema(ListArgs),
+      asks: false,
+      run: ->(ctx: Spec.Context, input: JSON.Value) { run_list(ctx, input) },
+      target: ->(_ctx: Spec.Context, input: JSON.Value) { ok(list_target(input)) },
+    ),
+    Spec.Tool(
+      name: DELETE,
+      description: (
+        "Delete one of the session's subagents: its turn stops first and its conversation and artifacts go, " +
+        "while its worktree or folder, when it has one of its own, is left in place for cleanup by hand. " +
+        "Deleting the session deletes its subagents the same way. Only the session's own children are deleted."
+      ),
+      input_schema: JSON.schema(DeleteArgs),
+      asks: false,
+      run: ->(ctx: Spec.Context, input: JSON.Value) { run_delete(ctx, input, turns, waits, wakes, names, saving) },
+      target: ->(_ctx: Spec.Context, input: JSON.Value) { ok(delete_target(input)) },
+    ),
   ]
 end
 
@@ -126,10 +166,14 @@ private
 AGENT = "agent"
 SEND = "agent_send"
 STOP = "agent_stop"
+LIST = "agent_list"
+DELETE = "agent_delete"
 ## The most characters of an answer a result keeps.
 MAX_ANSWER_CHARS = 8000
 ## How long a wait with no timeout waits at once before it checks its children again.
 WAIT_MS = 3_600_000
+## Lock key serializing slot checks and reservations in `locks` (never matches a session id).
+CAP_LOCK = "$cap"
 
 struct AgentTask
   agent: Optional[String] = none
@@ -139,6 +183,10 @@ struct AgentTask
   ## `base_ref` (the session's own commit when none). The answer names the folder and the branch.
   cwd: Optional[String] = none
   worktree: Optional[Spec.Worktree] = none
+  ## Keep the child as a retained subagent of this session: its conversation is kept on disk, so it stays
+  ## discoverable after a server restart (`agent_list`) and resumes with its prior context (`agent_send`), until
+  ## `agent_delete` or the session's own delete removes it. Without it a waited child is deleted with its answer.
+  retain: Optional[Bool] = none
   ## Save the child's whole answer as a Markdown deliverable in this session: the result carries a stable
   ## `[deliverable: ID]` reference with a bounded preview, read back with `read_tool_output`, also after the child
   ## is gone. Without it the answer comes back cut at 8000 characters with no reference.
@@ -162,6 +210,13 @@ struct StopArgs
   id: String
 end
 
+struct ListArgs
+end
+
+struct DeleteArgs
+  id: String
+end
+
 ## A child this call waits for: its task, its display name, where it works for the coordinator (its worktree path
 ## and branch, its explicit folder when it differs from the session's, and nothing when it is the session's own),
 ## and when its turn times out (none without a timeout).
@@ -171,6 +226,9 @@ struct Active
   name: String
   place: String = ""
   deadline: Optional[Int] = none
+  ## A retained child is kept after its answer instead of deleted, and its answer names its id for `agent_list`,
+  ## `agent_send` and `agent_delete`.
+  retain: Bool = false
 end
 
 struct Reaped
@@ -204,6 +262,9 @@ def agent_description(roster: Fn[List[Profile]]) -> String
     "the answer names. With `wait` (the default) it answers with each answer in input order, each under " +
     "`NAME (provider/model): reason` and cut at 8000 characters; without it, it answers with their ids, one per " +
     "line (each with its worktree path and branch when it has one), and each answer wakes this session. A task " +
+    "with `retain: true` keeps its child after its answer instead of deleting it: the answer names its id, which " +
+    "`agent_list` lists, `agent_send` resumes with its prior context (also after a server restart), and " +
+    "`agent_delete` removes. A task " +
     "with `deliverable: true` also saves its whole answer as a Markdown deliverable in this session: the result " +
     "carries a `[deliverable: ID]` reference with the first 8000 characters, and `read_tool_output` reads the " +
     "whole answer by that ID, also after the child is gone."
@@ -245,6 +306,20 @@ def stop_target(input: JSON.Value) -> String
   end
 end
 
+def delete_target(input: JSON.Value) -> String
+  case Spec.args(input, DeleteArgs.codec)
+    ok(args) -> args.id
+    error(_) -> DELETE
+  end
+end
+
+def list_target(input: JSON.Value) -> String
+  case Spec.args(input, ListArgs.codec)
+    ok(_) -> LIST
+    error(_) -> LIST
+  end
+end
+
 def run_all(
   ctx: Spec.Context,
   input: JSON.Value,
@@ -256,6 +331,7 @@ def run_all(
   names: ATS[String, String],
   locks: ATS[String, Bool],
   saving: Saving,
+  resuming: ATS[String, Bool],
 ) -> Result[String]
   args = try Spec.args(input, AgentArgs.codec)
   return error("agent needs at least one task") if args.tasks.empty?
@@ -277,9 +353,38 @@ def run_all(
   parent = try parent_profile(host, own)
   store = gated(ctx, saving)
   if args.wait.unwrap_or(true)
-    run_waiting(host, parent, args.tasks, limits, turns, waits, wakes, names, locks, store, ctx.root, ctx.env)
+    run_waiting(
+      host,
+      parent,
+      args.tasks,
+      limits,
+      turns,
+      waits,
+      wakes,
+      names,
+      locks,
+      store,
+      ctx.root,
+      ctx.env,
+      resuming,
+    )
   else
-    run_async(host, own, parent, args.tasks, limits, turns, waits, wakes, names, locks, store, ctx.root, ctx.env)
+    run_async(
+      host,
+      own,
+      parent,
+      args.tasks,
+      limits,
+      turns,
+      waits,
+      wakes,
+      names,
+      locks,
+      store,
+      ctx.root,
+      ctx.env,
+      resuming,
+    )
   end
 end
 
@@ -293,6 +398,8 @@ def run_send(
   names: ATS[String, String],
   locks: ATS[String, Bool],
   saving: Saving,
+  trusted: List[String],
+  resuming: ATS[String, Bool],
 ) -> Result[String]
   args = try Spec.args(input, SendArgs.codec)
   return error("agent_send needs some text") if args.text.strip.empty?
@@ -301,11 +408,28 @@ def run_send(
   own = try need_session(ctx, SEND)
   return error("agent_send takes a subagent id, not the session's own") if args.id == own
 
+  retained = (try host.retained.call()).include?(args.id)
+  if retained
+    # `false` blocks a second concurrent resume of this child without claiming a cap slot before `resume_allowed`.
+    if not resuming.put_new(args.id, false)
+      return error("subagent #{args.id} is running; wait for its answer or stop it with agent_stop first")
+    end
+
+    case resume_allowed(host, own, args.id, trusted)
+      ok(_) -> nil
+      error(e) ->
+        resuming.delete(args.id)
+        return error(e)
+    end
+
+    try claim_resume_slot(host, args.id, limits, turns, wakes, locks, saving, resuming)
+  end
+
   store = gated(ctx, saving)
   if args.wait.unwrap_or(true)
-    send_waiting(host, own, args, limits, turns, waits, wakes, names, locks, store)
+    send_waiting(host, own, args, limits, turns, waits, wakes, names, locks, store, retained, resuming)
   else
-    send_async(host, own, args, turns, waits, wakes, names, locks, store)
+    send_async(host, own, args, turns, waits, wakes, names, locks, store, retained, resuming)
   end
 end
 
@@ -366,6 +490,168 @@ def run_stop(ctx: Spec.Context, input: JSON.Value) -> Result[String]
   end
 end
 
+## The session's retained subagents, oldest first: one line per child with its stable id, state, provider/model,
+## profile and folder. A stranger's id never reaches here: `host.retained` lists only the session's own children.
+def run_list(ctx: Spec.Context, input: JSON.Value) -> Result[String]
+  _ = try Spec.args(input, ListArgs.codec)
+  host = try need_host(ctx, LIST)
+  own = try need_session(ctx, LIST)
+  ids = try host.retained.call()
+  return ok("no retained subagents") if ids.empty?
+
+  parent = try host.snapshot.call(own)
+  ok(ids.map { |id| describe(host, parent, id, ctx.env) }.join("\n"))
+end
+
+def describe(host: Spec.Host, parent: Protocol.Session, id: String, env: Fn[String, Result[String]]) -> String
+  case host.snapshot.call(id)
+    ok(child) ->
+      profile = child.profile.map { |shown| shown.name }.unwrap_or("build")
+      "#{id} #{child_state(child)} #{child.provider}/#{child.model} #{profile}#{listed_place(child, parent, env)}"
+    error(e) -> "#{id} gone: #{e.message}"
+  end
+end
+
+## What a retained child does now: `running` while its turn runs, else `interrupted (REASON)` when its last turn
+## did not end as asked (a restart ends a cut turn as `cancelled`, with no tool call replayed and no new turn
+## started), else `idle`.
+def child_state(child: Protocol.Session) -> String
+  for _ in option_list(child.turn_id)
+    return "running"
+  end
+
+  if not child.history.empty?
+    for stop in option_list(child.history.last.stop)
+      return "interrupted (#{Protocol.stop_reason_name(stop.stop_reason)})"
+    end
+  end
+
+  "idle"
+end
+
+## Where a retained child works for the coordinator: its managed worktree path and branch, its explicit folder when
+## it differs from the session's, and nothing when it is the session's own. Best-effort: anything other than a
+## Finn-managed worktree reads as an explicit folder.
+def listed_place(child: Protocol.Session, parent: Protocol.Session, env: Fn[String, Result[String]]) -> String
+  return "" if child.cwd == parent.cwd
+
+  case Worktree.managed_branch(parent.cwd, child.cwd, env)
+    ok(branch) -> " worktree: #{child.cwd} (branch #{branch})"
+    error(_) -> " cwd: #{child.cwd}"
+  end
+end
+
+## Delete one of the session's subagents: its turn stops first, and its conversation and artifacts go with it. Its
+## worktree or folder, when it has one of its own, is always left in place for explicit cleanup by hand, as is an
+## interrupted turn's unmerged work. Only the session's own children are deleted: a stranger's id, a deleted child
+## and the session itself are refused exactly as the handle refuses them.
+def run_delete(
+  ctx: Spec.Context,
+  input: JSON.Value,
+  turns: ATS[String, String],
+  waits: ATS[String, Address[Heard]],
+  wakes: ATS[String, String],
+  names: ATS[String, String],
+  saving: Saving,
+) -> Result[String]
+  args = try Spec.args(input, DeleteArgs.codec)
+  host = try need_host(ctx, DELETE)
+  own = need_session(ctx, DELETE).unwrap_or("")
+  return error("agent_delete takes a subagent id, not the session's own") if args.id == own and not own.empty?
+
+  leftover = ""
+  case host.snapshot.call(args.id)
+    ok(child) ->
+      for _ in option_list(child.turn_id)
+        _ = host.stop.call(args.id)
+      end
+
+      case host.snapshot.call(own)
+        ok(parent) -> leftover = delete_leftover(child, parent, ctx.env)
+        error(_) -> nil
+      end
+
+    # An unloaded child whose folder is gone cannot be loaded for a snapshot, yet still belongs to this session
+    # (`FindChild` already refused strangers with `KIND_SESSION_NOT_FOUND`): proceed straight to `host.delete`.
+    error(e) if e.kind == Protocol.KIND_SESSION_UNAVAILABLE -> nil
+    error(e) -> return error("subagent #{args.id} is gone: #{e.message}")
+  end
+
+  try host.delete.call(args.id)
+  forget(turns, waits, wakes, saving, args.id)
+  names.delete(args.id)
+  ok("deleted #{args.id}#{leftover}")
+end
+
+## What a delete leaves behind: nothing for a child in the session's own folder, else its worktree or folder path
+## for cleanup by hand. A delete never merges or removes work, dirty or merged: removing it stays explicit.
+def delete_leftover(child: Protocol.Session, parent: Protocol.Session, env: Fn[String, Result[String]]) -> String
+  return "" if child.cwd == parent.cwd
+
+  case Worktree.managed_branch(parent.cwd, child.cwd, env)
+    ok(branch) ->
+      (
+        " (its worktree #{child.cwd} (branch #{branch}) is left in place; remove it by hand: " +
+        "`git worktree remove #{child.cwd}`, then `git branch -d #{branch}`)"
+      )
+    error(_) -> " (its folder #{child.cwd} is left in place; remove it by hand)"
+  end
+end
+
+## Whether `agent_send` may resume the retained child `id`: it must be idle (one live writer per child), its folder
+## must still exist, and it must not escape the parent's current confinement or trust. Anything else is refused
+## before any message is sent: no folder is recreated, no turn is restarted, and no unfinished tool call is replayed.
+## A child gone since, a stranger's id and the session itself are refused exactly as the handle refuses them.
+def resume_allowed(host: Spec.Host, own: String, id: String, trusted: List[String]) -> Result[Void]
+  child = try retained_child(host, id)
+
+  for _ in option_list(child.turn_id)
+    return error("subagent #{id} is running; wait for its answer or stop it with agent_stop first")
+  end
+
+  opened_child = case Sandbox.open(child.cwd)
+    ok(real) -> ok(real)
+    error(_) -> error("subagent #{id}'s folder #{child.cwd} is gone; delete it with agent_delete and start again")
+  end
+
+  real_child = try opened_child
+
+  parent = try host.snapshot.call(own)
+  opened_parent = case Sandbox.open(parent.cwd)
+    ok(real) -> ok(real)
+    error(e) -> error("session folder #{parent.cwd} cannot be opened: #{e.message}")
+  end
+
+  real_parent = try opened_parent
+
+  if parent.confine and not Sandbox.inside?(real_parent, real_child)
+    return error(
+      "subagent #{id} works in #{child.cwd}, outside this confined session's folder; " +
+      "delete it with agent_delete and start again",
+    )
+  end
+
+  if Sandbox.trusted?(trusted, real_child) and not Sandbox.trusted?(trusted, real_parent)
+    return error(
+      "subagent #{id} works in trusted #{child.cwd}, outside this session's trust; " +
+      "delete it with agent_delete and start again",
+    )
+  end
+
+  ok()
+end
+
+## The retained child `id` for a resume, or why it is gone: a stranger's id, a deleted child and the session itself
+## are refused exactly as the handle refuses them.
+def retained_child(host: Spec.Host, id: String) -> Result[Protocol.Session]
+  case host.snapshot.call(id)
+    ok(session) -> ok(session)
+    error(e) if e.kind == Protocol.KIND_SESSION_UNAVAILABLE ->
+      error("subagent #{id} cannot be loaded (its folder may be gone); delete it with agent_delete and start again")
+    error(e) -> error("subagent #{id} is gone: #{e.message}")
+  end
+end
+
 # Every task's child, started up to `limits.max` at once (in input order) and collected as they finish, in input
 # order. A child that fails to start fails only its task. A wait with no timeout loops on its heartbeat instead of
 # stopping anything; a timed-out child is stopped but stays open for follow-up.
@@ -382,13 +668,22 @@ def run_waiting(
   saving: Saving,
   home: String,
   env: Fn[String, Result[String]],
+  resuming: ATS[String, Bool],
 ) -> Result[String]
   done: Channel[Heard] = Channel.new([2 * tasks.size + 2, 4].max.unwrap!)
   live: List[Active] = []
   results: Map[Int, String] = {}
   next = 0
   while next < tasks.size or not live.empty?
-    while next < tasks.size and (limits.max == 0 or live_count(host, turns, wakes, saving) < limits.max)
+    while next < tasks.size
+      slot = ""
+      if limits.max > 0
+        case claim_new_slots(host, 1, limits, turns, wakes, locks, saving, resuming)
+          ok(reserved) -> slot = reserved[0]
+          error(_) -> break
+        end
+      end
+
       name = named(tasks[next], parent)
       case start_child(
         host,
@@ -405,6 +700,8 @@ def run_waiting(
         saving,
         home,
         env,
+        resuming,
+        slot,
       )
         ok(active) -> live = live.push(active)
         error(e) -> results = results.put(next, "#{name}: #{e.message}")
@@ -658,18 +955,22 @@ def run_async(
   saving: Saving,
   home: String,
   env: Fn[String, Result[String]],
+  resuming: ATS[String, Bool],
 ) -> Result[String]
-  if limits.max > 0 and live_count(host, turns, wakes, saving) + tasks.size > limits.max
-    return error(capped(limits.max))
-  end
-
+  slots = try claim_new_slots(host, tasks.size, limits, turns, wakes, locks, saving, resuming)
   started: List[String] = []
   shown: Map[String, String] = {}
+  kept: Map[String, Bool] = {}
+  index = 0
   for task in tasks
     name = named(task, parent)
-    created = host.create.call(Spec.NewChild(profile: profile_of(task), cwd: task.cwd, worktree: task.worktree))
+    created = host.create.call(
+      Spec.NewChild(profile: profile_of(task), cwd: task.cwd, worktree: task.worktree, retain: task.retain),
+    )
+
     case created
       error(e) ->
+        release_slots(resuming, slots)
         cleanup_started(host, started, turns, waits, wakes, names, saving)
         return error(e.message)
       ok(_) -> nil
@@ -678,12 +979,14 @@ def run_async(
     child = created.unwrap_or("")
     started = started.push(child)
     names.put(child, name)
+    kept = kept.put(child, task.retain.unwrap_or(false))
     place = place_of(host, child, home, task.worktree.some?, env)
     shown = shown.put(child, suffixed(place))
     # The wake is owed before the send runs, unless a waiter with a running turn owns the child's answer already.
     claim = claim_wake(host, child, own, waits, wakes)
     case ensure_watch(host, child, turns, waits, wakes, names, locks, saving)
       error(e) ->
+        release_slots(resuming, slots)
         unstarted(host, child, place, turns, waits, wakes, names, saving, env)
         cleanup_started(host, started, turns, waits, wakes, names, saving)
         return error(e.message)
@@ -692,21 +995,37 @@ def run_async(
 
     case send_turn(host, child, task.prompt)
       error(e) ->
+        release_slots(resuming, slots)
         unstarted(host, child, place, turns, waits, wakes, names, saving, env)
         cleanup_started(host, started, turns, waits, wakes, names, saving)
         return error(e.message)
       ok(accepted) ->
         want(saving, child, task.deliverable)
-        case reconcile_async(host, child, own, accepted, claim, turns, wakes, names, locks, saving)
+        reconciled = reconcile_async(host, child, own, accepted, claim, turns, wakes, names, locks, saving)
+        if index < slots.size
+          resuming.delete(slots[index])
+        end
+
+        case reconciled
           ok(_) -> nil
           error(e) ->
+            release_slots(resuming, slots)
             cleanup_started(host, started, turns, waits, wakes, names, saving)
             return error(e.message)
         end
     end
+
+    index = index + 1
   end
 
-  ok(started.map { |id| id + shown.get(id).unwrap_or("") }.join("\n"))
+  ok(started.map { |id| id + shown.get(id).unwrap_or("") + kept_suffix(kept, id) }.join("\n"))
+end
+
+## How an async answer names a retained child: its id with a `(retained)` mark, else its id alone.
+def kept_suffix(kept: Map[String, Bool], id: String) -> String
+  return " (retained)" if kept.get(id).unwrap_or(false)
+
+  ""
 end
 
 def capped(max: Int) -> String
@@ -724,6 +1043,8 @@ def send_waiting(
   names: ATS[String, String],
   locks: ATS[String, Bool],
   saving: Saving,
+  retained: Bool,
+  resuming: ATS[String, Bool],
 ) -> Result[String]
   done: Channel[Heard] = Channel.new(4)
   addr = done.address
@@ -736,23 +1057,45 @@ def send_waiting(
   end
 
   case ensure_watch(host, id, turns, waits, wakes, names, locks, saving)
-    error(e) -> return error(e.message)
+    error(e) ->
+      if retained
+        resuming.delete(id)
+      end
+
+      return error(e.message)
     ok(_) -> nil
   end
 
   waits.put(id, addr)
-  case host.send.call(id, args.text)
+  sent = host.send.call(id, args.text)
+  case sent
     error(e) ->
+      if retained
+        resuming.delete(id)
+      end
+
       forget(turns, waits, wakes, saving, id)
       return error(e.message)
-    ok(_) -> nil
+    ok(accepted) ->
+      if not accepted.turn_id.empty?
+        turns.put(id, accepted.turn_id)
+      end
   end
 
   want(saving, id, args.deliverable)
   active = Active(index: 0, id: id, name: name, deadline: deadline(limits))
   case turn_of_child(host, id)
-    ok(turn) -> turns.put(id, turn)
+    ok(turn) ->
+      turns.put(id, turn)
+      if retained
+        resuming.delete(id)
+      end
+
     error(e) ->
+      if retained
+        resuming.delete(id)
+      end
+
       # The turn may have finished between `send` and the snapshot: its finish is already waiting, so it is
       # collected instead of failing a child that has an answer.
       case done.recv(0)
@@ -806,12 +1149,18 @@ def send_async(
   names: ATS[String, String],
   locks: ATS[String, Bool],
   saving: Saving,
+  retained: Bool,
+  resuming: ATS[String, Bool],
 ) -> Result[String]
   id = args.id
   # The wake is owed before the send runs, unless a waiter with a running turn owns the child's answer already.
   claim = claim_wake(host, id, own, waits, wakes)
   case ensure_watch(host, id, turns, waits, wakes, names, locks, saving)
     error(e) ->
+      if retained
+        resuming.delete(id)
+      end
+
       if not claim.contended
         abandon_wake(wakes, id, claim.prior)
       end
@@ -820,8 +1169,13 @@ def send_async(
     ok(_) -> nil
   end
 
-  case send_turn(host, id, args.text)
+  sent = send_turn(host, id, args.text)
+  case sent
     error(e) ->
+      if retained
+        resuming.delete(id)
+      end
+
       if not claim.contended
         abandon_wake(wakes, id, claim.prior)
       end
@@ -829,7 +1183,12 @@ def send_async(
       error(e.message)
     ok(accepted) ->
       want(saving, id, args.deliverable)
-      case reconcile_async(host, id, own, accepted, claim, turns, wakes, names, locks, saving)
+      reconciled = reconcile_async(host, id, own, accepted, claim, turns, wakes, names, locks, saving)
+      if retained
+        resuming.delete(id)
+      end
+
+      case reconciled
         ok(_) -> ok(id)
         error(e) -> error(e.message)
       end
@@ -858,12 +1217,19 @@ def collected(
         body = deliver(answer, saving)
       end
 
-      headed(active, head(active.name, session.provider, session.model, reason), body)
+      shown = headed(active, head(active.name, session.provider, session.model, reason), body)
+      # A retained child stays instead of going: its answer names its stable id for `agent_list`, `agent_send`
+      # and `agent_delete`.
+      if active.retain
+        shown = "#{shown}\n[retained as #{active.id}]"
+      end
+
+      shown
     error(e) -> "#{active.name}: could not read the answer: #{e.message}"
   end
 
   forget(turns, waits, wakes, saving, active.id)
-  if remove
+  if remove and not active.retain
     _ = host.delete.call(active.id)
     names.delete(active.id)
   end
@@ -935,13 +1301,28 @@ def start_child(
   saving: Saving,
   home: String,
   env: Fn[String, Result[String]],
+  resuming: ATS[String, Bool],
+  slot: String,
 ) -> Result[Active]
-  child = try host.create.call(Spec.NewChild(profile: profile_of(task), cwd: task.cwd, worktree: task.worktree))
+  created = host.create.call(
+    Spec.NewChild(profile: profile_of(task), cwd: task.cwd, worktree: task.worktree, retain: task.retain),
+  )
+
+  case created
+    ok(_) -> nil
+    error(e) ->
+      release_slot(resuming, slot)
+      return error(e.message)
+  end
+
+  child = created.unwrap_or("")
+
   names.put(child, name)
   place = place_of(host, child, home, task.worktree.some?, env)
   addr = done.address
   case ensure_watch(host, child, turns, waits, wakes, names, locks, saving)
     error(e) ->
+      release_slot(resuming, slot)
       unstarted(host, child, place, turns, waits, wakes, names, saving, env)
       return error(e.message)
     ok(_) -> nil
@@ -950,27 +1331,45 @@ def start_child(
   waits.put(child, addr)
   case host.send.call(child, task.prompt)
     error(e) ->
+      release_slot(resuming, slot)
       unstarted(host, child, place, turns, waits, wakes, names, saving, env)
       return error(e.message)
-    ok(_) -> nil
+    ok(accepted) ->
+      if not accepted.turn_id.empty?
+        turns.put(child, accepted.turn_id)
+      end
   end
 
   want(saving, child, task.deliverable)
 
   case turn_of_child(host, child)
-    ok(turn) -> turns.put(child, turn)
+    ok(turn) ->
+      turns.put(child, turn)
+      release_slot(resuming, slot)
     error(e) ->
       # The turn may have finished between `send` and the snapshot: its finish is already waiting for the waiter,
       # so the child keeps its turn instead of failing with an answer on its way.
       case done.recv(0)
-        ok(heard) -> turns.put(child, heard.turn_id)
+        ok(heard) ->
+          turns.put(child, heard.turn_id)
+          release_slot(resuming, slot)
         error(_) ->
+          release_slot(resuming, slot)
           cleanup_one(host, child, turns, waits, wakes, names, saving)
           return error(e.message)
       end
   end
 
-  ok(Active(index: index, id: child, name: name, place: place.text, deadline: deadline(limits)))
+  ok(
+    Active(
+      index: index,
+      id: child,
+      name: name,
+      place: place.text,
+      deadline: deadline(limits),
+      retain: task.retain.unwrap_or(false),
+    ),
+  )
 end
 
 ## Where the child works for the coordinator: its worktree path and branch, its explicit folder when it differs from
@@ -1203,28 +1602,132 @@ def forget(
   saving.wanted.delete(child)
 end
 
-# How many children of this session run a turn now: the slots the cap counts. A child whose turn has ended since
-# (its parent `/stop` stopped it, or its answer is on its way) is idle and frees its slot at once, instead of
-# waiting for its `turn_finished` to reach the watcher; a call a stop cancelled still frees its slots even though it
-# never cleans up. An async turn owed its wake keeps its entry until the watcher delivers it, so freeing the slot
-# never loses the wake. Freeing the slot only drops the expected turn, never a deliverable flag: the waiter or the
-# reaper still owns that answer and consumes the flag while saving it. Children gone since leave the table with
-# their flag, whose answer is unreadable anyway. `send` starts a turn before it answers, so a snapshot
-# right after it already shows the turn: two calls in a row cannot evade the cap while a started turn is not yet
-# visible.
-def live_count(host: Spec.Host, turns: ATS[String, String], wakes: ATS[String, String], saving: Saving) -> Int
-  count = 0
+# Atomically reserve a cap slot for the retained child `id` (which already holds `resuming[id] == false`): dead turns
+# are pruned outside `CAP_LOCK`, and the active count plus reservation run under `CAP_LOCK` with table operations
+# alone, so two concurrent resumes of distinct children cannot both pass `limits.max`.
+def claim_resume_slot(
+  host: Spec.Host,
+  id: String,
+  limits: Limits,
+  turns: ATS[String, String],
+  wakes: ATS[String, String],
+  locks: ATS[String, Bool],
+  saving: Saving,
+  resuming: ATS[String, Bool],
+) -> Result[Void]
+  return ok() if limits.max == 0
+
+  idle = prune_turns(host, turns, wakes, saving)
+  claim_lock(locks, CAP_LOCK)
+  allowed = active_count(turns, resuming, idle) < limits.max
+  if allowed
+    resuming.put(id, true)
+  else
+    resuming.delete(id)
+  end
+
+  release_lock(locks, CAP_LOCK)
+  return ok() if allowed
+
+  error(capped(limits.max))
+end
+
+# Atomically reserve `count` cap slots for newly started children under `CAP_LOCK`, returning their keys in `resuming`.
+def claim_new_slots(
+  host: Spec.Host,
+  count: Int,
+  limits: Limits,
+  turns: ATS[String, String],
+  wakes: ATS[String, String],
+  locks: ATS[String, Bool],
+  saving: Saving,
+  resuming: ATS[String, Bool],
+) -> Result[List[String]]
+  return ok([]) if limits.max == 0
+
+  idle = prune_turns(host, turns, wakes, saving)
+  claim_lock(locks, CAP_LOCK)
+  slots: List[String] = []
+  allowed = active_count(turns, resuming, idle) + count <= limits.max
+  if allowed
+    for _i in 0...count
+      slots = slots.push(reserve_key(resuming))
+    end
+  end
+
+  release_lock(locks, CAP_LOCK)
+  return ok(slots) if allowed
+
+  error(capped(limits.max))
+end
+
+def reserve_key(resuming: ATS[String, Bool]) -> String
+  while true
+    slot = "$slot-#{OpenSSL.Random.hex(8)}"
+    return slot if resuming.put_new(slot, true)
+  end
+
+  ""
+end
+
+def release_slot(resuming: ATS[String, Bool], slot: String) -> Void
+  if not slot.empty?
+    resuming.delete(slot)
+  end
+end
+
+def release_slots(resuming: ATS[String, Bool], slots: List[String]) -> Void
+  for slot in slots
+    resuming.delete(slot)
+  end
+end
+
+# Inspect `turns` outside `CAP_LOCK`: a child whose turn has ended since (its parent `/stop` stopped it, or its answer
+# is on its way) frees its slot at once, while an async turn still owed its wake keeps its entry and is recorded in
+# the returned map so `active_count` skips that turn id. Freeing the slot never drops a deliverable flag unless the
+# child itself is gone (`KIND_SESSION_NOT_FOUND`).
+def prune_turns(
+  host: Spec.Host,
+  turns: ATS[String, String],
+  wakes: ATS[String, String],
+  saving: Saving,
+) -> Map[String, String]
+  idle: Map[String, String] = {}
   for id in turns.keys()
+    recorded = turns.get(id).unwrap_or("")
     case host.snapshot.call(id)
-      ok(session) if session.turn_id.some? -> count = count + 1
+      ok(session) if session.turn_id.some? -> nil
       ok(_) ->
         case wakes.get(id)
-          ok(_) -> nil
-          error(_) -> turns.delete(id)
+          ok(_) -> idle = idle.put(id, recorded)
+          error(_) -> forget_turn_if(turns, id, recorded)
         end
 
       error(e) if e.kind == Protocol.KIND_SESSION_NOT_FOUND -> forget_turn(turns, saving, id)
-      error(_) -> count = count + 1
+      error(_) -> nil
+    end
+  end
+
+  idle
+end
+
+# How many slots are held now under `CAP_LOCK`: tracked turns (excluding async turns `prune_turns` already saw idle
+# on the same turn id) plus in-flight slot reservations (`resuming[key] == true`), deduplicated by key. Only table
+# reads run here, never a host call.
+def active_count(turns: ATS[String, String], resuming: ATS[String, Bool], idle: Map[String, String]) -> Int
+  count = 0
+  counted: List[String] = []
+  for id in turns.keys()
+    recorded = turns.get(id).unwrap_or("")
+    if not recorded.empty? and idle.get(id) != some(recorded)
+      count = count + 1
+      counted = counted.push(id)
+    end
+  end
+
+  for id in resuming.keys()
+    if resuming.get(id) == ok(true) and not counted.include?(id)
+      count = count + 1
     end
   end
 

@@ -94,6 +94,12 @@ def watch(address: Address[Session.Msg], names: List[String], handler: Fn[Extens
   ok()
 end
 
+## Re-attaches a reopened child to its parent actor: the child's events, approvals and cost reach the same parent
+## identity and authority again. A cast, never a call, so reaching a child never waits for it.
+def adopted(address: Address[Session.Msg], parent: Address[Session.Msg]) -> Void
+  _ = Actor.cast(address, Session.Msg.ParentAt(parent), Session.CALL_MS)
+end
+
 def answer(address: Address[Session.Msg], approval_id: String, decision: Protocol.Decision) -> Result[Void]
   answered: Result[Result[Void]] = Actor.call(address, Session.CALL_MS) do |reply|
     Session.Msg.Answer(approval_id, decision, reply)
@@ -147,9 +153,10 @@ def switched(setup: Session.Setup, endpoint: Session.Endpoint) -> Session.Setup
 end
 
 ## `setup` with the profile `name` of `loaded`: its tools, the text after the system prompt and what clients see of it.
-## A profile that does not load shows no tool and refuses turns, also after a provider switch.
+## A profile that does not load shows no tool and refuses turns, also after a provider switch. A child's ceiling and
+## hidden subagent tools are always enforced, so a profile change or reload never widens a child's tools.
 def applied(setup: Session.Setup, loaded: Profiles.Loaded, name: String) -> Session.Setup
-  case Profiles.find(loaded, name)
+  out = case Profiles.find(loaded, name)
     ok(found) ->
       seen = Protocol.Profile(
         name: found.name,
@@ -172,6 +179,16 @@ def applied(setup: Session.Setup, loaded: Profiles.Loaded, name: String) -> Sess
         profile_refused: e.message,
       )
   end
+
+  for cap in option_list(out.ceiling)
+    out = out.with(shows: narrowed(out.shows, ceiling_shows(loaded, cap)))
+  end
+
+  if out.parent.some? or out.parent_at.some?
+    out = out.with(shows: without_agents(out.shows))
+  end
+
+  out
 end
 
 ## Folds the history into a summary now, as a turn past the limit would; false when there is nothing to fold.
@@ -299,6 +316,7 @@ def handle(state: Session.State, msg: Session.Msg) -> Actor.Step[Session.State]
       Actor.continue(state.with(watchers: watchers))
     Session.Msg.Answer(approval_id, decision, reply) ->
       Actor.continue(Turn.answer_approval(state, approval_id, decision, reply))
+    Session.Msg.ParentAt(parent) -> Actor.continue(state.with(setup: state.setup.with(parent_at: some(parent))))
     Session.Msg.Close(reply) ->
       if state.turn.some? or state.shell.some?
         Actor.reply(reply, error(Session.busy_reason(state), kind: Protocol.KIND_SESSION_BUSY))
@@ -404,6 +422,38 @@ def option_list[T](value: Optional[T]) -> List[T]
     some(v) -> [v]
     none -> []
   end
+end
+
+# The tools `name` shows the model: none shown when it does not load.
+def ceiling_shows(loaded: Profiles.Loaded, name: String) -> Fn[String, Bool]
+  case Profiles.find(loaded, name)
+    ok(found) -> ->(tool: String) { Profiles.exposes?(found, tool) }
+    error(_) -> ->(_tool: String) { false }
+  end
+end
+
+# The tools both `shows` and `ceiling` show: a child is never wider than its parent, and it never shows the
+# subagent tools, which cannot start a grandchild.
+def narrowed(shows: Optional[Fn[String, Bool]], ceiling: Fn[String, Bool]) -> Optional[Fn[String, Bool]]
+  case shows
+    some(own) -> some(->(tool: String) { own.call(tool) and ceiling.call(tool) and without_agent?(tool) })
+    none -> some(->(tool: String) { ceiling.call(tool) and without_agent?(tool) })
+  end
+end
+
+# A child never shows the subagent tools, even with no ceiling to narrow it.
+def without_agents(shows: Optional[Fn[String, Bool]]) -> Optional[Fn[String, Bool]]
+  case shows
+    some(own) -> some(->(tool: String) { own.call(tool) and without_agent?(tool) })
+    none -> some(->(tool: String) { without_agent?(tool) })
+  end
+end
+
+def without_agent?(tool: String) -> Bool
+  return false if tool == "agent" or tool == "agent_send" or tool == "agent_stop"
+  return false if tool == "agent_list" or tool == "agent_delete"
+
+  true
 end
 
 # A message of a turn that was stopped is dropped.

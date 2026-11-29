@@ -90,6 +90,9 @@ struct Setup
   ## The actor of the session that started this one, for the child's events, approvals and cost; none without a
   ## parent. Cached at creation: the parent stays loaded while the child runs, and a delete takes the children first.
   parent_at: Optional[Address[Msg]] = none
+  ## The parent's profile at child creation: the ceiling of the child's tools, never widened by a profile change or
+  ## reload; none for a session of its own.
+  ceiling: Optional[String] = none
   ## Whether the session's profile shows a tool to the model; none shows every tool.
   shows: Optional[Fn[String, Bool]] = none
   ## The session's profile as clients see it, and why it does not load (empty when it does): a turn is refused then,
@@ -136,6 +139,9 @@ enum Msg
   ## Gives the events of `names` to `handler` until the session stops; watching the same names again keeps the first.
   Watch(List[String], Fn[Extensions.Seen, Void], Channel[Bool])
   Answer(String, Protocol.Decision, Channel[Result[Void]])
+  ## The actor of the session that started this one, after a restart dropped the cached one: the reopened child
+  ## reaches the same parent identity and authority again.
+  ParentAt(Address[Msg])
   Stop(Optional[String], Channel[Bool])
   Place(Channel[Place])
   Close(Channel[Result[Void]])
