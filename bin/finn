@@ -45,7 +45,8 @@ usage: finn [tui] [options]       talk to the agent in this folder on the full s
                                   (pick one when none is given); chatgpt signs in with a code in a browser
        finn logout [PROVIDER]     remove the stored key (or base URL) of a provider, or every stored key and URL
        finn server ACTION         status, start, stop, restart or logs of the server of the state folder
-                                  (stop waits for the running turns, --now cancels them; finn server --help)
+                                  (also directly as finn status, finn start, finn stop, finn restart, finn logs;
+                                  stop waits for the running turns, --now cancels them; finn server --help)
        finn export SESSION [PATH] the branch a session is on as a Markdown file (0600; default SESSION.md here;
                                   --force replaces a file; finn export --help)
        finn docs [PAGE]           the pages of Finn's own documentation, or one of them as Markdown
