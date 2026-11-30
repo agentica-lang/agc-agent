@@ -1,5 +1,5 @@
 import Cli from "src/config/cli"
-import Core from "core"
+import Core from "src/core"
 
 def main() -> Void
   case Cli.parse(System.args())

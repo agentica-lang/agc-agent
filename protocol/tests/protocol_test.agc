@@ -1,4 +1,4 @@
-import Protocol from "../protocol"
+import Protocol from "../src/protocol"
 
 def fixture(path: String) -> Result[JSON.Value]
   text = try File.read_text("tests/fixtures/#{path}")

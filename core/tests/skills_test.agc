@@ -3,7 +3,7 @@
 
 import LLM from "pkg/llm/llm"
 import Protocol from "pkg/protocol/protocol"
-import Core from "../core"
+import Core from "../src/core"
 import Skills from "../src/ext/skills"
 import Tools from "../src/tools/tools"
 import H from "support/harness"

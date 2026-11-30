@@ -2,7 +2,7 @@
 # that each request is the recorded one byte for byte, so these tests also hold the requests to what the worker took.
 # Record again with `MONTY_RECORD=path/to/monty agentica test tests/worker_test.agc`.
 
-import Monty from "../monty"
+import Monty from "../src/monty"
 import Rig from "support/rig"
 
 TOOLS = (

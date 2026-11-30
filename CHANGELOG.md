@@ -2,7 +2,8 @@
 
 ## [Unreleased]
 
-- Finn needs Agentica 0.39.1 or later: the `web_fetch` tool now runs on the `web-fetch` package (web-fetch-0.1.0, on http-client-0.6.0), with the same limits, compaction and error codes.
+- **Breaking:** Finn needs Agentica 0.40.0 or later: the public module of each package (`sse`, `llm`, `mcp`, `protocol`, `monty`, `bash`, `client`, `core`) moved into its `src/` folder, as Agentica 0.40 resolves `pkg/NAME/x` only to `src/x.agc` when a package has a `src/`; the imports `pkg/NAME/NAME` are the same. Agentica 0.40 has no pool of connections, so the HTTP calls with a method and headers read their answer whole through `HTTP.open`. Dependencies: bond 0.16.0, agentica-tui 0.2.0, grammy 0.2.0, http-client 0.7.0 and web-fetch 0.2.0.
+- The `web_fetch` tool now runs on the `web-fetch` package (the `web-fetch` package, on `http-client`), with the same limits, compaction and error codes.
 - First start on macOS (and other systems without `/proc/self/cmdline`) no longer fails with `filesystem: path does not refer to a regular file`: the default server command falls back to `System.program_name()` and `AGENTICA` (or `agentica` on `PATH`).
 - `finn status`, `finn start`, `finn stop`, `finn restart`, and `finn logs` now dispatch to `finn server ...`, and passing a server action directly to `finn chat` or `tui_client` suggests `finn server ACTION`.
 

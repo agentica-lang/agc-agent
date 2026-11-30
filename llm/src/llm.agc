@@ -8,13 +8,13 @@
 ## `bytes` and `limit` in `details`). A request is tried again only before the
 ## first byte of its stream, on 429, 5xx and network errors.
 
-import Anthropic from "src/anthropic"
-import Api from "src/api"
-import OpenAIChat from "src/openai_chat"
-import Http from "src/http"
-import OpenAIResponses from "src/openai_responses"
-import Stop from "src/stop_reason"
-import Types from "src/types"
+import Anthropic from "anthropic"
+import Api from "api"
+import OpenAIChat from "openai_chat"
+import Http from "http"
+import OpenAIResponses from "openai_responses"
+import Stop from "stop_reason"
+import Types from "types"
 
 VERSION = "0.0.1"
 ## The Anthropic API, its default model and its cheap one.

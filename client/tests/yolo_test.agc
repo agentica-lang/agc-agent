@@ -1,5 +1,5 @@
 import Protocol from "pkg/protocol/protocol"
-import Yolo from "../yolo"
+import Yolo from "../src/yolo"
 
 def test_only_the_approvals_of_an_own_turn_are_allowed() -> Result[Void]
   mine = Yolo.accepted(Yolo.Yolo(on: true), Protocol.MessageAccepted(turn_id: "turn-2"))

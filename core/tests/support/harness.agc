@@ -10,6 +10,7 @@ import Approval from "../../src/approval/approval"
 import Permissions from "../../src/approval/permissions"
 import Catalog from "../../src/providers/catalog"
 import Chatgpt from "../../src/providers/chatgpt"
+import Exchange from "../../src/providers/exchange"
 import CodeMode from "../../src/tools/code_mode"
 import Auth from "../../src/providers/auth"
 import Config from "../../src/config/config"
@@ -553,10 +554,7 @@ end
 def auth(h: Harness) -> List[HTTP.Header] = [HTTP.Header(name: "Authorization", value: "Bearer #{h.token}")]
 
 def call(h: Harness, method: String, path: String, body: String, headers: List[HTTP.Header]) -> Result[Answer]
-  client = try HTTP.client(HTTP.ClientOptions(timeout_ms: WAIT_MS))
-  response = HTTP.request(client, method, "#{h.url}#{path}", body.bytes, headers)
-  HTTP.close_client(client)
-  got = try response
+  got = try Exchange.whole(method, "#{h.url}#{path}", body.bytes, headers, HTTP.ClientOptions(timeout_ms: WAIT_MS))
   ok(Answer(status: got.status, text: try String.from_bytes(got.body)))
 end
 

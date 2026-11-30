@@ -9,6 +9,7 @@
 import HTTP from "std/http"
 import LLM from "pkg/llm/llm"
 import RequestBudget from "request_budget"
+import Exchange from "../providers/exchange"
 import Spill from "../tools/spill"
 
 PERCENT = 80
@@ -259,15 +260,13 @@ def request(settings: Settings, messages: List[LLM.Message]) -> LLM.Request
 end
 
 def props_window(settings: Settings) -> Result[Int]
-  client = try HTTP.client(HTTP.ClientOptions(timeout_ms: PROPS_MS))
+  options = HTTP.ClientOptions(timeout_ms: PROPS_MS)
   headers: List[HTTP.Header] = []
   if not settings.api_key.empty?
     headers = [HTTP.Header(name: "Authorization", value: "Bearer #{settings.api_key}")]
   end
 
-  answered = HTTP.request(client, "GET", settings.props_url, "".bytes, headers)
-  HTTP.close_client(client)
-  response = try answered
+  response = try Exchange.whole("GET", settings.props_url, "".bytes, headers, options)
   return error("props: #{response.status}") if response.status != 200
 
   props = try JSON.parse(try String.from_bytes(response.body))

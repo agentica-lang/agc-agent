@@ -4,9 +4,9 @@
 ## OS call gets its no-handler default. Limits: memory, recursion, sandbox time, the number of calls, and a wall-clock
 ## wait for each answer of the worker.
 
-import Fake from "src/fake"
-import Install from "src/install"
-import Worker from "src/worker"
+import Fake from "fake"
+import Install from "install"
+import Worker from "worker"
 
 VERSION = "0.0.1"
 ## The pinned Monty release: the worker binary and the codec go together.

@@ -17,7 +17,7 @@
 ## The redirections that it puts on a pipeline, a list or a `!` (`a | b 2>x y`) are given to their last command, and
 ## those it puts inside a here-document's (`git <<EOF 2>x push`) to the command.
 
-import Tree from "src/tree"
+import Tree from "tree"
 
 VERSION = "0.0.1"
 ## The longest line `parse` reads, in bytes.

@@ -3,7 +3,7 @@
 ## Each turn here runs alone, so the fake's replies go in order.
 
 import Protocol from "pkg/protocol/protocol"
-import Core from "../core"
+import Core from "../src/core"
 import Fake from "support/fake_llm"
 import H from "support/harness"
 
@@ -394,11 +394,9 @@ private
 def with_spawn(calls: Channel[Core.Call]) -> Core.Registry = Core.registry() |> Core.add_tool(spawn_tool(calls))
 
 def with_watched(calls: Channel[Core.Call], ended: Channel[Core.Seen]) -> Core.Registry
-  (
-    Core.registry()
+  Core.registry()
     |> Core.add_tool(spawn_tool(calls))
     |> Core.on(Core.Event.Seen(["session_ended"], ->(seen: Core.Seen) { _ = ended.send(seen, 0) }))
-  )
 end
 
 # A tool that gives the test the call, with its handle.

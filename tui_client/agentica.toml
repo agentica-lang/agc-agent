@@ -1,13 +1,13 @@
 name = "tui_client"
 # The oldest Agentica this package needs.
-agentica = "0.39.0"
+agentica = "0.40.0"
 
 [style]
 blank_line_after_end = true
 
 [dependencies]
-grammy = { git = "https://github.com/agentica-lang/agc-grammy", ref = "9d3f06322a4626dc3e549518d3e877bf7e959126" }
+grammy = { git = "https://github.com/agentica-lang/agc-grammy", tag = "0.2.0" }
 client = { git = "https://github.com/agentica-lang/agc-agent", subdir = "client", tag = "finn-20261118093950" }
 protocol = { git = "https://github.com/agentica-lang/agc-agent", subdir = "protocol", tag = "finn-20261118093950" }
 sse = { git = "https://github.com/agentica-lang/agc-agent", subdir = "sse", tag = "finn-20261118093950" }
-tui = { git = "https://github.com/agentica-lang/agentica-tui", tag = "0.1.0" }
+tui = { git = "https://github.com/agentica-lang/agentica-tui", tag = "0.2.0" }

@@ -1,7 +1,7 @@
 ## Real calls to Fireworks, which cost money: only `make live-fireworks`, with the owner's yes, never in CI. They read
 ## `FIREWORKS_API_KEY` and `FIREWORKS_MODEL`, and never print the key.
 
-import LLM from "../llm"
+import LLM from "../src/llm"
 
 BASE_URL = "https://api.fireworks.ai/inference/v1"
 

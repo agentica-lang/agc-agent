@@ -1,5 +1,5 @@
 import HTTP from "std/http"
-import LLM from "../llm"
+import LLM from "../src/llm"
 import Ev from "support/events"
 import Fake from "support/fake_api"
 

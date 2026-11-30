@@ -3,7 +3,7 @@
 ## Each turn here runs alone, so the fake's replies go in order.
 
 import Protocol from "pkg/protocol/protocol"
-import Core from "../core"
+import Core from "../src/core"
 import Config from "../src/config/config"
 import Store from "../src/session/store"
 import H from "support/harness"

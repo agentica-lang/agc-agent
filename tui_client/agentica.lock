@@ -10,9 +10,9 @@ workspace = true
 [[package]]
 name = "grammy"
 git = "https://github.com/agentica-lang/agc-grammy"
-ref = "9d3f06322a4626dc3e549518d3e877bf7e959126"
-commit = "9d3f06322a4626dc3e549518d3e877bf7e959126"
-hash = "sha256:ed87de919d2b7ed018226abf7458ff5838e75132765d9d64704d3909cff26ca4"
+tag = "0.2.0"
+commit = "48841f7933e65c6432ce20eb8170605eece4ab8b"
+hash = "sha256:c5315b485ad3bde11bb9cdc0537ec86db90c1a8fe41edf77f2373230c2b9eaf1"
 
 [[package]]
 name = "protocol"
@@ -31,6 +31,6 @@ workspace = true
 [[package]]
 name = "tui"
 git = "https://github.com/agentica-lang/agentica-tui"
-tag = "0.1.0"
-commit = "237fae0467947d367a552aa19a66d730ca7a11a4"
-hash = "sha256:460070433861a6263ae72105c99b759f462684408be370f3ce341edf2a9158f8"
+tag = "0.2.0"
+commit = "8d0445a2878749ffba6dc49ab8e9ea752d9312aa"
+hash = "sha256:95e6502764348523ce5c2e9a7b3ba9c4120c601885c91525352ea70f37d36c5f"

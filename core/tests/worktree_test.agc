@@ -6,7 +6,7 @@
 
 import Agents from "../src/ext/agents"
 import Protocol from "pkg/protocol/protocol"
-import Core from "../core"
+import Core from "../src/core"
 import Sandbox from "../src/tools/sandbox"
 import Spec from "../src/tools/spec"
 import Worktree from "../src/tools/worktree"

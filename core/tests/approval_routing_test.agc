@@ -4,7 +4,7 @@
 ## replay without confusing owners.
 
 import Protocol from "pkg/protocol/protocol"
-import Core from "../core"
+import Core from "../src/core"
 import H from "support/harness"
 
 # Two siblings and their parent ask `rm` at once. The test answers the second sibling first, denies the first

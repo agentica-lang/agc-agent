@@ -4,7 +4,7 @@
 
 import Protocol from "pkg/protocol/protocol"
 import Agents from "../src/ext/agents"
-import Core from "../core"
+import Core from "../src/core"
 import Spec from "../src/tools/spec"
 import H from "support/harness"
 
