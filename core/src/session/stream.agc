@@ -59,7 +59,7 @@ end
 def emit_counted(state: Session.State, event: Protocol.Event) -> Session.State
   case event
     Protocol.Event.Usage(usage) ->
-      sum = summed(state, usage, true)
+      sum = summed(state, usage, to_turn: true)
       emitted = emit(state, Protocol.Event.Usage(sum.counted))
       return emitted if emitted.counter == state.counter
 
@@ -83,7 +83,7 @@ end
 ## to the turn sum only while the parent has a running turn, so a late child call never lands in a future turn.
 ## The parent keeps its own `context`: the child's prompt size never becomes the parent's.
 def emit_child_usage(state: Session.State, child: String, usage: Protocol.Usage) -> Session.State
-  sum = summed(state, usage, state.turn.some?)
+  sum = summed(state, usage, to_turn: state.turn.some?)
   counted = sum.counted.with(session: some(child), context: state.context)
   emitted = emit(state, Protocol.Event.Usage(counted))
   return emitted if emitted.counter == state.counter
@@ -181,8 +181,8 @@ end
 
 private
 
-## A call's usage added to the session's sums: the output, the cost and, when `to_turn`, the turn's cost; `counted` is
-## the usage that goes out with them.
+# A call's usage added to the session's sums: the output, the cost and, when `to_turn`, the turn's cost; `counted` is
+# the usage that goes out with them.
 struct Summed
   output: Int
   cost: Optional[Float]
