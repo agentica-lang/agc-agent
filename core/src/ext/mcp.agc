@@ -16,6 +16,7 @@ import Protocol from "pkg/protocol/protocol"
 import Sandbox from "../tools/sandbox"
 import Shell from "../tools/shell"
 import Spec from "../tools/spec"
+import Xdg from "../xdg"
 
 CONFIG_ENV = "FINN_MCP_CONFIG"
 PROJECT_FILE = ".finn/mcp.json"
@@ -124,15 +125,7 @@ end
 
 ## `$XDG_CONFIG_HOME/finn/mcp.json`, else `~/.config/finn/mcp.json`; empty without a home folder.
 def user_file(read: Fn[String, Result[String]]) -> String
-  base = read.call("XDG_CONFIG_HOME").unwrap_or("")
-  if base.empty?
-    home = read.call("HOME").unwrap_or("")
-    return "" if home.empty?
-
-    base = "#{home}/.config"
-  end
-
-  "#{base}/finn/mcp.json"
+  Xdg.config_home(read).map { |base| "#{base}/finn/mcp.json" }.unwrap_or("")
 end
 
 ## Starts each server and lists its tools in a task of its own; `warn` gets each warning as it comes. The tools are
