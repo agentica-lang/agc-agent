@@ -43,7 +43,7 @@ def detail(input: JSON.Value) -> String
   case Spec.args(input, WebFetch.FetchArgs.codec)
     ok(args) ->
       given = args.headers.unwrap_or({})
-      lines = ["#{method_of(args)} #{args.url.strip}"] + given.keys.map { |name| "#{name}: #{given[name]}" }
+      lines = ["#{WebFetch.method_of(args)} #{args.url.strip}"] + given.keys.map { |name| "#{name}: #{given[name]}" }
       body = args.body.unwrap_or(args.json.unwrap_or(""))
       if body != ""
         lines = lines + ["", body]
@@ -62,7 +62,7 @@ private
 def target(_ctx: Spec.Context, input: JSON.Value) -> Result[String]
   args = try Spec.args(input, WebFetch.FetchArgs.codec)
   url = WebFetch.canonical_url(args.url).unwrap_or(args.url.strip)
-  method = method_of(args)
+  method = WebFetch.method_of(args)
   given = args.headers.unwrap_or({})
   reads = (method == "GET" or method == "HEAD") and given.empty? and not args.body.some? and not args.json.some?
   return ok(url) if reads
@@ -71,8 +71,6 @@ def target(_ctx: Spec.Context, input: JSON.Value) -> Result[String]
   digest = "#{method}\n#{sent}\n#{args.body.unwrap_or("")}\n#{args.json.unwrap_or("")}"
   ok("#{url}\t#{method} #{OpenSSL.Digest.sha256_hexdigest(digest.bytes)}")
 end
-
-def method_of(args: WebFetch.FetchArgs) -> String = WebFetch.method_of(args)
 
 def run(settings: WebFetch.Settings, _ctx: Spec.Context, input: JSON.Value) -> Result[String]
   args = try Spec.args(input, WebFetch.FetchArgs.codec)
