@@ -91,8 +91,8 @@ end
 ## Folds the `data` of one SSE event. Errors: `llm.api` (`response.failed`, an `error` event), `llm.protocol` (bad
 ## JSON).
 def take(turn: Turn, data: String) -> Result[Types.Fold[Turn]]
-  json = try protocol(JSON.parse(data))
-  kind = text_at(json, "type")
+  json = try Body.protocol(JSON.parse(data))
+  kind = Body.text_at(json, "type")
   case kind
     "response.created", "response.in_progress" -> ok(fold(turn.with(id: response_id(json, turn.id)), []))
     "response.output_item.added" -> ok(add_item(turn, json))
@@ -105,7 +105,7 @@ def take(turn: Turn, data: String) -> Result[Types.Fold[Turn]]
       ok(add_piece(turn, json, PieceKind.Input))
     "response.output_item.done" -> ok(done_item(turn, json))
     "response.completed", "response.incomplete" -> ok(end_response(turn, json))
-    "response.failed" -> api_error(json_at(json, "response").unwrap_or(json))
+    "response.failed" -> api_error(Body.json_at(json, "response").unwrap_or(json))
     "error" -> api_error(json)
     _ -> ok(fold(turn, []))
   end
@@ -132,13 +132,6 @@ end
 
 def fold(turn: Turn, events: List[Types.Event]) -> Types.Fold[Turn] = Types.Fold(state: turn, events: events)
 
-def protocol[T](result: Result[T]) -> Result[T]
-  case result
-    ok(value) -> ok(value)
-    error(e) -> error("llm: bad JSON from the API: #{e.message}", kind: "llm.protocol", cause: e)
-  end
-end
-
 def option_list[T](value: Optional[T]) -> List[T]
   case value
     some(x) -> [x]
@@ -146,30 +139,16 @@ def option_list[T](value: Optional[T]) -> List[T]
   end
 end
 
-def json_at(json: JSON.Value, key: String) -> Optional[JSON.Value]
-  case JSON.get(json, key)
-    ok(value) if not JSON.null?(value) -> some(value)
-    _ -> none
-  end
-end
-
-def text_at(json: JSON.Value, key: String) -> String
-  case json_at(json, key)
-    some(value) -> JSON.string(value).unwrap_or("")
-    none -> ""
-  end
-end
-
 def int_at(json: JSON.Value, key: String) -> Int
-  case json_at(json, key)
+  case Body.json_at(json, key)
     some(value) -> JSON.int(value).unwrap_or(0)
     none -> 0
   end
 end
 
 def response_id(json: JSON.Value, fallback: String) -> String
-  for response in option_list(json_at(json, "response"))
-    id = text_at(response, "id")
+  for response in option_list(Body.json_at(json, "response"))
+    id = Body.text_at(response, "id")
     return id if not id.empty?
   end
 
@@ -177,9 +156,9 @@ def response_id(json: JSON.Value, fallback: String) -> String
 end
 
 def api_error[T](json: JSON.Value) -> Result[T]
-  err = json_at(json, "error").unwrap_or(json)
-  message = text_at(err, "message")
-  code = text_at(err, "code")
+  err = Body.json_at(json, "error").unwrap_or(json)
+  message = Body.text_at(err, "message")
+  code = Body.text_at(err, "code")
   error("llm: the API failed in the stream: #{code} #{message}".strip, kind: "llm.api")
 end
 
@@ -248,10 +227,11 @@ def assistant_turn(blocks: List[Types.Block], stored: Bool) -> List[JSON.Value]
   return items if stored
 
   # A message without an id is an input message, which has no `status`.
-  items.select { |i| text_at(i, "type") != "reasoning" or sealed?(i) }.map { |i| without(without(i, "id"), "status") }
+  items.select { |i| Body.text_at(i, "type") != "reasoning" or sealed?(i) }
+    .map { |i| without(without(i, "id"), "status") }
 end
 
-def sealed?(item: JSON.Value) -> Bool = not text_at(item, "encrypted_content").empty?
+def sealed?(item: JSON.Value) -> Bool = not Body.text_at(item, "encrypted_content").empty?
 
 def without(json: JSON.Value, key: String) -> JSON.Value
   case JSON.node(json)
@@ -313,7 +293,9 @@ def assistant_items(block: Types.Block) -> List[JSON.Value]
   case block
     Types.Block.Text(part) -> [assistant_message(part)]
     Types.Block.Thinking(part) ->
-      option_list(part.replay).select { |item| text_at(item, "type") == "reasoning" }.map { |item| if_sealed(item) }
+      option_list(part.replay)
+        .select { |item| Body.text_at(item, "type") == "reasoning" }
+        .map { |item| if_sealed(item) }
     Types.Block.ToolUse(call) -> [call_item(call)]
     Types.Block.ToolResult(_) -> []
   end
@@ -330,7 +312,7 @@ def assistant_message(part: Types.TextPart) -> JSON.Value
   text = JSON.object({"type": JSON.from("output_text"), "text": JSON.from(part.text), "annotations": JSON.array([])})
   content = [text]
   for replay in option_list(part.replay)
-    for kept in option_list(json_at(replay, "content"))
+    for kept in option_list(Body.json_at(replay, "content"))
       parts: List[JSON.Value] = JSON.list(kept).unwrap_or([])
       if joined_text(parts) == part.text
         content = parts
@@ -346,7 +328,7 @@ def assistant_message(part: Types.TextPart) -> JSON.Value
 
   for replay in option_list(part.replay)
     for key in ["id", "phase", "status"]
-      for value in option_list(json_at(replay, key))
+      for value in option_list(Body.json_at(replay, key))
         fields = fields.put(key, value)
       end
     end
@@ -371,7 +353,7 @@ def call_item(call: Types.ToolCall) -> JSON.Value
   end
 
   for replay in option_list(call.replay)
-    for id in option_list(json_at(replay, "id"))
+    for id in option_list(Body.json_at(replay, "id"))
       fields = fields.put("id", id)
     end
   end
@@ -380,10 +362,15 @@ def call_item(call: Types.ToolCall) -> JSON.Value
 end
 
 def add_item(turn: Turn, json: JSON.Value) -> Types.Fold[Turn]
-  item = json_at(json, "item").unwrap_or(JSON.object({}))
+  item = Body.json_at(json, "item").unwrap_or(JSON.object({}))
   output_index = int_at(json, "output_index")
-  part = Part(output_index: output_index, kind: item_kind(text_at(item, "type")), item_id: text_at(item, "id"))
-  part = part.with(call_id: text_at(item, "call_id"), name: text_at(item, "name"))
+  part = Part(
+    output_index: output_index,
+    kind: item_kind(Body.text_at(item, "type")),
+    item_id: Body.text_at(item, "id"),
+  )
+
+  part = part.with(call_id: Body.text_at(item, "call_id"), name: Body.text_at(item, "name"))
   index = turn.parts.size
   events: List[Types.Event] = []
   if part.kind == PartKind.Call or part.kind == PartKind.CustomCall
@@ -406,7 +393,7 @@ end
 
 # A piece goes to the item of its `output_index`; one for an item that never started is dropped.
 def add_piece(turn: Turn, json: JSON.Value, kind: PieceKind) -> Types.Fold[Turn]
-  add_text(turn, int_at(json, "output_index"), text_at(json, "delta"), kind)
+  add_text(turn, int_at(json, "output_index"), Body.text_at(json, "delta"), kind)
 end
 
 # The summary parts of one reasoning item are paragraphs: a blank line goes between them.
@@ -443,25 +430,25 @@ def done_item(turn: Turn, json: JSON.Value) -> Types.Fold[Turn]
   output_index = int_at(json, "output_index")
   case turn.parts.find_index { |p| p.output_index == output_index }
     some(index) ->
-      fold(turn.with(parts: turn.parts.set(index, turn.parts[index].with(item: json_at(json, "item")))), [])
+      fold(turn.with(parts: turn.parts.set(index, turn.parts[index].with(item: Body.json_at(json, "item")))), [])
     none -> fold(turn, [])
   end
 end
 
 def end_response(turn: Turn, json: JSON.Value) -> Types.Fold[Turn]
-  response = json_at(json, "response").unwrap_or(JSON.object({}))
-  status = text_at(response, "status")
+  response = Body.json_at(json, "response").unwrap_or(JSON.object({}))
+  status = Body.text_at(response, "status")
   if status.empty?
     status = "completed"
   end
 
   reason = ""
-  for details in option_list(json_at(response, "incomplete_details"))
-    reason = text_at(details, "reason")
+  for details in option_list(Body.json_at(response, "incomplete_details"))
+    reason = Body.text_at(details, "reason")
   end
 
   ended = turn.with(status: status, reason: reason, id: response_id(json, turn.id))
-  case json_at(response, "usage")
+  case Body.json_at(response, "usage")
     some(usage) ->
       used = to_usage(usage)
       fold(ended.with(usage: used), [Types.Event.UsageUpdate(used)])
@@ -471,12 +458,12 @@ end
 
 def to_usage(usage: JSON.Value) -> Types.Usage
   cached = 0
-  for details in option_list(json_at(usage, "input_tokens_details"))
+  for details in option_list(Body.json_at(usage, "input_tokens_details"))
     cached = int_at(details, "cached_tokens")
   end
 
   reasoning = 0
-  for details in option_list(json_at(usage, "output_tokens_details"))
+  for details in option_list(Body.json_at(usage, "output_tokens_details"))
     reasoning = int_at(details, "reasoning_tokens")
   end
 
@@ -538,12 +525,12 @@ def item_text(part: Part, streamed: String) -> String
 end
 
 def joined_text(contents: List[JSON.Value]) -> String
-  contents.map { |c| text_at(c, "text") + text_at(c, "refusal") }.join("")
+  contents.map { |c| Body.text_at(c, "text") + Body.text_at(c, "refusal") }.join("")
 end
 
 def content_parts(part: Part) -> List[JSON.Value]
   for item in option_list(part.item)
-    for content in option_list(json_at(item, "content"))
+    for content in option_list(Body.json_at(item, "content"))
       return JSON.list(content).unwrap_or([])
     end
   end
@@ -552,12 +539,15 @@ def content_parts(part: Part) -> List[JSON.Value]
 end
 
 def refused?(part: Part) -> Bool
-  part.kind == PartKind.Text and (part.refused or content_parts(part).any? { |c| text_at(c, "type") == "refusal" })
+  (
+    part.kind == PartKind.Text and
+    (part.refused or content_parts(part).any? { |c| Body.text_at(c, "type") == "refusal" })
+  )
 end
 
 def item_field(part: Part, key: String, streamed: String) -> String
   for item in option_list(part.item)
-    case json_at(item, key)
+    case Body.json_at(item, key)
       some(value) -> return JSON.string(value).unwrap_or(streamed)
       none -> nil
     end
@@ -573,8 +563,8 @@ def message_replay(part: Part) -> Optional[JSON.Value]
   if not part.item_id.empty?
     status = "completed"
     for item in option_list(part.item)
-      if not text_at(item, "status").empty?
-        status = text_at(item, "status")
+      if not Body.text_at(item, "status").empty?
+        status = Body.text_at(item, "status")
       end
     end
 
@@ -582,7 +572,7 @@ def message_replay(part: Part) -> Optional[JSON.Value]
   end
 
   for item in option_list(part.item)
-    for phase in option_list(json_at(item, "phase"))
+    for phase in option_list(Body.json_at(item, "phase"))
       fields = fields.put("phase", phase)
     end
   end
@@ -604,14 +594,14 @@ def replay_content(part: Part) -> List[JSON.Value]
 end
 
 def content_part(content: JSON.Value) -> JSON.Value
-  if text_at(content, "type") == "refusal"
-    return JSON.object({"type": JSON.from("refusal"), "refusal": JSON.from(text_at(content, "refusal"))})
+  if Body.text_at(content, "type") == "refusal"
+    return JSON.object({"type": JSON.from("refusal"), "refusal": JSON.from(Body.text_at(content, "refusal"))})
   end
 
-  annotations = json_at(content, "annotations").unwrap_or(JSON.array([]))
+  annotations = Body.json_at(content, "annotations").unwrap_or(JSON.array([]))
   JSON.object({
     "type": JSON.from("output_text"),
-    "text": JSON.from(text_at(content, "text")),
+    "text": JSON.from(Body.text_at(content, "text")),
     "annotations": annotations,
   })
 end
@@ -623,14 +613,5 @@ def id_replay(part: Part) -> Optional[JSON.Value]
 end
 
 def tool_call(part: Part, arguments: String) -> Types.ToolCall
-  call = Types.ToolCall(id: part.call_id, name: part.name, arguments: arguments, input: JSON.object({}))
-  call = call.with(replay: id_replay(part))
-  # No arguments at all is an empty object.
-  return call if arguments.strip.empty?
-
-  case JSON.parse(arguments)
-    ok(json) if JSON.kind(json) == "object" -> call.with(input: json)
-    ok(json) -> call.with(input_error: some("the arguments are a JSON #{JSON.kind(json)}, not an object"))
-    error(e) -> call.with(input_error: some("the arguments are not JSON: #{e.message}"))
-  end
+  Body.tool_call(part.call_id, part.name, arguments).with(replay: id_replay(part))
 end

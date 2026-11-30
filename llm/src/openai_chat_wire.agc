@@ -43,7 +43,7 @@ def new_turn() -> Turn = Turn(usage: Types.Usage())
 
 ## The JSON body of a streamed call. Error `llm.unsupported`: a `Custom` tool, which only Responses has.
 def request_body(request: Types.Request) -> Result[String]
-  try check_custom(request)
+  try Body.no_custom_tools("openai_chat", request)
   body: Map[String, JSON.Value] = {
     "model": JSON.from(request.model),
     "messages": JSON.array(messages(request)),
@@ -142,13 +142,13 @@ end
 def take_step(turn: Turn, data: String) -> Result[Step]
   return ok(Step(turn: turn.with(done: true), events: [])) if data.strip == "[DONE]"
 
-  json = try protocol(JSON.parse(data))
+  json = try Body.protocol(JSON.parse(data))
   case JSON.get(json, "error")
     ok(err) -> return error("llm: the API failed in the stream: #{err}", kind: "llm.api")
     error(_) -> nil
   end
 
-  chunk = try protocol(JSON.decode(json, Chunk))
+  chunk = try Body.protocol(JSON.decode(json, Chunk))
   step = Step(turn: turn.with(id: chunk.id.unwrap_or(turn.id)), events: [])
   for choice in chunk.choices.unwrap_or([])
     step = take_choice(step, choice)
@@ -169,13 +169,6 @@ def stop_reason(name: String) -> StopReason
     "length" -> StopReason.MaxTokens
     "content_filter" -> StopReason.Refusal
     _ -> StopReason.Other(name)
-  end
-end
-
-def protocol[T](result: Result[T]) -> Result[T]
-  case result
-    ok(value) -> ok(value)
-    error(e) -> error("llm: bad JSON from the API: #{e.message}", kind: "llm.protocol", cause: e)
   end
 end
 
@@ -285,28 +278,6 @@ def call_json(call: Types.ToolCall) -> JSON.Value
 
   function = JSON.object({"name": JSON.from(call.name), "arguments": JSON.from(arguments)})
   JSON.object({"id": JSON.from(call.id), "type": JSON.from("function"), "function": function})
-end
-
-# Chat completions streams no freeform calls, so a `Custom` tool or call is refused before anything is sent.
-def check_custom(request: Types.Request) -> Result[Void]
-  for tool in request.tools
-    return unsupported(tool.name) if tool.kind == Types.ToolKind.Custom
-  end
-
-  for message in request.messages
-    for block in message.content
-      case block
-        Types.Block.ToolUse(call) if call.kind == Types.ToolKind.Custom -> return unsupported(call.name)
-        _ -> nil
-      end
-    end
-  end
-
-  ok()
-end
-
-def unsupported(name: String) -> Result[Void]
-  error("llm: openai_chat has no custom (freeform) tools: #{name}", kind: "llm.unsupported")
 end
 
 def role_text(role: String, text: String) -> JSON.Value
@@ -430,18 +401,6 @@ def block(part: Part) -> Types.Block
   case part.kind
     PartKind.Text -> Types.Block.Text(Types.TextPart(text: text))
     PartKind.Thinking -> Types.Block.Thinking(Types.ThinkingPart(text: text))
-    PartKind.Call -> Types.Block.ToolUse(tool_call(part.call_id, part.name, text))
-  end
-end
-
-def tool_call(id: String, name: String, arguments: String) -> Types.ToolCall
-  call = Types.ToolCall(id: id, name: name, arguments: arguments, input: JSON.object({}))
-  # No arguments at all is an empty object.
-  return call if arguments.strip.empty?
-
-  case JSON.parse(arguments)
-    ok(json) if JSON.kind(json) == "object" -> call.with(input: json)
-    ok(json) -> call.with(input_error: some("the arguments are a JSON #{JSON.kind(json)}, not an object"))
-    error(e) -> call.with(input_error: some("the arguments are not JSON: #{e.message}"))
+    PartKind.Call -> Types.Block.ToolUse(Body.tool_call(part.call_id, part.name, text))
   end
 end
