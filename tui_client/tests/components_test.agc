@@ -158,39 +158,6 @@ def test_popover_with_no_rows_still_draws_its_border() -> Result[Void]
   Test.eq(row_text(cells, 2, 6), "└" + "─" * 4 + "┘")
 end
 
-def test_select_list_marks_the_cursor_row_selected() -> Result[Void]
-  theme = Theme.default()
-  cells = TUI.layout(Components.select_list(["a", "bb"], 1, 4, theme), 4, 2)
-  try Test.eq(row_text(cells, 0, 4), "a   ")
-  try Test.eq(row_text(cells, 1, 4), "bb  ")
-  try Test.eq((try at(cells, 0, 0).to_result("no cell at 0,0")).style, theme.panel.text)
-  Test.eq((try at(cells, 0, 1).to_result("no cell at 0,1")).style, theme.panel.selected)
-end
-
-def test_select_list_clamps_the_cursor_at_both_ends() -> Result[Void]
-  theme = Theme.default()
-  low = TUI.layout(Components.select_list(["a", "b"], -5, 3, theme), 3, 2)
-  try Test.eq((try at(low, 0, 0).to_result("no cell at 0,0")).style, theme.panel.selected)
-  high = TUI.layout(Components.select_list(["a", "b"], 9, 3, theme), 3, 2)
-  try Test.eq((try at(high, 0, 0).to_result("no cell at 0,0")).style, theme.panel.text)
-  Test.eq((try at(high, 0, 1).to_result("no cell at 0,1")).style, theme.panel.selected)
-end
-
-def test_select_list_caps_rows_at_the_width() -> Result[Void]
-  theme = Theme.default()
-  cells = TUI.layout(Components.select_list(["alongrowhere"], 0, 6, theme), 6, 1)
-  for cell in cells
-    try Test.assert(cell.x < 6, "a cell past the width: #{cell.x}")
-  end
-
-  try Test.eq(row_text(cells, 0, 6), "alongr")
-  Test.eq((try at(cells, 0, 0).to_result("no cell at 0,0")).style, theme.panel.selected)
-end
-
-def test_select_list_with_no_rows_draws_nothing() -> Result[Void]
-  Test.eq(TUI.layout(Components.select_list([], 0, 4, Theme.default()), 4, 2).size, 0)
-end
-
 private
 
 # The last cell drawn at column x, row y: later cells cover the earlier ones of a box fill.

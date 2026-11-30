@@ -21,12 +21,6 @@ def varint_field(number: Int, value: Int) -> Bytes = Bytes.concat([key(number, W
 
 def sint_field(number: Int, value: Int) -> Bytes = varint_field(number, zigzag(value))
 
-def bool_field(number: Int, value: Bool) -> Bytes
-  return varint_field(number, 1) if value
-
-  varint_field(number, 0)
-end
-
 def double_field(number: Int, value: Float) -> Bytes
   Bytes.concat([key(number, WIRE_FIXED64), Binary.write_f64_le(value)])
 end

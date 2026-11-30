@@ -1,5 +1,5 @@
 ## Reusable screen parts: a modal box, a side column with its edge, a one-line banner, a prompt row with its cursor,
-## a floating tip and panel boxes, and a list with its selected row. Pure.
+## a floating tip and panel boxes. Pure.
 
 import TUI from "pkg/tui/tui"
 import Theme from "theme"
@@ -59,25 +59,4 @@ def popover(rows: List[TUI.Node], width: Int, theme: Theme.Theme) -> TUI.Node
   end
 
   TUI.box(TUI.col(body), border: TUI.Border.Line, style: theme.panel.text)
-end
-
-## Rows with the cursor row in `theme.panel.selected` and the rest in `theme.panel.text`.
-def select_list(rows: List[String], cursor: Int, width: Int, theme: Theme.Theme) -> TUI.Node
-  return TUI.col([]) if rows.empty?
-
-  at = [[cursor, 0].max.unwrap!, rows.size - 1].min.unwrap!
-  cap = [width, 0].max.unwrap!
-  nodes: List[TUI.Node] = []
-  for i in 0...rows.size
-    cut = Width.cut(rows[i].replace("\n", " "), cap)[0]
-    padded = cut + " " * (cap - Width.text(cut))
-    shown = theme.panel.text
-    if i == at
-      shown = theme.panel.selected
-    end
-
-    nodes = nodes.push(TUI.line([TUI.span(padded, shown)]))
-  end
-
-  TUI.col(nodes)
 end
