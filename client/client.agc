@@ -22,7 +22,6 @@ export Sessions.new_session
 export Sessions.replay_from
 export Sessions.resume_hint
 export Sessions.child_label
-export Sessions.wake_label
 export Sessions.wake_note
 export Sessions.waiting_line
 export Sessions.thinking
@@ -37,7 +36,6 @@ export Http.server_status
 export Http.server_log
 export Http.reload
 export Http.yolo_warning
-export Http.stop_server
 export Http.create_session
 export Http.session
 export Http.send_message
@@ -55,11 +53,9 @@ export Http.mcp_reconnect
 export Http.mcp_log
 export Http.list_commands
 export Http.update_session
-export Http.list_logins
 export Http.login
 export Http.login_url
 export Http.logout
-export Http.skip_login
 export Http.compact
 export Http.tree
 export Http.exported
@@ -74,10 +70,6 @@ export Discovery.KIND_SERVER
 export Discovery.KIND_VERSION
 export Discovery.state_dir
 export Discovery.connect
-export Version.restart_question
-export Version.restart_default_yes?
-export Version.restart_choice
-export Version.answer_yes
 export Discovery.code_mode_wanted
 export Discovery.code_mode_asked
 export Discovery.code_mode_note
@@ -97,8 +89,6 @@ export Version.shown_version
 export Control.stop_and_wait
 export Control.restart
 export Control.connect_or_restart
-export Control.connect_asking
-export Control.asking
 export Control.restart_wanted
 export Control.Asking
 
@@ -139,7 +129,6 @@ export Commands.KIND_COMMAND
 export Commands.parse_command
 export Commands.parse_shell
 export Commands.printable
-export Commands.control?
 export Export.markdown
 export Export.export_path
 export Export.saved
