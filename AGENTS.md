@@ -153,7 +153,9 @@ A package is added by the phase that needs it, never as an empty folder.
     `providers`; `config` imports `tools`, `approval` and `providers`;
     `session` imports `agent`, `tools`, `ext`, `approval`, `config` and
     `providers`; `http` imports `session`, `config` and `providers`, and of
-    `session` only `session/session`. No folder imports `http`. Inside
+    `session` only `session/session`. No folder imports `http`. Every folder
+    may import the top-level files `log.agc` and `xdg.agc`, which import no
+    core folder. Inside
     `session`, only the actor's files (`actor`, `turn`, `stream`, `branch`,
     `state`) import `turn`, `stream`, `branch` and `state`. An import never
     has a `..` after its first folder.
