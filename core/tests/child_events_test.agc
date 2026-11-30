@@ -69,6 +69,8 @@ def test_a_child_ask_is_denied_on_the_parent_stream_and_sums_its_cost() -> Resul
       last = (try H.session(h, parent)).usage
       try Test.eq(last.map { |u| [u.output, u.context] }, some([62, 22]))
       try near([last.map { |u| u.session_cost }.unwrap_or(none)], [some(2.0 * (CALL_COST + TEXT_COST))])
+      # The parent's turn had finished, so the child's cost is not added to the parent's turn sum.
+      try near([last.map { |u| u.turn_cost }.unwrap_or(none)], [some(CALL_COST + TEXT_COST)])
       try near([before], [some(CALL_COST + TEXT_COST)])
       replayed = try H.until(try H.subscribe(h, parent, some(0)), Protocol.EventKind.TurnFinished)
       H.close(replayed)
