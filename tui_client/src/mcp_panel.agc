@@ -117,8 +117,7 @@ def names_of(servers: List[Protocol.McpServer], name: String) -> List[String]
   end
 end
 
-## Starts the MCP server `name` again in a task, with a note now and one of how it went (the panel's reconnect and
-## `/mcp reconnect NAME`).
+## Starts the MCP server `name` again in a task, with a note now and one of how it went.
 def reconnect_named(app: State.Model, name: String) -> State.Model
   backend = app.backend
   id = app.id
