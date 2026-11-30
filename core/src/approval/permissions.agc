@@ -16,6 +16,7 @@
 import Approval from "approval"
 import Shell from "shell"
 import Spec from "../tools/spec"
+import Xdg from "../xdg"
 import Logger from "std/logger"
 
 CONFIG_ENV = "FINN_CONFIG"
@@ -151,14 +152,7 @@ def key(tool: String, target: String) -> String = "#{tool}\n#{target}"
 
 # None without a home folder.
 def default_config(read: Fn[String, Result[String]]) -> Optional[String]
-  case read.call("XDG_CONFIG_HOME")
-    ok(base) if not base.empty? -> some("#{base}/finn/config.json")
-    _ ->
-      case read.call("HOME")
-        ok(home) if not home.empty? -> some("#{home}/.config/finn/config.json")
-        _ -> none
-      end
-  end
+  Xdg.config_home(read).map { |base| "#{base}/finn/config.json" }
 end
 
 def user_file(read: Fn[String, Result[String]]) -> Result[UserFile]

@@ -5,6 +5,7 @@
 
 import Sandbox from "../tools/sandbox"
 import Skills from "skills"
+import Xdg from "../xdg"
 
 PROJECT_FOLDER = ".finn/commands"
 ARGUMENTS = "$ARGUMENTS"
@@ -40,15 +41,7 @@ end
 
 ## `$XDG_CONFIG_HOME/finn/commands`, else `~/.config/finn/commands`; empty without a home folder.
 def user_folder(read: Fn[String, Result[String]]) -> String
-  base = read.call("XDG_CONFIG_HOME").unwrap_or("")
-  if base.empty?
-    home = read.call("HOME").unwrap_or("")
-    return "" if home.empty?
-
-    base = "#{home}/.config"
-  end
-
-  "#{base}/finn/commands"
+  Xdg.config_home(read).map { |base| "#{base}/finn/commands" }.unwrap_or("")
 end
 
 ## The commands of `user_dir` (none when empty), then those of the project at `root` when it is `trusted`.

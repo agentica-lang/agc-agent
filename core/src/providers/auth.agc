@@ -3,6 +3,8 @@
 ## a local server. Only its user may read it: a file that its group or others may
 ## read, or that another user owns, is not read (as ssh does with a private key), and the server says why.
 
+import Xdg from "../xdg"
+
 FILE = "auth.json"
 
 ## The keys of the file by provider, and the base URLs. `found` when the file is there, read or not; `refused` says why
@@ -16,14 +18,7 @@ end
 
 ## Where the file is; none without a home folder.
 def path(read: Fn[String, Result[String]]) -> Optional[String]
-  case read.call("XDG_CONFIG_HOME")
-    ok(base) if not base.empty? -> some("#{base}/finn/#{FILE}")
-    _ ->
-      case read.call("HOME")
-        ok(home) if not home.empty? -> some("#{home}/.config/finn/#{FILE}")
-        _ -> none
-      end
-  end
+  Xdg.config_home(read).map { |base| "#{base}/finn/#{FILE}" }
 end
 
 ## The user id of this process: the owner of `/proc/self` (Linux), else of the home folder; none when neither says.

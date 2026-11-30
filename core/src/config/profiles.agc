@@ -20,6 +20,7 @@ import Approval from "../approval/approval"
 import Extensions from "registry"
 import Sandbox from "../tools/sandbox"
 import Tools from "../tools/tools"
+import Xdg from "../xdg"
 
 DEFAULT = "build"
 PROJECT_FOLDER = ".finn/profiles"
@@ -92,15 +93,7 @@ end
 
 ## `$XDG_CONFIG_HOME/finn/profiles`, else `~/.config/finn/profiles`; empty without a home folder.
 def user_folder(read: Fn[String, Result[String]]) -> String
-  base = read.call("XDG_CONFIG_HOME").unwrap_or("")
-  if base.empty?
-    home = read.call("HOME").unwrap_or("")
-    return "" if home.empty?
-
-    base = "#{home}/.config"
-  end
-
-  "#{base}/finn/profiles"
+  Xdg.config_home(read).map { |base| "#{base}/finn/profiles" }.unwrap_or("")
 end
 
 ## The profile of that name: an error when its file does not load, or when only an untrusted project has it.

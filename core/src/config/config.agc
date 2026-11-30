@@ -41,6 +41,7 @@ import Providers from "../providers/providers"
 import Extensions from "registry"
 import Sandbox from "../tools/sandbox"
 import Tools from "../tools/tools"
+import Xdg from "../xdg"
 
 export Providers.ModelApi
 export Providers.Provider
@@ -930,13 +931,8 @@ def left_behind(read: Fn[String, Result[String]]) -> Result[List[String]]
     return error("#{old} is not read any more: set #{name} in its place") if given.call(old) and not given.call(name)
   end
 
-  base = read.call("XDG_CONFIG_HOME").unwrap_or("")
-  if base.empty?
-    home = read.call("HOME").unwrap_or("")
-    return ok([]) if home.empty?
-
-    base = "#{home}/.config"
-  end
+  base = Xdg.config_home(read).unwrap_or("")
+  return ok([]) if base.empty?
 
   left = ->(file: String) { File.stat("#{base}/agc-agent/#{file}").ok? and not File.stat("#{base}/finn/#{file}").ok? }
   moving = ->(file: String) { "#{base}/agc-agent/#{file} is not read any more: move it to #{base}/finn/#{file}" }
