@@ -258,7 +258,7 @@ end
 # for the server), with a note of how it went.
 def mcp_command(app: State.Model, name: Optional[String], reconnecting: Bool) -> State.Model
   for wanted in State.option_list(name)
-    return reconnect_mcp(app, wanted) if reconnecting
+    return McpPanel.reconnect_named(app, wanted) if reconnecting
 
     return State.tried(app, shown_mcp(app, wanted))
   end
@@ -273,32 +273,6 @@ def shown_mcp(app: State.Model, name: String) -> Result[State.Model]
 
   shown = "MCP #{Client.printable(name)} tools"
   ok(Sides.shown(app.with(banner: banner), Side.of(shown, McpPanel.names_of(status.servers, name), true)))
-end
-
-def status_after(read: Result[Protocol.McpStatus]) -> Optional[Protocol.McpStatus]
-  return none if not read.ok?
-
-  some(read.unwrap!)
-end
-
-def reconnect_mcp(app: State.Model, name: String) -> State.Model
-  backend = app.backend
-  id = app.id
-  State.effect(
-    State.noted(app, "mcp #{name}: starting again"),
-    TUI.Cmd.Run(
-      -> {
-        case backend.mcp_reconnect.call(id, name)
-          ok(server) ->
-            State.Msg.Mcp(
-              Client.mcp_listing(Protocol.McpStatus(servers: [server]))[0],
-              status_after(backend.mcp.call(id)),
-            )
-          error(e) -> State.Msg.Note("error: mcp #{Client.printable(name)}: #{Client.printable(e.message)}")
-        end
-      },
-    ),
-  )
 end
 
 # `/help`, after the session's slash commands were read again.
