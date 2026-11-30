@@ -59,31 +59,17 @@ end
 def emit_counted(state: Session.State, event: Protocol.Event) -> Session.State
   case event
     Protocol.Event.Usage(usage) ->
-      output = state.output + usage.output
-      cost = state.cost
-      turn_cost = state.turn_cost
-      for call in option_list(usage.cost)
-        cost = some(cost.unwrap_or(0.0) + call)
-        turn_cost = turn_cost + call
-      end
-
-      window: Optional[Int] = none
-      if state.window > 0
-        window = some(state.window)
-      end
-
-      counted = usage.with(
-        output: output,
-        turn_cost: cost.map { |_| turn_cost },
-        session_cost: cost,
-        window: window,
-        call_output: some(usage.output),
-      )
-
-      emitted = emit(state, Protocol.Event.Usage(counted))
+      sum = summed(state, usage, true)
+      emitted = emit(state, Protocol.Event.Usage(sum.counted))
       return emitted if emitted.counter == state.counter
 
-      emitted.with(output: output, context: usage.context, usage: some(counted), cost: cost, turn_cost: turn_cost)
+      emitted.with(
+        output: sum.output,
+        context: usage.context,
+        usage: some(sum.counted),
+        cost: sum.cost,
+        turn_cost: sum.turn_cost,
+      )
     Protocol.Event.Todos(list) ->
       emitted = emit(state, event)
       return emitted if emitted.counter == state.counter
@@ -97,35 +83,12 @@ end
 ## to the turn sum only while the parent has a running turn, so a late child call never lands in a future turn.
 ## The parent keeps its own `context`: the child's prompt size never becomes the parent's.
 def emit_child_usage(state: Session.State, child: String, usage: Protocol.Usage) -> Session.State
-  output = state.output + usage.output
-  cost = state.cost
-  turn_cost = state.turn_cost
-  for call in option_list(usage.cost)
-    cost = some(cost.unwrap_or(0.0) + call)
-    if state.turn.some?
-      turn_cost = turn_cost + call
-    end
-  end
-
-  window: Optional[Int] = none
-  if state.window > 0
-    window = some(state.window)
-  end
-
-  counted = usage.with(
-    output: output,
-    turn_cost: cost.map { |_| turn_cost },
-    session_cost: cost,
-    window: window,
-    call_output: some(usage.output),
-    session: some(child),
-    context: state.context,
-  )
-
+  sum = summed(state, usage, state.turn.some?)
+  counted = sum.counted.with(session: some(child), context: state.context)
   emitted = emit(state, Protocol.Event.Usage(counted))
   return emitted if emitted.counter == state.counter
 
-  emitted.with(output: output, usage: some(counted), cost: cost, turn_cost: turn_cost)
+  emitted.with(output: sum.output, usage: some(counted), cost: sum.cost, turn_cost: sum.turn_cost)
 end
 
 ## The event is saved, sent to every subscriber and drawn in the session's display; a `turn_finished` counts the
@@ -217,6 +180,42 @@ def unsent(state: Session.State) -> Session.State
 end
 
 private
+
+## A call's usage added to the session's sums: the output, the cost and, when `to_turn`, the turn's cost; `counted` is
+## the usage that goes out with them.
+struct Summed
+  output: Int
+  cost: Optional[Float]
+  turn_cost: Float
+  counted: Protocol.Usage
+end
+
+def summed(state: Session.State, usage: Protocol.Usage, to_turn: Bool) -> Summed
+  output = state.output + usage.output
+  cost = state.cost
+  turn_cost = state.turn_cost
+  for call in option_list(usage.cost)
+    cost = some(cost.unwrap_or(0.0) + call)
+    if to_turn
+      turn_cost = turn_cost + call
+    end
+  end
+
+  window: Optional[Int] = none
+  if state.window > 0
+    window = some(state.window)
+  end
+
+  counted = usage.with(
+    output: output,
+    turn_cost: cost.map { |_| turn_cost },
+    session_cost: cost,
+    window: window,
+    call_output: some(usage.output),
+  )
+
+  Summed(output: output, cost: cost, turn_cost: turn_cost, counted: counted)
+end
 
 # The observers that want the event get it as the clients do, without waiting.
 def seen(state: Session.State, event: Protocol.Event) -> Void
