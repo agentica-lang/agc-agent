@@ -52,7 +52,7 @@ def ended?(turn: Turn) -> Bool = turn.stopped
 ## Error `llm.unsupported`: a `Custom` tool, which this API does not have, or `ToolChoice.Required`, which the current
 ## models (Opus 5.5, Sonnet 5.5, Fable) refuse.
 def request_body(request: Types.Request) -> Result[String]
-  try no_custom_tools(request)
+  try Body.no_custom_tools("anthropic", request)
   if request.tool_choice == Types.ToolChoice.Required
     return error("llm: anthropic takes only the auto tool choice", kind: "llm.unsupported")
   end
@@ -94,9 +94,9 @@ end
 ## Folds the `data` of one SSE event. Errors: `llm.api` (an `error` event, its type in `details`), `llm.protocol`
 ## (bad JSON).
 def take(turn: Turn, data: String) -> Result[Types.Fold[Turn]]
-  json = try protocol(JSON.parse(data))
-  case text_at(json, "type")
-    "message_start" -> ok(start_message(turn, json_at(json, "message").unwrap_or(JSON.object({}))))
+  json = try Body.protocol(JSON.parse(data))
+  case Body.text_at(json, "type")
+    "message_start" -> ok(start_message(turn, Body.json_at(json, "message").unwrap_or(JSON.object({}))))
     "content_block_start" -> ok(start_block(turn, json))
     "content_block_delta" -> ok(add_delta(turn, json))
     "message_delta" -> ok(end_message(turn, json))
@@ -119,13 +119,6 @@ private
 
 def fold(turn: Turn, events: List[Types.Event]) -> Types.Fold[Turn] = Types.Fold(state: turn, events: events)
 
-def protocol[T](result: Result[T]) -> Result[T]
-  case result
-    ok(value) -> ok(value)
-    error(e) -> error("llm: bad JSON from the API: #{e.message}", kind: "llm.protocol", cause: e)
-  end
-end
-
 def option_list[T](value: Optional[T]) -> List[T]
   case value
     some(x) -> [x]
@@ -133,22 +126,8 @@ def option_list[T](value: Optional[T]) -> List[T]
   end
 end
 
-def json_at(json: JSON.Value, key: String) -> Optional[JSON.Value]
-  case JSON.get(json, key)
-    ok(value) if not JSON.null?(value) -> some(value)
-    _ -> none
-  end
-end
-
-def text_at(json: JSON.Value, key: String) -> String
-  case json_at(json, key)
-    some(value) -> JSON.string(value).unwrap_or("")
-    none -> ""
-  end
-end
-
 def int_at(json: JSON.Value, key: String) -> Optional[Int]
-  for value in option_list(json_at(json, key))
+  for value in option_list(Body.json_at(json, key))
     case JSON.int(value)
       ok(n) -> return some(n)
       error(_) -> nil
@@ -159,31 +138,10 @@ def int_at(json: JSON.Value, key: String) -> Optional[Int]
 end
 
 def api_error[T](json: JSON.Value) -> Result[T]
-  err = json_at(json, "error").unwrap_or(json)
-  kind = text_at(err, "type")
-  message = "llm: the API failed in the stream: #{kind} #{text_at(err, "message")}".strip
+  err = Body.json_at(json, "error").unwrap_or(json)
+  kind = Body.text_at(err, "type")
+  message = "llm: the API failed in the stream: #{kind} #{Body.text_at(err, "message")}".strip
   error(message, kind: "llm.api", details: {"type": kind})
-end
-
-def no_custom_tools(request: Types.Request) -> Result[Void]
-  for tool in request.tools
-    return unsupported(tool.name) if tool.kind == Types.ToolKind.Custom
-  end
-
-  for message in request.messages
-    for block in message.content
-      case block
-        Types.Block.ToolUse(call) if call.kind == Types.ToolKind.Custom -> return unsupported(call.name)
-        _ -> nil
-      end
-    end
-  end
-
-  ok()
-end
-
-def unsupported(name: String) -> Result[Void]
-  error("llm: anthropic has no custom (freeform) tools: #{name}", kind: "llm.unsupported")
 end
 
 def ephemeral() -> JSON.Value = JSON.object({"type": JSON.from("ephemeral")})
@@ -264,9 +222,9 @@ end
 
 # Thinking goes back only as this API gave it; the reasoning of another provider is dropped.
 def own_thinking?(replay: JSON.Value) -> Bool
-  case text_at(replay, "type")
-    "thinking" -> not text_at(replay, "signature").empty?
-    "redacted_thinking" -> not text_at(replay, "data").empty?
+  case Body.text_at(replay, "type")
+    "thinking" -> not Body.text_at(replay, "signature").empty?
+    "redacted_thinking" -> not Body.text_at(replay, "data").empty?
     _ -> false
   end
 end
@@ -283,24 +241,29 @@ def call_json(call: Types.ToolCall) -> JSON.Value
 end
 
 def start_message(turn: Turn, message: JSON.Value) -> Types.Fold[Turn]
-  started = turn.with(id: text_at(message, "id"))
-  case json_at(message, "usage")
+  started = turn.with(id: Body.text_at(message, "id"))
+  case Body.json_at(message, "usage")
     some(usage) -> fold(started.with(usage: to_usage(turn.usage, usage)), [])
     none -> fold(started, [])
   end
 end
 
 def start_block(turn: Turn, json: JSON.Value) -> Types.Fold[Turn]
-  content = json_at(json, "content_block").unwrap_or(JSON.object({}))
-  part = Part(index: int_at(json, "index").unwrap_or(-1), kind: part_kind(text_at(content, "type")))
-  part = part.with(id: text_at(content, "id"), name: text_at(content, "name"), data: text_at(content, "data"))
+  content = Body.json_at(json, "content_block").unwrap_or(JSON.object({}))
+  part = Part(index: int_at(json, "index").unwrap_or(-1), kind: part_kind(Body.text_at(content, "type")))
+  part = part.with(
+    id: Body.text_at(content, "id"),
+    name: Body.text_at(content, "name"),
+    data: Body.text_at(content, "data"),
+  )
+
   index = turn.parts.size
   started = turn.with(parts: turn.parts.push(part))
   case part.kind
     PartKind.Call ->
       fold(started, [Types.Event.ToolUseStart(Types.ToolStart(index: index, id: part.id, name: part.name))])
-    PartKind.Text -> add_text(started, part.index, text_at(content, "text"), "text_delta")
-    PartKind.Thinking -> add_text(started, part.index, text_at(content, "thinking"), "thinking_delta")
+    PartKind.Text -> add_text(started, part.index, Body.text_at(content, "text"), "text_delta")
+    PartKind.Thinking -> add_text(started, part.index, Body.text_at(content, "thinking"), "thinking_delta")
     _ -> fold(started, [])
   end
 end
@@ -316,14 +279,14 @@ def part_kind(name: String) -> PartKind
 end
 
 def add_delta(turn: Turn, json: JSON.Value) -> Types.Fold[Turn]
-  delta = json_at(json, "delta").unwrap_or(JSON.object({}))
+  delta = Body.json_at(json, "delta").unwrap_or(JSON.object({}))
   index = int_at(json, "index").unwrap_or(-1)
-  kind = text_at(delta, "type")
+  kind = Body.text_at(delta, "type")
   case kind
-    "text_delta" -> add_text(turn, index, text_at(delta, "text"), kind)
-    "thinking_delta" -> add_text(turn, index, text_at(delta, "thinking"), kind)
-    "input_json_delta" -> add_text(turn, index, text_at(delta, "partial_json"), kind)
-    "signature_delta" -> add_signature(turn, index, text_at(delta, "signature"))
+    "text_delta" -> add_text(turn, index, Body.text_at(delta, "text"), kind)
+    "thinking_delta" -> add_text(turn, index, Body.text_at(delta, "thinking"), kind)
+    "input_json_delta" -> add_text(turn, index, Body.text_at(delta, "partial_json"), kind)
+    "signature_delta" -> add_signature(turn, index, Body.text_at(delta, "signature"))
     _ -> fold(turn, [])
   end
 end
@@ -356,9 +319,9 @@ def add_signature(turn: Turn, index: Int, signature: String) -> Types.Fold[Turn]
 end
 
 def end_message(turn: Turn, json: JSON.Value) -> Types.Fold[Turn]
-  delta = json_at(json, "delta").unwrap_or(JSON.object({}))
-  ended = turn.with(stop_reason: text_at(delta, "stop_reason"))
-  case json_at(json, "usage")
+  delta = Body.json_at(json, "delta").unwrap_or(JSON.object({}))
+  ended = turn.with(stop_reason: Body.text_at(delta, "stop_reason"))
+  case Body.json_at(json, "usage")
     some(usage) ->
       used = to_usage(turn.usage, usage)
       fold(ended.with(usage: used), [Types.Event.UsageUpdate(used)])
@@ -403,20 +366,8 @@ def block(part: Part) -> Types.Block
     PartKind.RedactedThinking ->
       replay = JSON.object({"type": JSON.from("redacted_thinking"), "data": JSON.from(part.data)})
       Types.Block.Thinking(Types.ThinkingPart(text: "", replay: some(replay)))
-    PartKind.Call -> Types.Block.ToolUse(tool_call(part, streamed))
+    PartKind.Call -> Types.Block.ToolUse(Body.tool_call(part.id, part.name, streamed))
     # Left out by `finish`.
     PartKind.Other -> Types.Block.Text(Types.TextPart(text: ""))
-  end
-end
-
-def tool_call(part: Part, arguments: String) -> Types.ToolCall
-  call = Types.ToolCall(id: part.id, name: part.name, arguments: arguments, input: JSON.object({}))
-  # No arguments at all is an empty object.
-  return call if arguments.strip.empty?
-
-  case JSON.parse(arguments)
-    ok(json) if JSON.kind(json) == "object" -> call.with(input: json)
-    ok(json) -> call.with(input_error: some("the arguments are a JSON #{JSON.kind(json)}, not an object"))
-    error(e) -> call.with(input_error: some("the arguments are not JSON: #{e.message}"))
   end
 end
