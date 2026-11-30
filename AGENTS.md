@@ -155,10 +155,9 @@ A package is added by the phase that needs it, never as an empty folder.
     `providers`; `http` imports `session`, `config` and `providers`, and of
     `session` only `session/session`. No folder imports `http`. Every folder
     may import the top-level files `log.agc` and `xdg.agc`, which import no
-    core folder. Inside
-    `session`, only the actor's files (`actor`, `turn`, `stream`, `branch`,
-    `state`) import `turn`, `stream`, `branch` and `state`. An import never
-    has a `..` after its first folder.
+    core folder. Inside `session`, only the actor's files (`actor`, `turn`,
+    `stream`, `branch`, `state`) import `turn`, `stream`, `branch` and
+    `state`. An import never has a `..` after its first folder.
   - There are no member tags, only `finn-<ts>` (below). A member's pin of a
     sibling names a `finn-<ts>` tag; inside the workspace it is read in place,
     so the pin only matters outside the repository. The `VERSION` constant of
