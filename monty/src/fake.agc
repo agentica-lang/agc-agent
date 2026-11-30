@@ -118,10 +118,4 @@ end
 
 def hex(data: Bytes) -> String = OpenSSL.Digest.hexencode(data)
 
-def unhex(text: String) -> Bytes
-  Bytes.from_list(
-    (0...(text.length / 2)).map { |i| digit(text.slice(2 * i, 1)) * 16 + digit(text.slice(2 * i + 1, 1)) },
-  ).unwrap!
-end
-
-def digit(char: String) -> Int = "0123456789abcdef".index_of(char).unwrap!
+def unhex(text: String) -> Bytes = OpenSSL.Digest.hexdecode(text).unwrap!
