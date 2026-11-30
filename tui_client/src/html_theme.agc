@@ -419,39 +419,10 @@ def hex_color(text: String) -> Optional[TUI.Color]
 end
 
 def hex_rgb(hex: String) -> Optional[TUI.Color]
-  parts = hex.split("")
-  return none if parts.size != 6
-
-  channels: List[Int] = []
-  for pair in [parts.take(2).join(""), parts.drop(2).take(2).join(""), parts.drop(4).take(2).join("")]
-    for byte in option_list(hex_byte(pair))
-      channels = channels.push(byte)
-    end
+  case OpenSSL.Digest.hexdecode(hex)
+    ok(bytes) if bytes.length == 3 -> some(TUI.Color.Rgb(bytes.at(0), bytes.at(1), bytes.at(2)))
+    _ -> none
   end
-
-  return none if channels.size != 3
-
-  some(TUI.Color.Rgb(channels[0], channels[1], channels[2]))
-end
-
-def hex_byte(pair: String) -> Optional[Int]
-  digits = pair.split("")
-  for high in option_list(hex_digit(digits[0]))
-    for low in option_list(hex_digit(digits[1]))
-      return some(high * 16 + low)
-    end
-  end
-
-  none
-end
-
-def hex_digit(char: String) -> Optional[Int]
-  code = char.code
-  return some(code - 48) if code >= 48 and code <= 57
-  return some(code - 87) if code >= 97 and code <= 102
-  return some(code - 55) if code >= 65 and code <= 70
-
-  none
 end
 
 # Every region of `Theme`, and the component names that style a region until

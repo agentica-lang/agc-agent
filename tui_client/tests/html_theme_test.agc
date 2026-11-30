@@ -44,7 +44,7 @@ def test_mapping_gives_exact_styles() -> Result[Void]
       dim: true;
     }
     .footer-status { color: red; }
-    .editor-cursor { background-color: #f00; }
+    .editor-cursor { background-color: #F0a; }
     .transcript-code { color: default; }
   C
 
@@ -60,7 +60,7 @@ def test_mapping_gives_exact_styles() -> Result[Void]
 
   try Test.eq(theme.footer.status, TUI.Style(fg: TUI.Color.Red, dim: true))
   # The cursor keeps its reverse; `default` clears the 256-color code color.
-  try Test.eq(theme.editor.cursor, TUI.Style(bg: TUI.Color.Rgb(255, 0, 0), reverse: true))
+  try Test.eq(theme.editor.cursor, TUI.Style(bg: TUI.Color.Rgb(255, 0, 170), reverse: true))
   full = HtmlTheme.apply_rules(Theme.default(), try HtmlTheme.parse_rules(css))
   try Test.eq(full.transcript.code, TUI.Style(fg: TUI.Color.Default))
   # What no rule names keeps the base theme.
@@ -126,6 +126,8 @@ def test_unknown_selectors_properties_and_values_are_ignored() -> Result[Void]
     .nope { color: red; }
     div > p { color: red; }
     #missing { color: red; }
+    .panel-head { color: #12345g; }
+    .banner-text { color: #ggg; background-color: #12345; }
     .transcript-user { color: red; sparkle: lots; color: blurple; font-weight: heavy; opacity: 0.5; }
   C
 
