@@ -117,6 +117,28 @@ def names_of(servers: List[Protocol.McpServer], name: String) -> List[String]
   end
 end
 
+## Starts the MCP server `name` again in a task, with a note now and one of how it went (the panel's reconnect and
+## `/mcp reconnect NAME`).
+def reconnect_named(app: State.Model, name: String) -> State.Model
+  backend = app.backend
+  id = app.id
+  State.effect(
+    State.noted(app, "mcp #{Client.printable(name)}: starting again"),
+    TUI.Cmd.Run(
+      -> {
+        case backend.mcp_reconnect.call(id, name)
+          ok(server) ->
+            State.Msg.Mcp(
+              Client.mcp_listing(Protocol.McpStatus(servers: [server]))[0],
+              status_of(backend.mcp.call(id)),
+            )
+          error(e) -> State.Msg.Note("error: mcp #{Client.printable(name)}: #{Client.printable(e.message)}")
+        end
+      },
+    ),
+  )
+end
+
 private
 
 def plain?(mods: TUI.Mods) -> Bool = not mods.ctrl and not mods.alt
@@ -139,23 +161,7 @@ def reconnect(app: State.Model, panel: State.McpPanel) -> State.Model
   name = selected_name(panel)
   return app if name == ""
 
-  backend = app.backend
-  id = app.id
-  State.effect(
-    State.noted(app, "mcp #{Client.printable(name)}: starting again"),
-    TUI.Cmd.Run(
-      -> {
-        case backend.mcp_reconnect.call(id, name)
-          ok(server) ->
-            State.Msg.Mcp(
-              Client.mcp_listing(Protocol.McpStatus(servers: [server]))[0],
-              status_of(backend.mcp.call(id)),
-            )
-          error(e) -> State.Msg.Note("error: mcp #{Client.printable(name)}: #{Client.printable(e.message)}")
-        end
-      },
-    ),
-  )
+  reconnect_named(app, name)
 end
 
 def status_of(read: Result[Protocol.McpStatus]) -> Optional[Protocol.McpStatus]
