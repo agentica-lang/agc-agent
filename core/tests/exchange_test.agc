@@ -27,7 +27,7 @@ def test_whole_reads_the_answer_and_refuses_a_body_over_the_limit_or_a_stalled_o
   _ = HTTP.wait(listening)
   try Test.eq([(try whole).status, (try whole).body.size], [201, 300])
   try Test.eq(kind_of(over), "http.too_large")
-  Test.eq(stalled.ok?, false)
+  Test.eq(kind_of(stalled), "http.timeout")
 end
 
 def kind_of(result: Result[HTTP.Response]) -> String

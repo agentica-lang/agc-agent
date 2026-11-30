@@ -366,12 +366,24 @@ def whole(
   stream = try HTTP.open(method, url, body, headers, options)
   pieces: List[Bytes] = []
   total = 0
+  wait = options.read_timeout_ms
+  if wait == 0
+    wait = 3_600_000
+  end
+
   while total <= options.max_body_bytes
-    case stream.body.recv(options.read_timeout_ms)
+    case stream.body.recv(wait)
       ok(piece) ->
         pieces = pieces.push(piece)
         total = total + piece.size
-      error(_) -> break
+      error(e) ->
+        if e.message == "channel: timed out"
+          Task.cancel(stream.done)
+          _ = Task.await(stream.done)
+          return error("http: the body stalled", kind: "http.timeout")
+        end
+
+        break
     end
   end
 
