@@ -1,4 +1,6 @@
-## The request body helpers the OpenAI-format wires share. Pure.
+## The helpers the wires share: the request body, the JSON of a reply and a tool call's arguments. Pure.
+
+import Types from "types"
 
 ## A bigger magnitude than this is not a number a provider takes in a schema: 2^53, the largest integer a double holds.
 MAX_SCHEMA_BOUND = 9007199254740992
@@ -38,7 +40,67 @@ def merge_extra(body: Map[String, JSON.Value], extra: Map[String, JSON.Value]) -
   merged
 end
 
+## `result`, or its error as a bad reply of the API (`llm.protocol`).
+def protocol[T](result: Result[T]) -> Result[T]
+  case result
+    ok(value) -> ok(value)
+    error(e) -> error("llm: bad JSON from the API: #{e.message}", kind: "llm.protocol", cause: e)
+  end
+end
+
+## The value at `key` of an object, none when it is missing or null.
+def json_at(json: JSON.Value, key: String) -> Optional[JSON.Value]
+  case JSON.get(json, key)
+    ok(value) if not JSON.null?(value) -> some(value)
+    _ -> none
+  end
+end
+
+## The string at `key` of an object, empty when it is missing or not a string.
+def text_at(json: JSON.Value, key: String) -> String
+  case json_at(json, key)
+    some(value) -> JSON.string(value).unwrap_or("")
+    none -> ""
+  end
+end
+
+## A call of a tool with its streamed `arguments` parsed as its input. No arguments is an empty object; arguments that
+## are not a JSON object are kept, with `input_error` saying why.
+def tool_call(id: String, name: String, arguments: String) -> Types.ToolCall
+  call = Types.ToolCall(id: id, name: name, arguments: arguments, input: JSON.object({}))
+  return call if arguments.strip.empty?
+
+  case JSON.parse(arguments)
+    ok(json) if JSON.kind(json) == "object" -> call.with(input: json)
+    ok(json) -> call.with(input_error: some("the arguments are a JSON #{JSON.kind(json)}, not an object"))
+    error(e) -> call.with(input_error: some("the arguments are not JSON: #{e.message}"))
+  end
+end
+
+## An error (`llm.unsupported`) when `request` has a custom (freeform) tool or call, which the wire of `provider` cannot
+## send.
+def no_custom_tools(provider: String, request: Types.Request) -> Result[Void]
+  for tool in request.tools
+    return unsupported(provider, tool.name) if tool.kind == Types.ToolKind.Custom
+  end
+
+  for message in request.messages
+    for block in message.content
+      case block
+        Types.Block.ToolUse(call) if call.kind == Types.ToolKind.Custom -> return unsupported(provider, call.name)
+        _ -> nil
+      end
+    end
+  end
+
+  ok()
+end
+
 private
+
+def unsupported(provider: String, name: String) -> Result[Void]
+  error("llm: #{provider} has no custom (freeform) tools: #{name}", kind: "llm.unsupported")
+end
 
 def huge_bound?(key: String, value: JSON.Value) -> Bool
   return false if not BOUND_KEYS.include?(key)
