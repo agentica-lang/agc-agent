@@ -1,6 +1,6 @@
 # What a client does about a server of another version: asks on a terminal, never without one, and `--restart` answers.
 
-import Client from "../client"
+import Client from "../src/client"
 
 OLDER = "20260101000000"
 

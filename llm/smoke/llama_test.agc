@@ -1,4 +1,4 @@
-import LLM from "../llm"
+import LLM from "../src/llm"
 import Llama from "support/llama"
 
 READ_FILE_SCHEMA = (

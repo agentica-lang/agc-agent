@@ -151,8 +151,7 @@ def app(token: String, sessions: Sessions.Sessions, control: Control) -> Bond.Ap
   one = "#{all}/:id"
   provider = Protocol.auth_path(":provider")
   status_slots: Channel[Bool] = Channel.new(4)
-  (
-    Bond.app()
+  Bond.app()
     |> Bond.before(->(conn) { ok(guard(token, control, conn)) })
     |> Bond.get(Protocol.HEALTH_PATH, &health)
     |> Bond.get(Protocol.SERVER_PATH, ->(conn) { reply(conn, 200, status(sessions, control)) })
@@ -192,7 +191,6 @@ def app(token: String, sessions: Sessions.Sessions, control: Control) -> Bond.Ap
     |> Bond.get("#{one}/events", ->(conn) { events(sessions, conn) })
     |> Bond.not_found(->(conn) { ok(no_route(conn)) })
     |> Bond.after(&answer_405_as_404)
-  )
 end
 
 private

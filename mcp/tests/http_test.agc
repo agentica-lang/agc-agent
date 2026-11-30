@@ -1,4 +1,4 @@
-import Mcp from "../mcp"
+import Mcp from "../src/mcp"
 
 PEERS = ["tests/fixtures/http_peer.py", "mcp/tests/fixtures/http_peer.py"]
 TOKEN = "peer-secret-token"

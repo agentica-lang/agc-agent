@@ -348,13 +348,53 @@ def call_with(
   body: String,
   options: HTTP.ClientOptions,
 ) -> Result[String]
-  client = try network(HTTP.client(options))
-  result = HTTP.request(client, method, "#{server.url}#{path}", body.bytes, headers(server, body))
-  HTTP.close_client(client)
-  response = try network(result)
+  response = try network(whole(method, "#{server.url}#{path}", body.bytes, headers(server, body), options))
   return network(HTTP.text(response.body, response.headers)) if response.status >= 200 and response.status < 300
 
   failure(response.status, response.headers, response.body)
+end
+
+# One request with the whole answer, up to `max_body_bytes`: `std/http` has no such call for a method with headers
+# since the pool of connections went away in Agentica 0.40.
+def whole(
+  method: String,
+  url: String,
+  body: Bytes,
+  headers: List[HTTP.Header],
+  options: HTTP.ClientOptions,
+) -> Result[HTTP.Response]
+  stream = try HTTP.open(method, url, body, headers, options)
+  pieces: List[Bytes] = []
+  total = 0
+  wait = options.read_timeout_ms
+  if wait == 0
+    wait = 3_600_000
+  end
+
+  while total <= options.max_body_bytes
+    case stream.body.recv(wait)
+      ok(piece) ->
+        pieces = pieces.push(piece)
+        total = total + piece.size
+      error(e) ->
+        if e.message == "channel: timed out"
+          Task.cancel(stream.done)
+          _ = Task.await(stream.done)
+          return error("http: the body stalled", kind: "http.timeout")
+        end
+
+        break
+    end
+  end
+
+  if total > options.max_body_bytes
+    Task.cancel(stream.done)
+    _ = Task.await(stream.done)
+    return error("http: the body is over #{options.max_body_bytes} bytes", kind: KIND_TOO_LARGE)
+  end
+
+  try Task.await(stream.done)
+  ok(HTTP.Response(status: stream.status, headers: stream.headers, body: Bytes.concat(pieces)))
 end
 
 def headers(server: Server, body: String) -> List[HTTP.Header]

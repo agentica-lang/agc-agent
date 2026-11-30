@@ -4,7 +4,7 @@
 
 import Protocol from "pkg/protocol/protocol"
 import Agents from "../src/ext/agents"
-import Core from "../core"
+import Core from "../src/core"
 import Spec from "../src/tools/spec"
 import H from "support/harness"
 
@@ -865,11 +865,9 @@ def with_spawn(calls: Channel[Core.Call]) -> Core.Registry = Core.registry() |> 
 
 # The `spawn` tool that hands the test its host, beside a `block` tool that parks its run.
 def with_spawn_and_block(calls: Channel[Core.Call], parked: Channel[Core.Call], gate: Channel[Bool]) -> Core.Registry
-  (
-    Core.registry()
+  Core.registry()
     |> Core.add_tool(spawn_tool(calls))
     |> Core.add_tool(block_tool(parked, gate))
-  )
 end
 
 # A test-only tool that parks its run: it hands the test its call, then waits for a gate the test never opens

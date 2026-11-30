@@ -1,6 +1,6 @@
 ## Helpers that read the events and blocks of a stream in the provider tests.
 
-import LLM from "../../llm"
+import LLM from "../../src/llm"
 
 def user(text: String) -> LLM.Message = LLM.Message(role: LLM.Role.User, content: [text_block(text)])
 

@@ -10,6 +10,7 @@ import LLM from "pkg/llm/llm"
 import Protocol from "pkg/protocol/protocol"
 import Auth from "auth"
 import Chatgpt from "chatgpt"
+import Exchange from "exchange"
 import Providers from "providers"
 import Logger from "std/logger"
 
@@ -269,11 +270,9 @@ end
 def check_key(entry: Providers.Custom, key: String) -> Result[Void]
   return anthropic_checked(entry, key) if entry.api == "anthropic"
 
-  client = try HTTP.client(HTTP.ClientOptions(timeout_ms: CHECK_MS))
+  options = HTTP.ClientOptions(timeout_ms: CHECK_MS)
   headers = [HTTP.Header(name: "Authorization", value: "Bearer #{key}")]
-  answer = HTTP.request(client, "GET", "#{entry.base_url}#{entry.check_path}", "".bytes, headers)
-  HTTP.close_client(client)
-  case answer
+  case Exchange.whole("GET", "#{entry.base_url}#{entry.check_path}", "".bytes, headers, options)
     ok(response) if response.status >= 200 and response.status < 300 -> ok()
     ok(response) if [401, 403].include?(response.status) -> rejected("#{entry.name} refused the key")
     ok(response) -> rejected("#{entry.base_url} did not check the key (HTTP #{response.status})")
@@ -333,10 +332,7 @@ def check_url(base: String, key: String) -> Result[Void]
     headers = [HTTP.Header(name: "Authorization", value: "Bearer #{key}")]
   end
 
-  client = try HTTP.client(HTTP.ClientOptions(timeout_ms: CHECK_MS))
-  answer = HTTP.request(client, "GET", "#{base}/models", "".bytes, headers)
-  HTTP.close_client(client)
-  case answer
+  case Exchange.whole("GET", "#{base}/models", "".bytes, headers, HTTP.ClientOptions(timeout_ms: CHECK_MS))
     ok(response) if response.status >= 200 and response.status < 300 -> ok()
     ok(response) -> rejected("the server did not answer GET /models (HTTP #{response.status})")
     error(_) -> rejected("the server cannot be reached")

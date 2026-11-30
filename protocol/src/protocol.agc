@@ -11,12 +11,12 @@
 ## Resume: `Session.last_event_id` is the `Last-Event-ID` that misses and repeats no event. A client that attaches
 ## while a turn runs uses `Session.turn_from_event_id` instead, so the replay gives it the whole running turn.
 
-import Errors from "src/errors"
-import Events from "src/events"
-import Kinds from "src/kinds"
-import Replies from "src/replies"
-import Requests from "src/requests"
-import Routes from "src/routes"
+import Errors from "errors"
+import Events from "events"
+import Kinds from "kinds"
+import Replies from "replies"
+import Requests from "requests"
+import Routes from "routes"
 
 VERSION = "0.0.1"
 ## The bidi control characters, which reorder the text around them on a screen. Titles and text shown from another

@@ -7,8 +7,8 @@
 ## broke the protocol: it is stopped, and the next use starts it again) and `mcp.rpc` (the server answered with a
 ## JSON-RPC error, its code as `code`). A tool that fails says so in `Output.is_error`, not as an error.
 
-import Conn from "src/client"
-import Rpc from "src/rpc"
+import Conn from "client"
+import Rpc from "rpc"
 
 VERSION = "0.0.1"
 

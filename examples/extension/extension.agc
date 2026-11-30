@@ -5,13 +5,11 @@
 import Core from "pkg/core/core"
 
 def register(registry: Core.Registry) -> Core.Registry
-  (
-    registry
+  registry
     |> Core.add_status_segment(Core.StatusProvider(name: "example.provider", value: &status_provider))
     |> Core.add_tool(word_count())
     |> Core.wrap_tools(&timed)
     |> Core.add_service(Core.Service(name: "greeter", start: &greet, stop: &farewell))
-  )
 end
 
 ## The session's provider as a status segment.

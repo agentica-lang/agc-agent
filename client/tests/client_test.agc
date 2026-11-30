@@ -1,6 +1,6 @@
 import HTTP from "std/http"
 import Protocol from "pkg/protocol/protocol"
-import Client from "../client"
+import Client from "../src/client"
 import Discovery from "../src/discovery"
 import Export from "../src/export"
 import Http from "../src/http"

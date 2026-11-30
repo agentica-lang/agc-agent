@@ -1,16 +1,16 @@
 name = "core"
 # The oldest Agentica this package needs.
-agentica = "0.39.1"
+agentica = "0.40.0"
 
 [style]
 blank_line_after_end = true
 
 [dependencies]
 bash = { git = "https://github.com/agentica-lang/agc-agent", subdir = "bash", tag = "finn-20261118093950" }
-bond = { git = "https://github.com/agentica-lang/bond", tag = "0.14.0" }
+bond = { git = "https://github.com/agentica-lang/bond", tag = "0.16.0" }
 llm = { git = "https://github.com/agentica-lang/agc-agent", subdir = "llm", tag = "finn-20261118093950" }
 mcp = { git = "https://github.com/agentica-lang/agc-agent", subdir = "mcp", tag = "finn-20261118093950" }
 monty = { git = "https://github.com/agentica-lang/agc-agent", subdir = "monty", tag = "finn-20261118093950" }
 protocol = { git = "https://github.com/agentica-lang/agc-agent", subdir = "protocol", tag = "finn-20261118093950" }
 sse = { git = "https://github.com/agentica-lang/agc-agent", subdir = "sse", tag = "finn-20261118093950" }
-web-fetch = { git = "https://github.com/agentica-lang/packages", subdir = "web-fetch", tag = "web-fetch-0.1.0" }
+web-fetch = { git = "https://github.com/agentica-lang/packages", subdir = "web-fetch", tag = "web-fetch-0.2.0" }

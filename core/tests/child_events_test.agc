@@ -6,7 +6,7 @@
 import HTTP from "std/http"
 import Protocol from "pkg/protocol/protocol"
 import Catalog from "../src/providers/catalog"
-import Core from "../core"
+import Core from "../src/core"
 import Fake from "support/fake_llm"
 import H from "support/harness"
 

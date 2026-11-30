@@ -1,17 +1,17 @@
 ## What every client of the server needs: finding or starting the server of the state folder, the HTTP calls of the
 ## protocol, the task that reads the event stream of a session, and the commands a user types.
 
-import Backends from "src/backend"
-import Commands from "src/commands"
-import Control from "src/control"
-import Discovery from "src/discovery"
-import Export from "src/export"
-import Events from "src/feed"
-import Http from "src/http"
-import Keys from "src/keys"
-import Sessions from "src/sessions"
-import Tree from "src/tree"
-import Version from "src/version"
+import Backends from "backend"
+import Commands from "commands"
+import Control from "control"
+import Discovery from "discovery"
+import Export from "export"
+import Events from "feed"
+import Http from "http"
+import Keys from "keys"
+import Sessions from "sessions"
+import Tree from "tree"
+import Version from "version"
 
 VERSION = "0.0.1"
 

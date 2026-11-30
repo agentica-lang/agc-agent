@@ -7,6 +7,7 @@ import HTTP from "std/http"
 import URI from "std/uri"
 import LLM from "pkg/llm/llm"
 import Auth from "auth"
+import Exchange from "exchange"
 import Quota from "chatgpt_quota"
 import Providers from "providers"
 import Logger from "std/logger"
@@ -479,15 +480,13 @@ def usage_read(endpoints: Endpoints, tokens: Tokens) -> Result[List[Quota.Window
 end
 
 def usage_request(endpoints: Endpoints, tokens: Tokens) -> Result[HTTP.Response]
-  client = try HTTP.client(HTTP.ClientOptions(timeout_ms: endpoints.call_ms, max_body_bytes: USAGE_MAX_BYTES))
+  options = HTTP.ClientOptions(timeout_ms: endpoints.call_ms, max_body_bytes: USAGE_MAX_BYTES)
   headers = [
     HTTP.Header(name: "Authorization", value: "Bearer #{tokens.access}"),
     HTTP.Header(name: "ChatGPT-Account-Id", value: tokens.account),
   ]
 
-  answer = HTTP.request(client, "GET", usage_url(endpoints), "".bytes, headers)
-  HTTP.close_client(client)
-  case answer
+  case Exchange.whole("GET", usage_url(endpoints), "".bytes, headers, options)
     ok(response) -> ok(response)
     error(_) -> error("the ChatGPT usage request failed")
   end
@@ -665,11 +664,9 @@ def account_in(claims: JSON.Value) -> String
 end
 
 def post(endpoints: Endpoints, path: String, body: String, kind: String) -> Result[HTTP.Response]
-  client = try HTTP.client(HTTP.ClientOptions(timeout_ms: endpoints.call_ms))
+  options = HTTP.ClientOptions(timeout_ms: endpoints.call_ms)
   headers = [HTTP.Header(name: "Content-Type", value: kind), HTTP.Header(name: "Accept", value: JSON_TYPE)]
-  answer = HTTP.request(client, "POST", "#{endpoints.issuer}#{path}", body.bytes, headers)
-  HTTP.close_client(client)
-  case answer
+  case Exchange.whole("POST", "#{endpoints.issuer}#{path}", body.bytes, headers, options)
     ok(response) -> ok(response)
     error(_) -> error("#{endpoints.issuer} cannot be reached")
   end

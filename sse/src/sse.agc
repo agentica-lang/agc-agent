@@ -4,8 +4,8 @@
 ## bad bytes. The LLM APIs and our server send UTF-8, so bad bytes mean a broken stream, and an error is safer than
 ## text that changed in silence. `retry:` is read and ignored: no client reconnects by itself yet.
 
-import Reader from "src/reader"
-import Writer from "src/writer"
+import Reader from "reader"
+import Writer from "writer"
 
 VERSION = "0.0.1"
 

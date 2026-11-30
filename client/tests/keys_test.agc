@@ -1,4 +1,4 @@
-import Client from "../client"
+import Client from "../src/client"
 import Protocol from "pkg/protocol/protocol"
 
 # No entry changes nothing; an entry moves its action, and two actions may swap their keys.

@@ -1,7 +1,7 @@
 # The worker comes from a wheel served on 127.0.0.1: only its one member is extracted, and only when the hash matches.
 
 import HTTP from "std/http"
-import Monty from "../monty"
+import Monty from "../src/monty"
 
 WHEEL = "tests/fixtures/fake_wheel.whl"
 # Its worker exits 126 at once, as a binary for another libc does.

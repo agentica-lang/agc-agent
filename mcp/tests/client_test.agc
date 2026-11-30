@@ -1,4 +1,4 @@
-import Mcp from "../mcp"
+import Mcp from "../src/mcp"
 
 FAKES = ["tests/support/fake_server.agc", "mcp/tests/support/fake_server.agc"]
 

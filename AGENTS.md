@@ -7,22 +7,22 @@ and its phases are issue #1 and its sub-issues.
 
 ```text
 agentica.toml        the workspace: its members are the packages below
-sse/                 Server-Sent Events: parser and writer, pure; sse.agc is its public module
-llm/                 client for LLM APIs; llm.agc is its public module, src/ the rest
-mcp/                 client for MCP servers on stdio or streamable HTTP; mcp.agc is its public module;
+sse/                 Server-Sent Events: parser and writer, pure; src/sse.agc is its public module
+llm/                 client for LLM APIs; src/llm.agc is its public module
+mcp/                 client for MCP servers on stdio or streamable HTTP; src/mcp.agc is its public module;
                      tests/fixtures/http_peer.py the HTTP server it is tested against (Python standard library)
 protocol/            commands, replies and events between server and clients, with JSON codecs, pure;
-                     protocol.agc is its public module
+                     src/protocol.agc is its public module
 monty/               Python scripts in pydantic's Monty sandbox: the pinned `monty subprocess` worker (fetched
                      with its sha256), its protobuf codec, and a fake worker that replays recorded frames
-                     (`serve_fake`); monty.agc is its public module; real/ the tests on the real worker
+                     (`serve_fake`); src/monty.agc is its public module; real/ the tests on the real worker
 bash/                the simple commands of a bash line, read by tree-sitter-bash; native/ holds the vendored C
                      (runtime/, grammar/, MIT) and the module, whose header native-gen makes (`make native-header`);
-                     bash.agc is its public module; tests/test_bash_peer.py checks it against real bash
+                     src/bash.agc is its public module; tests/test_bash_peer.py checks it against real bash
 vendor/              tree-sitter-bash, a submodule that `make install` fetches: the parser (9.5 MB) that
                      bash/native/grammar/parser.c includes, kept outside bash/ (a fetched file is at most 1 MiB)
 core/                the server: agent loop, tools, approval, sessions, extensions;
-                     main.agc is the entry point, core.agc the public module (`Core.serve` with a registry
+                     main.agc is the entry point, src/core.agc the public module (`Core.serve` with a registry
                      of extensions)
 core/src/            one folder per domain: config/ (settings, CLI, the extension registry), http/ (the routes),
                      session/ (the registry of sessions; one session's actor, which calls turn.agc, stream.agc (the
@@ -34,7 +34,7 @@ core/src/            one folder per domain: config/ (settings, CLI, the extensio
                      skills), approval/ (the approval extension: rules, session allows); core/tests stay flat
 client/              what every client shares: finding or starting the server, the HTTP calls and `Backend` (them
                      as a record of functions; a test fills its own), the event reader, the session rules of
-                     both clients; client.agc is its public module
+                     both clients; src/client.agc is its public module
 cli/                 the line-mode client: depends only on client and protocol; main.agc is the entry point
 tui_client/          the TUI client on agentica-tui (pinned tag): client, protocol and tui; main.agc is the
                      entry point; app.agc routes each message to a file per feature (state.agc holds the

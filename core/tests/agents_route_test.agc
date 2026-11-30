@@ -1,7 +1,7 @@
 ## Functional tests for `GET /v1/sessions/:id/agents` and `POST /v1/sessions/:id/agents/:child/stop`.
 
 import Protocol from "pkg/protocol/protocol"
-import Core from "../core"
+import Core from "../src/core"
 import H from "support/harness"
 
 def test_agents_route_lists_oldest_first_stops_running_and_rejects_strangers() -> Result[Void]

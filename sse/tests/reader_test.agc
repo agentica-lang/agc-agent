@@ -1,4 +1,4 @@
-import SSE from "../sse"
+import SSE from "../src/sse"
 
 # Every line end (CRLF, LF, CR), a BOM, comments, an unknown field, multi-line data, a name, an id that carries over,
 # an id with a NUL (ignored), `retry:` (ignored), a field with no colon, a value without its space, and characters of 2

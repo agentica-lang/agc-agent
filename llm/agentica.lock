@@ -4,25 +4,25 @@ version = 1
 name = "hpack"
 git = "https://github.com/agentica-lang/packages"
 subdir = "hpack"
-tag = "hpack-0.1.0"
-commit = "eb28472b4578a0554428e1e925492cc35f615dd0"
-hash = "sha256:af0102fa1d841dfd14718875a734f2519fc213debeb9ce168ec74279b6bdb653"
+tag = "hpack-0.2.0"
+commit = "10eff57ef810d1e5a767345b8ab3f9af114117ae"
+hash = "sha256:f17e539b869bb5fe720f5addb6e7903615ced569d0d0be12b2f5055f757a76d3"
 
 [[package]]
 name = "http-client"
 git = "https://github.com/agentica-lang/packages"
 subdir = "http-client"
-tag = "http-client-0.6.0"
-commit = "caf677b183f6dc476423235e414dbb70291180e4"
-hash = "sha256:41c1a9501424c74fe45eda986173ee0d153672dfb227e0e0739d9029c23664b5"
+tag = "http-client-0.7.0"
+commit = "eb2337520f70ec5f0404922ad0cdd7762c57fab1"
+hash = "sha256:4140e438eed6ffbcc916e156466eb427c25fcf7280938ddfe7b75bc9c2bc9a4d"
 
 [[package]]
 name = "pool"
 git = "https://github.com/agentica-lang/packages"
 subdir = "pool"
-tag = "pool-0.1.3"
-commit = "6af323a4646d79c3dd5dff0459e042a6ef7e14ec"
-hash = "sha256:fcdfab562a80d352e8cc90e1bea3d4e4aa27ff365db8c939b1c90422c1b62aad"
+tag = "pool-0.2.0"
+commit = "1fb39f12b36d37cba1291404163113f37f66ee09"
+hash = "sha256:8bf56df7b7757c7084ae6a3deed4af1e0ba766c6cf748be287298a0ce09b62d3"
 
 [[package]]
 name = "sse"

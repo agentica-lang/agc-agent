@@ -1,7 +1,7 @@
 ## For the bash peer test: reads a JSON list of lines from the file named first, and prints a JSON list with, for each,
 ## `{"error": Bool, "unclear": Bool, "commands": [[[kind, text], ...], ...]}`, or null when it is not read.
 
-import Bash from "../../bash"
+import Bash from "../../src/bash"
 
 def main() -> Void
   lines: List[String] = JSON.decode(File.read_text(System.args()[0]).unwrap!, List[String]).unwrap!

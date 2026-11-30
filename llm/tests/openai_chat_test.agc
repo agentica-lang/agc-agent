@@ -1,5 +1,5 @@
 import HTTP from "std/http"
-import LLM from "../llm"
+import LLM from "../src/llm"
 import AnthropicWire from "../src/anthropic_wire"
 import ChatWire from "../src/openai_chat_wire"
 import ResponsesWire from "../src/openai_responses_wire"

@@ -1,7 +1,7 @@
 ## Real calls to Anthropic on the cheap model, which cost money: only `make smoke-anthropic`, with the owner's yes,
 ## never in CI. They read `ANTHROPIC_API_KEY`, else `ANTHROPIC_AUTH_TOKEN`, and never print either.
 
-import LLM from "../llm"
+import LLM from "../src/llm"
 
 MAX_TOKENS = 256
 # Over the 512 tokens that the cheap model caches at least.

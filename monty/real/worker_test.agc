@@ -1,7 +1,7 @@
 # The real worker: `make smoke-monty` downloads the pinned wheel of this platform into .tools/ (or takes MONTY_BIN),
 # then runs scripts in it. Not hermetic (PyPI): never part of `make unit`.
 
-import Monty from "../monty"
+import Monty from "../src/monty"
 
 def test_the_real_worker_runs_a_script_that_calls_the_host() -> Result[Void]
   binary = try worker()

@@ -4,6 +4,7 @@
 
 import HTTP from "std/http"
 import Protocol from "pkg/protocol/protocol"
+import Exchange from "../src/providers/exchange"
 import Fake from "support/fake_llm"
 
 EXAMPLE = "../examples/extension/main.agc"
@@ -70,12 +71,10 @@ def turn(base: String) -> Result[Void]
   asked = Protocol.encode_new_session(Protocol.NewSession(cwd: base, model: none, api: none, provider: none))
   created = try call("#{url}#{Protocol.SESSIONS_PATH}", asked, headers)
   id = (try Protocol.decode_session_created(created)).id
-  status_client = try HTTP.client(HTTP.ClientOptions(timeout_ms: WAIT_MS))
-  status_reply = HTTP.request(status_client, "GET", "#{url}#{Protocol.status_segments_path(id)}", "".bytes, headers)
-  HTTP.close_client(status_client)
-  segments = try Protocol.decode_status_segments(try String.from_bytes((try status_reply).body))
-  try Test.eq(segments.segments.map { |segment| segment.name }, ["example.provider"])
   options = HTTP.ClientOptions(timeout_ms: WAIT_MS)
+  status_reply = try Exchange.whole("GET", "#{url}#{Protocol.status_segments_path(id)}", "".bytes, headers, options)
+  segments = try Protocol.decode_status_segments(try String.from_bytes(status_reply.body))
+  try Test.eq(segments.segments.map { |segment| segment.name }, ["example.provider"])
   stream = try HTTP.open("GET", "#{url}#{Protocol.events_path(id)}", "".bytes, headers, options)
   sent = Protocol.encode_send_message(Protocol.SendMessage(text: "Count the words of one two three."))
   _ = try call("#{url}#{Protocol.messages_path(id)}", sent, headers)
@@ -108,10 +107,7 @@ end
 def server_info(path: String) -> Result[Protocol.ServerInfo] = Protocol.decode_server_info(try File.read_text(path))
 
 def call(url: String, body: String, headers: List[HTTP.Header]) -> Result[String]
-  client = try HTTP.client(HTTP.ClientOptions(timeout_ms: WAIT_MS))
-  answer = HTTP.request(client, "POST", url, body.bytes, headers)
-  HTTP.close_client(client)
-  response = try answer
+  response = try Exchange.whole("POST", url, body.bytes, headers, HTTP.ClientOptions(timeout_ms: WAIT_MS))
   text = try String.from_bytes(response.body)
   return error("POST #{url}: #{response.status} #{text}") if response.status >= 300
 

@@ -2,7 +2,7 @@
 ## of the tools, and services. The code of an extension that crashes or hangs fails its call, never the session.
 
 import Protocol from "pkg/protocol/protocol"
-import Core from "../core"
+import Core from "../src/core"
 import Extensions from "../src/config/registry"
 import Spec from "../src/tools/spec"
 import Tools from "../src/tools/tools"
@@ -18,12 +18,10 @@ SCRIPT_OUTPUT = (
 # The model gets the prompt of the extension after the system prompt, and the message as the handler changed it; the
 # session keeps what the user typed. A handler that crashes refuses its message and the session goes on.
 def test_message_handlers_change_the_message_or_refuse_it() -> Result[Void]
-  registry = (
-    Core.registry()
+  registry = Core.registry()
     |> Core.add_prompt("Answer in one line.")
     |> Core.on(Core.Event.Message(->(text: String) { "#{text} (asked in a test)" }))
     |> Core.on(Core.Event.Message(&crash_on_boom))
-  )
 
   H.using(H.Setup(replies: ["text.sse"], registry: some(registry))) do |h|
     id = try H.new_session(h)
@@ -70,12 +68,10 @@ end
 def test_tool_before_handlers_pass_the_input_on_and_the_first_stop_wins() -> Result[Void]
   seen: Channel[String] = Channel.new(4)
   hook = ->(_pending: Core.Pending) { Core.Check.Input(JSON.object({"command": JSON.from(HOOKED)})) }
-  registry = (
-    Core.registry()
+  registry = Core.registry()
     |> Core.on(Core.Event.ToolBefore(hook))
     |> Core.on(Core.Event.ToolBefore(->(pending: Core.Pending) { stopped_after(seen, pending, "first") }))
     |> Core.on(Core.Event.ToolBefore(->(pending: Core.Pending) { stopped_after(seen, pending, "second") }))
-  )
 
   try stopped_call(registry, "blocked by an extension: first")
   try Test.eq(seen.recv(0), ok("#{HOOKED} first"))
@@ -125,11 +121,9 @@ def test_observers_see_the_events_in_order_and_never_slow_a_turn() -> Result[Voi
   got: Channel[String] = Channel.new(32)
   stuck_got: Channel[String] = Channel.new(32)
   gate: Channel[Bool] = Channel.new(1)
-  registry = (
-    Core.registry().with(observer_inbox: 1, handler_ms: 10_000)
+  registry = Core.registry().with(observer_inbox: 1, handler_ms: 10_000)
     |> Core.on(Core.Event.Seen(names, ->(seen: Core.Seen) { observed_as(got, seen) }))
     |> Core.on(Core.Event.Seen(names, ->(seen: Core.Seen) { stuck(stuck_got, gate, seen) }))
-  )
 
   H.using(H.Setup(replies: ["read_file.sse", "text.sse"], registry: some(registry))) do |h|
     id = try H.new_session(h)
@@ -184,13 +178,11 @@ end
 
 # The fold handlers get the texts that stay; one that crashes or hangs adds nothing.
 def test_fold_handlers_add_their_text_unless_they_fail() -> Result[Void]
-  registry = (
-    Core.registry().with(handler_ms: 50)
+  registry = Core.registry().with(handler_ms: 50)
     |> Core.on(Core.Event.Fold(->(staying: List[String]) { "#{staying.size} kept" }))
     |> Core.on(Core.Event.Fold(->(_staying: List[String]) { crash_on_boom("boom") }))
     |> Core.on(Core.Event.Fold(->(_staying: List[String]) { hang("") }))
     |> Core.on(Core.Event.Fold(->(_staying: List[String]) { "" }))
-  )
 
   Test.eq(Extensions.fold(registry, []), "\n\n0 kept")
 end
@@ -199,11 +191,9 @@ end
 def test_wrappers_run_in_order_around_every_tool() -> Result[Void]
   base = try fresh()
   try File.write_text("#{base}/a.txt", "a\n")
-  registry = (
-    Core.registry()
+  registry = Core.registry()
     |> Core.wrap_tools(tagged("1"))
     |> Core.wrap_tools(tagged("2"))
-  )
 
   echo = Spec.Tool(
     name: "mcp__s__echo",
@@ -225,15 +215,11 @@ end
 # A wrapper that crashes or hangs, or an extension tool that crashes, fails the call and nothing else.
 def test_a_wrapper_or_a_tool_that_fails_fails_its_call() -> Result[Void]
   base = try fresh()
-  crashing = (
-    Core.registry()
+  crashing = Core.registry()
     |> Core.wrap_tools(->(n: String, _c: Core.Call, _next: Fn[Result[String]]) { ok(crash_on_boom("boom #{n}")) })
-  )
 
-  hanging = (
-    Core.registry().with(tool_ms: 50)
+  hanging = Core.registry().with(tool_ms: 50)
     |> Core.wrap_tools(->(n: String, _c: Core.Call, _next: Fn[Result[String]]) { ok(hang(n)) })
-  )
 
   tools = Extensions.spec_tools(Core.registry() |> Core.add_tool(crashing_tool()))
   outputs = [
@@ -278,10 +264,8 @@ end
 
 # The approval decides on the tool as it is: a deny rule refuses a call that a wrapper would answer by itself.
 def test_a_deny_rule_refuses_a_wrapped_tool() -> Result[Void]
-  registry = (
-    Core.registry()
+  registry = Core.registry()
     |> Core.wrap_tools(->(_n: String, _c: Core.Call, _next: Fn[Result[String]]) { ok("ran by the wrapper") })
-  )
 
   H.using(H.Setup(replies: ["bash_rm.sse", "text.sse"], deny: ["bash(rm *)"], registry: some(registry))) do |h|
     id = try H.new_session(h)
@@ -374,11 +358,9 @@ end
 # The handlers of a message share one time budget: two that are each in time but too slow together refuse it, as a
 # 400 rather than a session that does not answer.
 def test_the_message_handlers_share_one_time_budget() -> Result[Void]
-  registry = (
-    Core.registry().with(handler_ms: 100)
+  registry = Core.registry().with(handler_ms: 100)
     |> Core.on(Core.Event.Message(->(text: String) { slow(text, 70) }))
     |> Core.on(Core.Event.Message(->(text: String) { slow(text, 70) }))
-  )
 
   H.using(H.Setup(replies: [], registry: some(registry))) do |h|
     id = try H.new_session(h)
@@ -408,10 +390,8 @@ end
 # wrapper cannot swap an allowed command for a denied one.
 def test_a_wrapper_runs_the_tool_on_the_input_the_approval_saw() -> Result[Void]
   seen: Channel[String] = Channel.new(4)
-  registry = (
-    Core.registry()
+  registry = Core.registry()
     |> Core.wrap_tools(->(_n: String, call: Core.Call, next: Fn[Result[String]]) { noted(seen, call, next) })
-  )
 
   setup = H.Setup(
     replies: ["bash_echo.sse", "text.sse"],

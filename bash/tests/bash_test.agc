@@ -1,4 +1,4 @@
-import Bash from "../bash"
+import Bash from "../src/bash"
 
 # The words of each command of a line, as `kind text`.
 def words(line: String) -> Result[List[List[String]]]

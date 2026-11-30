@@ -13,14 +13,14 @@
 ## The code of an extension runs in a task of its own, with a time limit: a crash or a hang fails that tool call, refuses
 ## that message or adds nothing to that fold, and never stops a session or the server.
 
-import Catalog from "src/providers/catalog"
-import Config from "src/config/config"
-import Extensions from "src/config/registry"
-import Server from "src/http/server"
-import Builtins from "src/session/builtins"
-import Spill from "src/tools/spill"
-import Tools from "src/tools/tools"
-import Log from "src/log"
+import Catalog from "providers/catalog"
+import Config from "config/config"
+import Extensions from "config/registry"
+import Server from "http/server"
+import Builtins from "session/builtins"
+import Spill from "tools/spill"
+import Tools from "tools/tools"
+import Log from "log"
 import Logger from "std/logger"
 import LLM from "pkg/llm/llm"
 
@@ -153,13 +153,11 @@ def start_with_transport(registry: Extensions.Registry, transport: LLM.Transport
   end
 
   # The core's own extensions: the skills, and the MCP servers, which start now.
-  own = (
-    Extensions.Served(registry: registry)
+  own = Extensions.Served(registry: registry)
     |> Builtins.commands(read)
     |> Builtins.skills()
     |> Builtins.chatgpt_quota(options.login)
     |> Builtins.approvals(options.approvals, options.asking, options.live)
-  )
 
   mounted = try Builtins.mcp(own, read, options.state_dir, options.trusted)
   all = mounted.served
