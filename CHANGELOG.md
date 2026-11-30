@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- Finn needs Agentica 0.39.1 or later: the `web_fetch` tool now runs on the `web-fetch` package (web-fetch-0.1.0, on http-client-0.6.0), with the same limits, compaction and error codes.
 - First start on macOS (and other systems without `/proc/self/cmdline`) no longer fails with `filesystem: path does not refer to a regular file`: the default server command falls back to `System.program_name()` and `AGENTICA` (or `agentica` on `PATH`).
 - `finn status`, `finn start`, `finn stop`, `finn restart`, and `finn logs` now dispatch to `finn server ...`, and passing a server action directly to `finn chat` or `tui_client` suggests `finn server ACTION`.
 

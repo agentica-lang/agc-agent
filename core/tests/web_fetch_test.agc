@@ -1,7 +1,7 @@
 # `web_fetch` end to end through `Tools.run`, against a peer on 127.0.0.1 that records the paths it is asked for.
 # The real tool reaches public addresses only, so a listener on 127.0.0.1 never gets a connection. The tests that fetch
-# from the peer change the
-# tool's `Settings` in the code of the test (`public_only: false`); no config or input does.
+# from the peer count the peer's address (127.0.0.1) as public in the code of the test (`public_address`); every other
+# address stays refused, and no config or input does it.
 
 import HTTP from "std/http"
 import Approval from "../src/approval/approval"
@@ -137,7 +137,9 @@ def failure(out: Tools.Output) -> Result[Failure]
   Failure.codec.decode(try JSON.parse(out.text))
 end
 
-def local() -> WebFetch.Settings = WebFetch.Settings(public_only: false, timeout_ms: 2000)
+def local() -> WebFetch.Settings = WebFetch.Settings(public_address: some(&peer_public), timeout_ms: 2000)
+
+def peer_public(address: String) -> Bool = address == "127.0.0.1"
 
 # The tool as a session has it: the peer on 127.0.0.1 is refused however the URL spells it, user info is a bad URL, and
 # the peer never hears of any of it.
