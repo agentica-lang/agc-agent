@@ -27,6 +27,7 @@ Finn reads environment variables when the server starts, and a few JSON files. A
 | `approvals` | `true` makes a call of a [tool that asks](security.md#what-asks) wait for your answer, unless a rule allows it |
 | `permission` | the rules, in order: the last one that matches a call allows it, asks or denies it; a file rule covers the file tools, and a `read_file` rule also, best effort, the files that `cat`, `grep` and the like name in `bash` ([how they check bash](security.md#how-rules-check-bash)) |
 | `providers` | OpenAI-compatible APIs of your own ([Providers](providers.md#your-own-provider)) |
+| `require_trust` | `true` lets only the [trusted folders](#trusted-folders) load their own rules, skills, commands, profiles and MCP servers, and start worktrees; by default every folder does (read when the server starts: restart it after a change) |
 | `confine_files` | `true` keeps the file tools in the session folder; by default they reach any path ([The session folder](tools.md#the-session-folder)) |
 | `mouse` | `false` starts `finn` with the mouse reporting off (the server reads it when it starts: restart it after a change), so the terminal selects text with a plain drag; `/mouse` turns it on ([Copying text](cli.md#copying-text)) |
 | `clipboard`, `clipboard_command` | how `finn` copies a selection: `auto` (the default) picks tmux, a tool of the local display or OSC 52; `osc52`, `tmux` or `command` forces one, and `command` runs the program that `clipboard_command` lists, such as `["xclip", "-selection", "clipboard"]` ([Copying text](cli.md#copying-text)) |
@@ -55,17 +56,21 @@ A `status_line` that is not an object, or whose `left` or `right` is not a list 
 
 ## The project file
 
-`.finn/config.json` in the folder of a session holds `permission` rules for that project, which come after yours. Its `deny` rules always count. Its `allow` and `ask` rules count only when the folder is under a trusted folder, since an `ask` after your `deny` would win over it. A file with the old `allow` and `deny` keys is ignored there with a warning that names the rules to write. A project file cannot turn the approvals on or off.
+`.finn/config.json` in the folder of a session holds `permission` rules for that project. Its `deny` rules always count, after yours, so they can only refuse more. Its `allow` and `ask` rules count only when the folder is trusted (by default every folder is: [Trusted folders](#trusted-folders)), and they come before the defaults (such as the ask for `.env` files), Finn's denies of its own key files and your rules, so they never win over them, nor over its own `deny` rules. A project file that does not read is ignored, all of it, with a warning in the server log (and the banner of `finn`) when a session opens there, and in the report of `/reload`. A file with the old `allow` and `deny` keys is ignored there with a warning that names the rules to write. A project file cannot turn the approvals on or off.
 
 ## Trusted folders
 
-`FINN_TRUSTED_DIRS` lists folders, separated by `:`. A session in one of them, or below, reads what anyone who can write its repository could plant:
+By default every folder is trusted. A session reads what anyone who can write its repository could plant:
 
 - the `allow` and `ask` rules of its `.finn/config.json`;
 - its skills ([Skills](skills.md));
 - its slash commands, in `.finn/commands/` ([Slash commands](cli.md#slash-commands));
 - its profiles, in `.finn/profiles/`, which choose the tools, the model (on the session's provider) and the thinking level ([Profiles](tools.md#profiles));
 - its MCP servers, in `.finn/mcp.json`, which start programs ([MCP](mcp.md#a-project-file)).
+
+A subagent's [managed worktree](tools.md#sub-agents) also starts only in a trusted repository.
+
+So a repository you clone and open runs its own MCP servers and loads its own instructions without asking. To stop that, set `"require_trust": true` in your config file, or `FINN_REQUIRE_TRUST=1` for the server (`0` turns it off over the file), and list the folders you trust in `FINN_TRUSTED_DIRS`, separated by `:`. Then only a session in one of them, or below, reads the list above, and a worktree starts only there. Restart the server after a change. `FINN_TRUSTED_DIRS` alone limits nothing: when trust is not required, the server warns at start that it ignores the list (in its log and the banner of `finn`).
 
 The deny rules of a project count everywhere.
 
@@ -116,7 +121,8 @@ A config file that does not read stays as it was, with the reason as a warning: 
 | `FINN_APPROVALS` | `1` turns the approvals on; `0` keeps them off over the config file |
 | `FINN_CONFIG` | the user's config file |
 | `FINN_THEME` | the HTML file whose `<style>` blocks style the full screen (`theme.html` next to the config file by default) |
-| `FINN_TRUSTED_DIRS` | the [trusted folders](#trusted-folders) |
+| `FINN_REQUIRE_TRUST` | `1` trusts only the folders of `FINN_TRUSTED_DIRS`, `0` trusts every folder, over the config file ([Trusted folders](#trusted-folders)) |
+| `FINN_TRUSTED_DIRS` | the [trusted folders](#trusted-folders) when trust is required |
 | `FINN_HOME` | the install, the folder with `docs/`: `bin/finn` sets it, for the [skill `finn`](skills.md#the-finn-skill) and `finn docs` |
 | `FINN_MCP_CONFIG` | the JSON file of MCP servers, in place of `~/.config/finn/mcp.json` ([MCP](mcp.md)) |
 | `FINN_CODE_MODE` | `0` turns off code mode, the `run_script` tool, as `--no-codemode` does; on by default ([Tools](tools.md#code-mode)) |

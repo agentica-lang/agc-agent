@@ -62,4 +62,4 @@ The answer goes to stdout and the rest to stderr ([One task](cli.md#one-task)).
 
 ## Before you trust it with a folder
 
-The approvals are off by default: the model runs commands and edits files without asking. Run Finn in a sandbox or a container, or turn the approvals on ([Approvals and security](security.md)).
+The approvals are off by default: the model runs commands and edits files without asking. Run Finn in a sandbox or a container, or turn the approvals on ([Approvals and security](security.md)). Every folder is trusted by default too: a repository's own `.finn/` files (its MCP servers, profiles, commands and rules) and skills load without asking ([Trusted folders](config.md#trusted-folders)).

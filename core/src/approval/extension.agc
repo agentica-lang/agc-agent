@@ -15,8 +15,9 @@ struct Approvals
   asking: Bool = true
 end
 
-## The extension of a session in `root`: `Approval.DEFAULTS`, then the server's `rules`, then those of the project file
-## (all of them when `trusted`, else only its deny rules).
+## The extension of a session in `root`: the `allow` and `ask` rules of the project file (when `trusted`), then
+## `Approval.DEFAULTS`, then the server's `rules` (Finn's own denies, then the user's), then the project's deny rules:
+## a project's `allow` or `ask` never wins over a default or a rule of the server, and its denies only refuse more.
 def open(rules: Approval.Rules, root: String, trusted: Bool, asking: Bool) -> Result[Approvals]
   defaults = try Approval.parse_rules(Approval.DEFAULTS)
   all = try Permissions.with_project(Approval.Rules(all: defaults.all + rules.all), root, trusted)

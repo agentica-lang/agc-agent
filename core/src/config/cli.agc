@@ -31,12 +31,14 @@ USAGE = <<~TEXT
   from PyPI (sha256 checked) on first use into $XDG_CACHE_HOME/finn, else ~/.cache/finn (a folder open to others is
   refused). MCP servers come from a JSON file ({"mcpServers": {NAME: {"command", "args", "env"} or
   {"url", "headers"}}}): FINN_MCP_CONFIG, else $XDG_CONFIG_HOME/finn/mcp.json (else ~/.config/finn/mcp.json), and
-  .finn/mcp.json of a session folder under FINN_TRUSTED_DIRS, whose servers run with the sessions of that folder (a name the
+  .finn/mcp.json of a trusted session folder, whose servers run with the sessions of that folder (a name the
   user's file has is left out; it cannot read ${NAME} of the environment). Their tools are mcp__NAME__TOOL and ask before each call. A server on stdio gets the short
   environment of bash plus its "env", which is passed on as given (put the keys it needs there); a slow server's tools
   come once it lists them, from the next turn. Skills (SKILL.md folders under .finn/skills and the extra paths in
-  the user's config file) come from the home folder, and from the session folder only when it is under a folder of
-  FINN_TRUSTED_DIRS (separated by :); the model loads one with activate_skill, the user with /name in a message. The
+  the user's config file) come from the home folder, and from the session folder when it is trusted; the model loads
+  one with activate_skill, the user with /name in a message. Trust: every session folder is trusted (its .finn/ files
+  and skills count, and worktrees start there) unless FINN_REQUIRE_TRUST=1, or "require_trust": true in the user's
+  config file, limits it to the folders of FINN_TRUSTED_DIRS (separated by :) and below. The
   built-in skill finn has the pages of the docs/content folder of the install that FINN_HOME names (bin/finn sets
   it). The catalog of models.dev (FINN_MODELS_URL, "off" for none), loaded at the start and kept a day in models.json of the
   state folder, gives each usage event its cost in USD (FINN_MODELS_PROVIDER names the provider there; by default
@@ -45,9 +47,10 @@ USAGE = <<~TEXT
   or "approvals": true in the user's config file, turns them on; FINN_APPROVALS=0 keeps them off over the file, and a
   project file cannot change them. The deny rules always count; the asks, the answers and accept_edits only with the
   approvals on. The rules {"permission": ["ask bash(*)", "allow bash(git *)", "deny read_file(*.pem)"]} come from
-  FINN_CONFIG, else $XDG_CONFIG_HOME/finn/config.json, else ~/.config/finn/config.json, then from .finn/config.json of
-  the session folder (all of them under a folder of FINN_TRUSTED_DIRS, else only its deny rules); the last rule that
-  matches wins, and reads of .env files ask by default. An answer may allow the same call (allow_session), what
+  FINN_CONFIG, else $XDG_CONFIG_HOME/finn/config.json, else ~/.config/finn/config.json, and from .finn/config.json of
+  the session folder: its allow and ask rules (in a trusted folder only) before the defaults, Finn's denies of its key
+  files and the user's rules, its deny rules after them; the last rule that matches wins, and reads of .env files ask
+  by default. An answer may allow the same call (allow_session), what
   "always" allows (the first words of each bash command, allow_prefix) or the whole tool (allow_tool) for the session,
   until the server restarts; PATCH {"accept_edits": true} runs the edits of files without asking. None of them reaches
   into .git/ or past a deny rule. A bash rule matches each command of the line (best effort, not a sandbox), and a file

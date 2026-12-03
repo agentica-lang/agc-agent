@@ -7,15 +7,15 @@
 ## project profile. A worktree isolates the Git changes, not the operating system access: the child's commands run as
 ## the server's user and reach what that user reaches.
 ##
-## A managed worktree starts only in a repository the workspace explicitly trusts (`FINN_TRUSTED_DIRS` covers the
-## repository's top folder): a checkout can run what the repository carries, so an untrusted repository never allocates
-## one, and a child never gains trust its parent lacks. A relative `cwd` resolves against the parent's folder, never
-## against the server's own working directory. Git runs with the ambient configuration shut out (its global and system
-## files ignored, hooks and the filesystem monitor disabled, `LC_ALL=C`) and with no shell; a repository that defines
-## an externally executing checkout filter still allocates nothing (fail closed, as does one whose configuration
-## cannot be inspected). Cleanup owns nothing beyond the fresh
-## directory: it removes only an unlisted directory that holds nothing but the checkout, and a branch only when it did
-## not exist before and is fully merged, so ambiguity leaves residue behind instead of deleting work.
+## A managed worktree starts only in a repository the trusted folders cover (`Config.trusted_folders`: every folder
+## unless trust is required, then those of `FINN_TRUSTED_DIRS`): a checkout can run what the repository carries, so an
+## untrusted repository never allocates one, and a child never gains trust its parent lacks. A relative `cwd` resolves
+## against the parent's folder, never against the server's own working directory. Git runs with the ambient
+## configuration shut out (its global and system files ignored, hooks and the filesystem monitor disabled, `LC_ALL=C`)
+## and with no shell; a repository that defines an externally executing checkout filter still allocates nothing (fail
+## closed, as does one whose configuration cannot be inspected). Cleanup owns nothing beyond the fresh directory: it
+## removes only an unlisted directory that holds nothing but the checkout, and a branch only when it did not exist
+## before and is fully merged, so ambiguity leaves residue behind instead of deleting work.
 ##
 ## The worktree lives under `.finn/worktrees` of the repository the parent works in, on a branch `finn/SLUG` (with a
 ## number while it is taken), one per writer. Allocation is atomic against races: the branch and the directory are

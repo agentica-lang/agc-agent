@@ -106,7 +106,10 @@ def find(loaded: Loaded, name: String) -> Result[Profile]
   end
 
   if loaded.untrusted.include?(name)
-    return error("profile #{name} is in #{PROJECT_FOLDER} of a folder that is not trusted (FINN_TRUSTED_DIRS)")
+    return error(
+      "profile #{name} is in #{PROJECT_FOLDER} of a folder that is not trusted " +
+      "(require_trust is on: FINN_TRUSTED_DIRS)",
+    )
   end
 
   error("unknown profile #{name}: one of #{loaded.profiles.map { |p| p.name }.join(", ")}")

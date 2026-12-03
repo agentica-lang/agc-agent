@@ -4,6 +4,7 @@
 
 import Protocol from "pkg/protocol/protocol"
 import Builtins from "../src/session/builtins"
+import Config from "../src/config/config"
 import Extensions from "../src/config/registry"
 import McpTools from "../src/ext/mcp"
 import Tools from "../src/tools/tools"
@@ -205,6 +206,20 @@ def test_a_folder_without_a_session_event_gets_its_servers_when_its_tools_are_re
       gone(held, "mcp__proj__echo")
     end
 
+    mounted.stop.call()
+    result
+  end
+end
+
+# By default trust is not required: a folder in no trusted folder starts the servers of its project file.
+def test_a_project_file_starts_its_servers_when_trust_is_not_required() -> Result[Void]
+  S.within_dir do |dir|
+    repo = try make_repo(dir, "repo", {"proj": try fake("project", dir)})
+    try S.write_config(dir, {})
+    every = Config.trusted_folders(false, "")
+    mounted = try Builtins.mcp(Extensions.Served(registry: Extensions.Registry()), reader(dir), dir, every)
+    tools = Extensions.late_tools(mounted.served).unwrap!
+    result = wait_for(tools, repo, "mcp__proj__echo", true)
     mounted.stop.call()
     result
   end

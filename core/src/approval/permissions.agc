@@ -1,12 +1,12 @@
 ## Where the approval rules come from, and what a session allowed while it runs.
 ##
-## Where the approval rules come from, in their order (the last that matches wins): `Approval.DEFAULTS`; the user's
-## config file (`FINN_CONFIG`, else `$XDG_CONFIG_HOME/finn/config.json`, else `~/.config/finn/config.json`),
+## Where the approval rules come from, in their order (the last that matches wins): the `allow` and `ask` rules of the
+## project file `.finn/config.json` of the session folder, only in a trusted folder (`Config.trusted_folders`), since
+## anyone who writes the project can write them; `Approval.DEFAULTS`; Finn's denies of its own key files;
+## the user's config file (`FINN_CONFIG`, else `$XDG_CONFIG_HOME/finn/config.json`, else `~/.config/finn/config.json`),
 ## `{"approvals": true, "permission": [...]}` in the syntax of `Approval`, whose `approvals` turns the asking on
-## (`FINN_APPROVALS` wins over it); and the project file `.finn/config.json` of the session folder, whose rules count
-## in a folder of `FINN_TRUSTED_DIRS` (`:` between folders) and elsewhere only its deny rules, since anyone who writes
-## the project can write them. Its `approvals` is not read: a project cannot change the mode. The deny rules count with
-## the asking off too.
+## (`FINN_APPROVALS` wins over it); and the project's deny rules, which only refuse more. A project's `approvals` is
+## not read: a project cannot change the mode. The deny rules count with the asking off too.
 ##
 ## A session allows more by its answers: the same call (`allow_session`), what an "always" answer allows for `bash`
 ## (`allow_prefix`, `Shell.Scan.always`: `ls *`, else the exact command), or the whole tool (`allow_tool`); and in the
@@ -17,7 +17,6 @@ import Approval from "approval"
 import Shell from "shell"
 import Spec from "../tools/spec"
 import Xdg from "../xdg"
-import Logger from "std/logger"
 
 CONFIG_ENV = "FINN_CONFIG"
 PROJECT_FILE = ".finn/config.json"
@@ -59,23 +58,32 @@ def user_rules(read: Fn[String, Result[String]], switch: Optional[Bool]) -> Resu
   ok(User(rules: rules, asking: switch.unwrap_or(file.file.approvals.unwrap_or(false))))
 end
 
-## `rules` with those of the project file of `root` after them: all of them when `root` is `trusted`, else only its
-## deny rules, which cannot weaken the user's (an `ask` after a deny would win). A broken file in a folder that is not
-## trusted is ignored with a warning, so a repository cannot stop its sessions.
+## `rules` with those of the project file of `root` around them: its `allow` and `ask` rules (only when `root` is
+## `trusted`) before them, so that none wins over a rule of `rules`, and its deny rules after them, which can only
+## refuse more. A broken file is ignored (`project_problems` says so), so a repository cannot stop its sessions.
 def with_project(rules: Approval.Rules, root: String, trusted: Bool) -> Result[Approval.Rules]
   path = "#{root}/#{PROJECT_FILE}"
   return ok(rules) if not File.stat(path).ok?
 
   read = rules_of(path)
-  case read
-    error(e) if not trusted ->
-      Logger.warning("#{e.message}; its rules are ignored")
-      return ok(rules)
-    _ -> nil
-  end
+  return ok(rules) if not read.ok?
 
-  project = (try read).all.select { |rule| trusted or rule.action == Spec.Verdict.Deny }
-  ok(Approval.Rules(all: rules.all + project))
+  project = try read
+
+  denies = project.all.select { |rule| rule.action == Spec.Verdict.Deny }
+  opened = project.all.select { |rule| trusted and rule.action != Spec.Verdict.Deny }
+  ok(Approval.Rules(all: opened + rules.all + denies))
+end
+
+## What the session in `root` says of a project file that does not read: it is ignored, all its rules.
+def project_problems(root: String) -> List[String]
+  path = "#{root}/#{PROJECT_FILE}"
+  return [] if not File.stat(path).ok?
+
+  case rules_of(path)
+    ok(_) -> []
+    error(e) -> [ignored(e.message)]
+  end
 end
 
 ## What an "always" answer would allow for a `bash` command in `root`; none for another tool or a command that
@@ -161,6 +169,8 @@ def user_file(read: Fn[String, Result[String]]) -> Result[UserFile]
     none -> ok(UserFile(path: "", file: RulesFile()))
   end
 end
+
+def ignored(problem: String) -> String = "#{problem}; its rules are ignored"
 
 def rules_of(path: String) -> Result[Approval.Rules] = parsed_rules(path, try file_of(path))
 

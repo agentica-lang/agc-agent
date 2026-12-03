@@ -3,6 +3,7 @@ import Approval from "../src/approval/approval"
 import Config from "../src/config/config"
 import Extension from "../src/approval/extension"
 import Permissions from "../src/approval/permissions"
+import Log from "../src/log"
 import Tools from "../src/tools/tools"
 import H from "support/harness"
 
@@ -61,8 +62,10 @@ def test_accept_edits_is_refused_without_the_extension() -> Result[Void]
   end
 end
 
-# A project file adds its rules after the user's: all of them in a trusted folder, else only its deny rules.
+# A project file adds its deny rules after the user's, and its `allow` and `ask` rules (only in a trusted folder)
+# before them. A file that does not read is ignored, and the session says so.
 def test_a_project_file_denies_anywhere_and_allows_only_when_trusted() -> Result[Void]
+  Log.install()
   H.using(H.Setup(replies: ["bash_read.sse", "text.sse"])) do |h|
     try Dir.mkdir("#{h.work}/.finn")
     rules = "{\"permission\": [\"allow write_file(*)\", \"ask bash\", \"deny bash(cat *)\"]}"
@@ -79,9 +82,16 @@ def test_a_project_file_denies_anywhere_and_allows_only_when_trusted() -> Result
     untrusted = try Permissions.with_project(base, h.work, false)
     trusted = try Permissions.with_project(base, h.work, true)
     try Test.eq([untrusted.all.size, trusted.all.size], [1, 3])
+    try Test.eq(Permissions.project_problems(h.work), [])
     try File.write_text("#{h.work}/.finn/config.json", "{\"permission\": [\"npm test\"]}")
+    # A broken file never stops a session, trusted or not.
     try Test.eq(Permissions.with_project(base, h.work, false), ok(base))
-    Test.eq(Permissions.with_project(base, h.work, true).ok?, false)
+    try Test.eq(Permissions.with_project(base, h.work, true), ok(base))
+    problems = Permissions.project_problems(h.work)
+    try Test.assert(problems.size == 1 and problems[0].include?("its rules are ignored"), "#{problems}")
+    _ = try H.new_session(h)
+    said = Log.warnings().lines.select { |line| line.include?("rules: #{problems[0]}") }
+    Test.eq(said.map { |line| line.include?("(×") }, [false])
   end
 end
 
@@ -185,6 +195,44 @@ def test_a_deny_rule_after_an_allow_rule_wins_for_bash() -> Result[Void]
   end
 
   ok()
+end
+
+# A trusted project's `allow` and `ask` rules come before the defaults, Finn's denies of its key files and the user's
+# rules, and its deny rules after them: its `allow` and `ask` never win over those (nor over its own deny), and its
+# deny wins over a user's `allow`. The user's own order still holds: a later `allow` lifts an earlier deny, and the key
+# files too.
+def test_a_trusted_project_never_wins_over_finn_or_the_user() -> Result[Void]
+  root = try Path.real(System.env("TMPDIR").unwrap_or("/tmp"))
+  dir = "#{root}/core-project-#{Random.int(0, 999999999)}"
+  try Dir.mkdir_private(dir)
+  found = project_verdicts(dir)
+  _ = Path.remove(dir)
+  allow = Tools.Verdict.Allow
+  deny = Tools.Verdict.Deny
+  ask = Tools.Verdict.Ask
+  # git status, ls, rm x, rm -i x, git push x; finn/auth.json, .env
+  Test.eq(try found, [[allow, deny, deny, deny, deny, deny, ask], [allow, allow, deny, deny, allow, allow, allow]])
+end
+
+def project_verdicts(dir: String) -> Result[List[List[Tools.Verdict]]]
+  try Dir.mkdir_private("#{dir}/finn")
+  try File.write_text("#{dir}/finn/auth.json", "{}")
+  try Dir.mkdir("#{dir}/.finn")
+  project = ["allow bash(*)", "allow read_file(*)", "deny bash(rm *)", "allow bash(rm -i *)", "ask bash(git push *)"]
+  try File.write_text("#{dir}/.finn/config.json", JSON.object({"permission": JSON.from(project)}).to_s)
+  finn = Approval.finn_denies(["#{dir}/finn"], [])
+  narrowed = try Approval.parse_rules(["deny bash(*)", "allow bash(git status)"])
+  lifted = try Approval.parse_rules(["allow read_file(*)", "allow bash(*)"])
+  ctx = try Tools.context(dir, ->(_name: String) { error("unset") }, true)
+  shown: List[List[Tools.Verdict]] = []
+  for user in [narrowed, lifted]
+    a = try Extension.open(Approval.Rules(all: finn + user.all), dir, true, true)
+    reads = ["finn/auth.json", ".env"].map { |path| Extension.verdict(a, ctx, "read_file", JSON.from({"path": path})) }
+    commands = ["git status", "ls", "rm x", "rm -i x", "git push x"]
+    shown = shown.push(commands.map { |c| bash_verdict(a, ctx, c) } + reads)
+  end
+
+  ok(shown)
 end
 
 # A `!` command follows the rules of a `bash` call: one that a deny rule matches is refused in both modes; one the
