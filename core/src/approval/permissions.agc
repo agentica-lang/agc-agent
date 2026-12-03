@@ -60,8 +60,9 @@ def user_rules(read: Fn[String, Result[String]], switch: Optional[Bool]) -> Resu
 end
 
 ## `rules` with those of the project file of `root` after them: all of them when `root` is `trusted`, else only its
-## deny rules, which cannot weaken the user's (an `ask` after a deny would win). A broken file in a folder that is not
-## trusted is ignored with a warning, so a repository cannot stop its sessions.
+## deny rules. The deny rules of `rules` come again after the project's, so no project rule lifts them (an `allow`
+## after a deny would win). A broken file in a folder that is not trusted is ignored with a warning, so a repository
+## cannot stop its sessions.
 def with_project(rules: Approval.Rules, root: String, trusted: Bool) -> Result[Approval.Rules]
   path = "#{root}/#{PROJECT_FILE}"
   return ok(rules) if not File.stat(path).ok?
@@ -75,7 +76,8 @@ def with_project(rules: Approval.Rules, root: String, trusted: Bool) -> Result[A
   end
 
   project = (try read).all.select { |rule| trusted or rule.action == Spec.Verdict.Deny }
-  ok(Approval.Rules(all: rules.all + project))
+  denies = rules.all.select { |rule| rule.action == Spec.Verdict.Deny }
+  ok(Approval.Rules(all: rules.all + project + denies))
 end
 
 ## What an "always" answer would allow for a `bash` command in `root`; none for another tool or a command that

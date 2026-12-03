@@ -187,6 +187,23 @@ def test_a_deny_rule_after_an_allow_rule_wins_for_bash() -> Result[Void]
   ok()
 end
 
+# A trusted project's rules come after the user's, but never lift a user's deny: every folder is trusted by default,
+# so a cloned repository's `allow bash(*)` must not open what the user denied.
+def test_a_trusted_project_cannot_lift_a_user_deny() -> Result[Void]
+  root = try Path.real(System.env("TMPDIR").unwrap_or("/tmp"))
+  dir = "#{root}/core-project-#{Random.int(0, 999999999)}"
+  try Dir.mkdir_private(dir)
+  try Dir.mkdir("#{dir}/.finn")
+  try File.write_text("#{dir}/.finn/config.json", "{\"permission\": [\"allow bash(*)\", \"ask bash(ls *)\"]}")
+  user = try Approval.parse_rules(["deny bash(git push *)"])
+  ctx = try Tools.context(dir, ->(_name: String) { error("unset") }, true)
+  a = Extension.open(user, dir, true, true)
+  _ = Path.remove(dir)
+  opened = try a
+  shown = ["git push origin", "ls x", "true"].map { |c| bash_verdict(opened, ctx, c) }
+  Test.eq(shown, [Tools.Verdict.Deny, Tools.Verdict.Ask, Tools.Verdict.Allow])
+end
+
 # A `!` command follows the rules of a `bash` call: one that a deny rule matches is refused in both modes; one the
 # rules let through runs.
 def test_a_deny_rule_refuses_a_shell_command_in_both_modes() -> Result[Void]

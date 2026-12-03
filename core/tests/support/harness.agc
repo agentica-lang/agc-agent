@@ -142,7 +142,7 @@ struct Setup
   ## the test's folder itself when none) are trusted.
   skills: Bool = false
   trust: Optional[List[String]] = none
-  ## The server's default over `trust`: trust is not required, so every folder is trusted.
+  ## The server's default: trust is not required, so every folder is trusted (`trust` and `skills` are ignored).
   trust_all: Bool = false
   ## Finn's own documentation pages are the folder `docs` of the test's folder (the built-in skill `finn`).
   docs: Bool = false

@@ -1585,9 +1585,8 @@ def place_of(options: Config.Options, root: String) -> Extensions.Place
   )
 end
 
-# A session folder under a trusted folder (`Config.trusted_folders`), whose own skills and all of whose rules
-# count (elsewhere
-# only the project's deny rules).
+# A session folder under a trusted folder (`Config.trusted_folders`), whose own skills and all of whose rules count
+# (elsewhere only the project's deny rules).
 def trusted?(options: Config.Options, root: String) -> Bool = Sandbox.trusted?(options.trusted, root)
 
 def option_list[T](value: Optional[T]) -> List[T]

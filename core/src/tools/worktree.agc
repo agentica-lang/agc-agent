@@ -8,8 +8,8 @@
 ## the server's user and reach what that user reaches.
 ##
 ## A managed worktree starts only in a repository the trusted folders cover (`Config.trusted_folders`: every folder
-## unless trust is required, then those of `FINN_TRUSTED_DIRS`): a checkout can run what the repository carries, so an untrusted repository never allocates
-## one, and a child never gains trust its parent lacks. A relative `cwd` resolves against the parent's folder, never
+## unless trust is required, then those of `FINN_TRUSTED_DIRS`): a checkout can run what the repository carries, so an
+## untrusted repository never allocates one, and a child never gains trust its parent lacks. A relative `cwd` resolves against the parent's folder, never
 ## against the server's own working directory. Git runs with the ambient configuration shut out (its global and system
 ## files ignored, hooks and the filesystem monitor disabled, `LC_ALL=C`) and with no shell; a repository that defines
 ## an externally executing checkout filter still allocates nothing (fail closed, as does one whose configuration
