@@ -1,6 +1,7 @@
 ## The frame of the screen: the prompt or a picker, the approval panel, the rules and the footer. Pure.
 
 import Client from "pkg/client/client"
+import TUI from "pkg/tui/tui"
 import Protocol from "pkg/protocol/protocol"
 import Approvals from "approvals"
 import Footer from "footer"
@@ -68,6 +69,16 @@ def laid_out(app: State.Model, counted: Bool) -> Screen.Frame
   # The rows of the frame are counted from the first row of the transcript, not of what `shown` kept.
   top = frame.top + Transcript.size(app.entries, app.width, State.folds(app)) - shown.size
   frame.with(top: top, marks: Select.marks(app.selection, top, frame.transcript.size))
+end
+
+## Where the terminal shows its own cursor: the prompt's cell. It runs beside every frame drawn, so the rows that
+## move it are the only ones found: the prompt's, and the panel's under it, which takes rows from the prompt on a
+## screen too short to show both.
+def cursor(app: State.Model) -> Optional[TUI.Cursor]
+  prompt = Prompt.view(app.prompt, State.cursor(app), app.width, app.height)
+  editor = prompt.rows.size
+  asked = approval_rows(app, Screen.panel_room(app.height, editor)).size
+  Screen.cursor_at(app.width, app.height, editor, prompt.cursor_x, prompt.cursor_y, asked)
 end
 
 ## The rows of the side panel beside the app, the full height of the screen; none when it is closed or covers the

@@ -140,9 +140,18 @@ def driven(backend: TUI.Backend, start: State.Model, output: TUI.OutputMode) -> 
     input: TUI.InputMode.Esc,
     mouse: true,
     output: output,
+    cursor: some(&terminal_cursor),
   )
 
   TUI.Raw.program(backend, app)
+end
+
+def terminal_cursor(model: State.Model) -> Optional[TUI.Cursor]
+  return none if model.picker.some? or model.key_for.some? or model.device.some?
+  return none if model.mcp.some? or model.agents_panel.some?
+  return none if model.approvals.focused and not model.approvals.pending.empty?
+
+  Views.cursor(model)
 end
 
 def why(last: State.Model, code: Int) -> String

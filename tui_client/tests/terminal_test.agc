@@ -7,12 +7,16 @@ import Protocol from "pkg/protocol/protocol"
 import Yolo from "pkg/client/yolo"
 import TUI from "pkg/tui/tui"
 import App from "../src/app"
+import Picker from "../src/picker"
+import State from "../src/state"
 import Editor from "../src/editor"
 import Select from "../src/select"
 import Selecting from "../src/selecting"
 import Tty from "../src/terminal"
 import Transcript from "../src/transcript"
 import Approvals from "../src/approvals"
+import Screen from "../src/screen"
+import Views from "../src/views"
 import Args from "../src/args"
 import Logins from "../src/logins"
 
@@ -99,6 +103,61 @@ def idle_escape(rig: Rig) -> Result[Void]
   rows = try shows(rig, " x")
   try Test.assert(not rows.any? { |row| row.include?("Stopping") }, "nothing is stopping")
   Test.error?(rig.requests.recv(0))
+end
+
+# A dialog that takes the keyboard hides the terminal's cursor: it would blink in a prompt no key reaches.
+def test_a_dialog_hides_the_terminal_cursor() -> Result[Void]
+  model = App.seed(Client.unreachable_backend(), options(), Channel.new(1), 40, 10).with(id: "s1")
+  try Test.eq(App.terminal_cursor(model).some?, true)
+  try Test.eq(App.terminal_cursor(model.with(picker: some(Picker.Picker()))), none)
+  try Test.eq(App.terminal_cursor(model.with(mcp: some(State.McpPanel(servers: [])))), none)
+  try Test.eq(App.terminal_cursor(model.with(agents_panel: some(State.AgentsPanel()))), none)
+  asked = Approvals.requested(Approvals.Panel(guard_ms: 0), approval(), 0)
+  try Test.eq(App.terminal_cursor(model.with(approvals: asked)).some?, true)
+  try Test.eq(App.terminal_cursor(model.with(approvals: asked.with(focused: true))), none)
+  Test.eq(App.terminal_cursor(model.with(height: 3)), none)
+end
+
+# With a panel under a prompt of two lines, the cursor's cell is the one a click on the prompt's cursor hits.
+def test_the_terminal_cursor_sits_on_a_prompt_above_a_panel() -> Result[Void]
+  seeded = App.seed(Client.unreachable_backend(), options(), Channel.new(1), 40, 12).with(id: "s1")
+  asked = Approvals.requested(Approvals.Panel(guard_ms: 0), approval(), 0)
+  model = seeded.with(prompt: "one\ntwo", cursor: 6, approvals: asked)
+  at = App.terminal_cursor(model).unwrap!
+  Test.eq(Screen.hit(Views.framed(model), at.x, at.y), Screen.Hit.Prompt(at.x, 1))
+end
+
+def approval() -> Protocol.ApprovalRequested
+  Protocol.ApprovalRequested(approval_id: "a1", call_id: "c1", tool: "write_file", preview: "x.txt", detail: "")
+end
+
+# The terminal's own cursor sits on the cell of the prompt's cursor, so the prompt reads where typing goes without a
+# tick redrawing the screen.
+def test_the_terminal_cursor_sits_on_the_prompt() -> Result[Void] = within(40, 10, &on_the_prompt)
+
+def on_the_prompt(rig: Rig) -> Result[Void]
+  for char in ["a", "b"]
+    try press(rig, TUI.Event.Char(char, TUI.Mods()))
+  end
+
+  # The lead and the two characters: the cursor is on the cell after them.
+  try TUI.Testing.wait_for(rig.fake, ->(_rows: List[String]) { shown_at?(rig.fake, 3) })
+  rows = try shows(rig, "ab")
+  y = rows.find_index { |row| row.include?("ab") }.unwrap!
+  case TUI.Testing.cursor(rig.fake)
+    some(at) -> try Test.eq([at.x, at.y], [3, y])
+    none -> return error("the terminal hides the prompt's cursor")
+  end
+
+  ok()
+end
+
+# Whether the terminal shows its cursor on column x of the last row it drew the prompt on.
+def shown_at?(fake: TUI.Testing.Fake, x: Int) -> Bool
+  case TUI.Testing.cursor(fake)
+    some(at) -> at.x == x
+    none -> false
+  end
 end
 
 # /tree opens the picker of the session's tree; Enter on a message asks for the branch, and the session is drawn again
