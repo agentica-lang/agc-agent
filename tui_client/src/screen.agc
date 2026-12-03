@@ -89,6 +89,21 @@ enum Hit
   Nothing
 end
 
+## The cell where the terminal blinks its own cursor: the cell of the prompt's cursor, on a screen of `width` by
+## `height` whose frame gives the prompt `editor` rows, the panel under it `asked` rows and the status line one, and
+## counts the prompt's own row among the `cursor_y` rows above it. Above the prompt the frame puts what `room` leaves
+## (the transcript, the banner, the queued and the agent rows), so counting from the bottom is the same and costs no
+## line of the transcript.
+def cursor_at(width: Int, height: Int, editor: Int, cursor_x: Int, cursor_y: Int, asked: Int) -> TUI.Cursor
+  place = 0
+  if height - editor - asked - CHROME > 0
+    place = 1
+  end
+
+  x = [[cursor_x, 0].max.unwrap!, [width - 1, 0].max.unwrap!].min.unwrap!
+  TUI.Cursor(x: x, y: height - editor - asked - place - CHROME + 1 + cursor_y)
+end
+
 ## The rows the panel may take under an editor of `editor_rows` rows, leaving the rules and the status line (the
 ## transcript may get none).
 def panel_room(height: Int, editor_rows: Int) -> Int = height - editor_rows - CHROME

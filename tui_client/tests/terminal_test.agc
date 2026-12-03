@@ -7,6 +7,8 @@ import Protocol from "pkg/protocol/protocol"
 import Yolo from "pkg/client/yolo"
 import TUI from "pkg/tui/tui"
 import App from "../src/app"
+import Picker from "../src/picker"
+import State from "../src/state"
 import Editor from "../src/editor"
 import Select from "../src/select"
 import Selecting from "../src/selecting"
@@ -99,6 +101,44 @@ def idle_escape(rig: Rig) -> Result[Void]
   rows = try shows(rig, " x")
   try Test.assert(not rows.any? { |row| row.include?("Stopping") }, "nothing is stopping")
   Test.error?(rig.requests.recv(0))
+end
+
+# A dialog that takes the keyboard hides the terminal's cursor: it would blink in a prompt no key reaches.
+def test_a_dialog_hides_the_terminal_cursor() -> Result[Void]
+  model = App.seed(Client.unreachable_backend(), options(), Channel.new(1), 40, 10).with(id: "s1")
+  try Test.eq(App.terminal_cursor(model).some?, true)
+  try Test.eq(App.terminal_cursor(model.with(picker: some(Picker.Picker()))), none)
+  try Test.eq(App.terminal_cursor(model.with(mcp: some(State.McpPanel(servers: [])))), none)
+  Test.eq(App.terminal_cursor(model.with(agents_panel: some(State.AgentsPanel()))), none)
+end
+
+# The terminal's own cursor blinks on the cell of the prompt's cursor, so the prompt reads where typing goes without a
+# tick redrawing the screen.
+def test_the_terminal_cursor_blinks_on_the_prompt() -> Result[Void] = within(40, 10, &blinking)
+
+def blinking(rig: Rig) -> Result[Void]
+  for char in ["a", "b"]
+    try press(rig, TUI.Event.Char(char, TUI.Mods()))
+  end
+
+  # The lead and the two characters: the cursor is on the cell after them.
+  try TUI.Testing.wait_for(rig.fake, ->(_rows: List[String]) { shown_at?(rig.fake, 3) })
+  rows = try shows(rig, "ab")
+  y = rows.find_index { |row| row.include?("ab") }.unwrap!
+  case TUI.Testing.cursor(rig.fake)
+    some(at) -> try Test.eq([at.x, at.y], [3, y])
+    none -> return error("the terminal hides the prompt's cursor")
+  end
+
+  ok()
+end
+
+# Whether the terminal shows its cursor on column x of the last row it drew the prompt on.
+def shown_at?(fake: TUI.Testing.Fake, x: Int) -> Bool
+  case TUI.Testing.cursor(fake)
+    some(at) -> at.x == x
+    none -> false
+  end
 end
 
 # /tree opens the picker of the session's tree; Enter on a message asks for the branch, and the session is drawn again
