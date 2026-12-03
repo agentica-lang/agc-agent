@@ -91,7 +91,7 @@ def test_a_project_file_denies_anywhere_and_allows_only_when_trusted() -> Result
     try Test.assert(problems.size == 1 and problems[0].include?("its rules are ignored"), "#{problems}")
     _ = try H.new_session(h)
     said = Log.warnings().lines.select { |line| line.include?("rules: #{problems[0]}") }
-    Test.eq(said.size, 1)
+    Test.eq(said.map { |line| line.include?("(×") }, [false])
   end
 end
 
