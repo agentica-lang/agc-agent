@@ -71,6 +71,9 @@ end
 struct Saving
   port: Optional[Spill.Port]
   wanted: ATS[String, Bool]
+  ## The timer of each background turn with a timeout, by `child\nturn`: the address its stop goes to, so a turn
+  ## that ends first ends its timer. Every completion, timeout, delete or release clears it, as it does `wanted`.
+  timers: ATS[String, Address[Bool]]
 end
 
 ## A `turn_finished` of a child: its id, the turn it ends and why it ended.
@@ -456,7 +459,7 @@ def run_send(
   if args.wait.unwrap_or(true)
     send_waiting(host, own, args, limits, turns, waits, wakes, names, locks, store, retained, resuming)
   else
-    send_async(host, own, args, turns, waits, wakes, names, locks, store, retained, resuming)
+    send_async(host, own, args, limits, turns, waits, wakes, names, locks, store, retained, resuming)
   end
 end
 
@@ -1017,7 +1020,7 @@ def run_async(
         end
 
         case reconciled
-          ok(_) -> nil
+          ok(_) -> time_turn(host, child, limits, turns, wakes, names, locks, saving)
           error(e) ->
             release_slots(resuming, slots)
             cleanup_started(host, started, turns, waits, wakes, names, saving)
@@ -1031,6 +1034,101 @@ def run_async(
   ok(started.map { |id| id + shown.get(id).unwrap_or("") + kept_suffix(kept, id) }.join("\n"))
 end
 
+# The timeout of the background turn a send just left tracked (none when it already ended, or when a waiter owns it):
+# past `limits.timeout_ms` that turn is stopped and wakes with the part of its answer there is. Only that turn: a
+# later turn of the child has its own timer, and a turn that ended in time leaves nothing for this one to stop.
+def time_turn(
+  host: Spec.Host,
+  child: String,
+  limits: Limits,
+  turns: ATS[String, String],
+  wakes: ATS[String, String],
+  names: ATS[String, String],
+  locks: ATS[String, Bool],
+  saving: Saving,
+) -> Void
+  turn = turns.get(child).unwrap_or("")
+  return if limits.timeout_ms <= 0 or turn.empty? or not wakes.get(child).ok?
+
+  _ = Task.spawn do timer(host, child, turn, limits, turns, wakes, names, locks, saving) end
+end
+
+# Waits out `turn`'s timeout unless its end comes first (`end_timer`). A turn that ended before the timer was there
+# to be ended is no longer tracked, so the timer ends at once.
+def timer(
+  host: Spec.Host,
+  child: String,
+  turn: String,
+  limits: Limits,
+  turns: ATS[String, String],
+  wakes: ATS[String, String],
+  names: ATS[String, String],
+  locks: ATS[String, Bool],
+  saving: Saving,
+) -> Void
+  key = timer_key(child, turn)
+  ended: Channel[Bool] = Channel.new(1)
+  saving.timers.put(key, ended.address)
+  if turns.get(child).unwrap_or("") != turn
+    saving.timers.delete(key)
+    return
+  end
+
+  return if ended.recv(limits.timeout_ms).ok?
+
+  saving.timers.delete(key)
+  timed_out(host, child, turn, limits, turns, wakes, names, locks, saving)
+end
+
+def timer_key(child: String, turn: String) -> String = "#{child}\n#{turn}"
+
+# Ends the timer of `turn`, or of every turn of `child` when `turn` is empty: its turn ended or is no longer owed.
+def end_timer(saving: Saving, child: String, turn: String) -> Void
+  keys = [timer_key(child, turn)]
+  if turn.empty?
+    keys = saving.timers.keys().select { |key| key.start_with?(timer_key(child, "")) }
+  end
+
+  for key in keys
+    case saving.timers.get(key)
+      ok(address) -> _ = address.send(true, 0)
+      error(_) -> nil
+    end
+
+    saving.timers.delete(key)
+  end
+end
+
+# The deadline of `turn`: when it still runs, whoever of this timer and the watcher claims its owed wake delivers
+# it, so it wakes once. The timer stops the turn first and names the timeout, or `ended` when the turn ended between.
+def timed_out(
+  host: Spec.Host,
+  child: String,
+  turn: String,
+  limits: Limits,
+  turns: ATS[String, String],
+  wakes: ATS[String, String],
+  names: ATS[String, String],
+  locks: ATS[String, Bool],
+  saving: Saving,
+) -> Void
+  running = case host.snapshot.call(child)
+    ok(session) -> session.turn_id.unwrap_or("")
+    error(_) -> ""
+  end
+
+  return if running != turn
+
+  for own in option_list(take_wake(locks, child, turn, turns, wakes))
+    reason = "ended"
+    if host.stop.call(child).unwrap_or(false)
+      reason = "timed out after #{limits.timeout_ms} ms"
+    end
+
+    wake_now(host, own, child, names, saving, reason)
+  end
+end
+
 ## How an async answer names a retained child: its id with a `(retained)` mark, else its id alone.
 def kept_suffix(kept: Map[String, Bool], id: String) -> String
   return " (retained)" if kept.get(id).unwrap_or(false)
@@ -1039,7 +1137,10 @@ def kept_suffix(kept: Map[String, Bool], id: String) -> String
 end
 
 def capped(max: Int) -> String
-  "at most #{max} subagents run at once of this session: wait for one with agent_send, or stop one with agent_stop"
+  (
+    "at most #{max} subagents run at once of this session: start more after an answer wakes this session, or " +
+    "stop one with agent_stop"
+  )
 end
 
 def send_waiting(
@@ -1153,6 +1254,7 @@ def send_async(
   host: Spec.Host,
   own: String,
   args: SendArgs,
+  limits: Limits,
   turns: ATS[String, String],
   waits: ATS[String, Address[Heard]],
   wakes: ATS[String, String],
@@ -1199,7 +1301,9 @@ def send_async(
       end
 
       case reconciled
-        ok(_) -> ok(id)
+        ok(_) ->
+          time_turn(host, id, limits, turns, wakes, names, locks, saving)
+          ok(id)
         error(e) -> error(e.message)
       end
   end
@@ -1510,6 +1614,7 @@ def dispatch(
       case wakes.get(child)
         ok(_) ->
           for own in option_list(take_wake(locks, child, turn, turns, wakes))
+            end_timer(saving, child, turn)
             wake_parent(host, own, child, names, saving, seen, reason)
           end
 
@@ -1518,6 +1623,7 @@ def dispatch(
           # the cap never counts a turn nobody owns, with a deliverable nobody will collect.
           turns.delete(child)
           saving.wanted.delete(child)
+          end_timer(saving, child, "")
       end
   end
 end
@@ -1610,6 +1716,7 @@ def forget(
   waits.delete(child)
   wakes.delete(child)
   saving.wanted.delete(child)
+  end_timer(saving, child, "")
 end
 
 # Atomically reserve a cap slot for the retained child `id` (which already holds `resuming[id] == false`): dead turns
@@ -1747,6 +1854,7 @@ end
 def forget_turn(turns: ATS[String, String], saving: Saving, id: String) -> Void
   turns.delete(id)
   saving.wanted.delete(id)
+  end_timer(saving, id, "")
 end
 
 # A heartbeat with nothing overdue: children gone since fail their task, and answers the watcher missed are

@@ -506,7 +506,7 @@ def rig_broken(answer: String) -> Result[Rig]
     read: rig.bare.read,
   )
 
-  saving = Agents.Saving(port: some(counting), wanted: ATS.new())
+  saving = Agents.Saving(port: some(counting), wanted: ATS.new(), timers: ATS.new())
   waits: ATS[String, Address[Agents.Heard]] = ATS.new()
   wakes: ATS[String, String] = ATS.new()
   locks: ATS[String, Bool] = ATS.new()
@@ -596,7 +596,7 @@ def rigged_limits(
   wakes: ATS[String, String] = ATS.new()
   names: ATS[String, String] = ATS.new()
   locks: ATS[String, Bool] = ATS.new()
-  saving = Agents.Saving(port: some(counting), wanted: ATS.new())
+  saving = Agents.Saving(port: some(counting), wanted: ATS.new(), timers: ATS.new())
   tools = Agents.tools(-> { [] }, limits, turns, waits, wakes, names, locks, saving)
   ctx = Spec.Context(
     root: "/tmp",

@@ -5,7 +5,7 @@
 ## default the model's own limit in the catalog, else the API's); `FINN_CONTEXT_WINDOW` and `FINN_COMPACT_MODEL` for
 ## compaction; `FINN_WAKES_MAX` (how often an extension may wake a session per user message, 100; 0 for no cap);
 ## `FINN_SUBAGENTS_MAX` (how many subagents of one session run at once, 0 for no cap) and `FINN_SUBAGENT_TIMEOUT_MS`
-## (how long a subagent's turn runs before the `agent` call stops it, 0 for no timeout);
+## (how long a subagent's turn runs before it is stopped, waited or in the background, 0 for no timeout);
 ## `FINN_DRAIN_MS` (how long a stop waits for the turns, 60000); `FINN_MODELS_URL` (the models.dev catalog
 ## of prices and windows, `off` for none) and `FINN_MODELS_PROVIDER` (the provider of the model there); `FINN_HTTP2`
 ## (`0` keeps HTTP/1.1 to the providers).
@@ -113,7 +113,7 @@ struct Options
   wakes_max: Int = WAKES_MAX
   ## How many subagents of one session (`agent`) run at once (`FINN_SUBAGENTS_MAX`); 0 has no cap.
   subagents_max: Int = 0
-  ## How long a subagent's turn runs before the `agent` call stops it (`FINN_SUBAGENT_TIMEOUT_MS`); 0 never stops it.
+  ## How long a subagent's turn runs before it is stopped (`FINN_SUBAGENT_TIMEOUT_MS`), waited or not; 0 never stops it.
   subagent_timeout_ms: Int = 0
   ## The model that writes the summary of a compaction; empty is the session's model.
   compact_model: String = ""

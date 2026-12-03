@@ -850,6 +850,7 @@ def open_session(
   locks: ATS[String, Bool] = ATS.new()
   resuming: ATS[String, Bool] = ATS.new()
   wanted: ATS[String, Bool] = ATS.new()
+  timers: ATS[String, Address[Bool]] = ATS.new()
 
   header = Store.Header(
     id: new_id(registry.sessions.size),
@@ -874,9 +875,9 @@ def open_session(
   end
 
   file = try Store.create(port, folder(options), header)
-  saving = Agents.Saving(port: none, wanted: wanted)
+  saving = Agents.Saving(port: none, wanted: wanted, timers: timers)
   if parent.none?
-    saving = Agents.Saving(port: some(Store.artifacts(file)), wanted: wanted)
+    saving = Agents.Saving(port: some(Store.artifacts(file)), wanted: wanted, timers: timers)
   end
 
   context = context.with(
@@ -962,9 +963,10 @@ def read(options: Config.Options, listed: Entry, at: Address[Msg]) -> Result[Loa
   locks: ATS[String, Bool] = ATS.new()
   resuming: ATS[String, Bool] = ATS.new()
   wanted: ATS[String, Bool] = ATS.new()
-  saving = Agents.Saving(port: none, wanted: wanted)
+  timers: ATS[String, Address[Bool]] = ATS.new()
+  saving = Agents.Saving(port: none, wanted: wanted, timers: timers)
   if saved.header.parent.none?
-    saving = Agents.Saving(port: some(Store.artifacts(listed.file)), wanted: wanted)
+    saving = Agents.Saving(port: some(Store.artifacts(listed.file)), wanted: wanted, timers: timers)
   end
 
   context = base.with(
