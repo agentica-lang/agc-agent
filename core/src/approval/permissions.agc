@@ -17,7 +17,6 @@ import Approval from "approval"
 import Shell from "shell"
 import Spec from "../tools/spec"
 import Xdg from "../xdg"
-import Logger from "std/logger"
 
 CONFIG_ENV = "FINN_CONFIG"
 PROJECT_FILE = ".finn/config.json"
@@ -61,16 +60,13 @@ end
 
 ## `rules` with those of the project file of `root` around them: its `allow` and `ask` rules (only when `root` is
 ## `trusted`) before them, so that none wins over a rule of `rules`, and its deny rules after them, which can only
-## refuse more. A broken file is ignored with a warning, so a repository cannot stop its sessions.
+## refuse more. A broken file is ignored (`project_problems` says so), so a repository cannot stop its sessions.
 def with_project(rules: Approval.Rules, root: String, trusted: Bool) -> Result[Approval.Rules]
   path = "#{root}/#{PROJECT_FILE}"
   return ok(rules) if not File.stat(path).ok?
 
   read = rules_of(path)
-  if not read.ok?
-    Logger.warning(ignored(read.message))
-    return ok(rules)
-  end
+  return ok(rules) if not read.ok?
 
   project = try read
 

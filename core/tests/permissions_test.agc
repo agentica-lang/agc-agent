@@ -3,6 +3,7 @@ import Approval from "../src/approval/approval"
 import Config from "../src/config/config"
 import Extension from "../src/approval/extension"
 import Permissions from "../src/approval/permissions"
+import Log from "../src/log"
 import Tools from "../src/tools/tools"
 import H from "support/harness"
 
@@ -61,10 +62,10 @@ def test_accept_edits_is_refused_without_the_extension() -> Result[Void]
   end
 end
 
-# A project file adds its deny rules after the user's, and its `allow` and `ask` rules (only in a trusted
-# folder) before
-# them. A file that does not read is ignored, and the session says so.
+# A project file adds its deny rules after the user's, and its `allow` and `ask` rules (only in a trusted folder)
+# before them. A file that does not read is ignored, and the session says so.
 def test_a_project_file_denies_anywhere_and_allows_only_when_trusted() -> Result[Void]
+  Log.install()
   H.using(H.Setup(replies: ["bash_read.sse", "text.sse"])) do |h|
     try Dir.mkdir("#{h.work}/.finn")
     rules = "{\"permission\": [\"allow write_file(*)\", \"ask bash\", \"deny bash(cat *)\"]}"
@@ -87,7 +88,10 @@ def test_a_project_file_denies_anywhere_and_allows_only_when_trusted() -> Result
     try Test.eq(Permissions.with_project(base, h.work, false), ok(base))
     try Test.eq(Permissions.with_project(base, h.work, true), ok(base))
     problems = Permissions.project_problems(h.work)
-    Test.assert(problems.size == 1 and problems[0].include?("its rules are ignored"), "#{problems}")
+    try Test.assert(problems.size == 1 and problems[0].include?("its rules are ignored"), "#{problems}")
+    _ = try H.new_session(h)
+    said = Log.warnings().lines.select { |line| line.include?("rules: #{problems[0]}") }
+    Test.eq(said.size, 1)
   end
 end
 
@@ -194,10 +198,9 @@ def test_a_deny_rule_after_an_allow_rule_wins_for_bash() -> Result[Void]
 end
 
 # A trusted project's `allow` and `ask` rules come before the defaults, Finn's denies of its key files and the user's
-# rules, and its deny rules after them: its `allow` and `ask` never win over those, its own `allow` never lifts its own
-# deny, and its deny wins over a user's `allow`. The user's own order still holds: a later `allow` lifts an
-# earlier deny,
-# and the key files too.
+# rules, and its deny rules after them: its `allow` and `ask` never win over those (nor over its own deny), and its
+# deny wins over a user's `allow`. The user's own order still holds: a later `allow` lifts an earlier deny, and the key
+# files too.
 def test_a_trusted_project_never_wins_over_finn_or_the_user() -> Result[Void]
   root = try Path.real(System.env("TMPDIR").unwrap_or("/tmp"))
   dir = "#{root}/core-project-#{Random.int(0, 999999999)}"
