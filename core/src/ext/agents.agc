@@ -871,6 +871,37 @@ def take_wake(
   wakes: ATS[String, String],
 ) -> Optional[String]
   claim_lock(locks, child)
+  claimed = claim_wake_held(child, turn, turns, wakes)
+  release_lock(locks, child)
+  claimed
+end
+
+# `take_wake` for the timeout: a waiter that took the turn over owns it, checked under the same lock a waited send
+# registers under, so of the two exactly one owns the turn.
+def take_unwaited_wake(
+  locks: ATS[String, Bool],
+  child: String,
+  turn: String,
+  turns: ATS[String, String],
+  waits: ATS[String, Address[Heard]],
+  wakes: ATS[String, String],
+) -> Optional[String]
+  claim_lock(locks, child)
+  claimed: Optional[String] = none
+  if not waits.get(child).ok?
+    claimed = claim_wake_held(child, turn, turns, wakes)
+  end
+
+  release_lock(locks, child)
+  claimed
+end
+
+def claim_wake_held(
+  child: String,
+  turn: String,
+  turns: ATS[String, String],
+  wakes: ATS[String, String],
+) -> Optional[String]
   owned = wakes.get(child).unwrap_or("")
   live = turns.get(child).unwrap_or("")
   claimed: Optional[String] = none
@@ -880,7 +911,6 @@ def take_wake(
     claimed = some(owned)
   end
 
-  release_lock(locks, child)
   claimed
 end
 
@@ -1038,8 +1068,8 @@ end
 # The timeout of the background turn a send just left tracked (none when it already ended, or when a waiter owns it):
 # past `limits.timeout_ms` that turn is stopped and wakes with the part of its answer there is. One timer per turn,
 # armed by the send that started it: a follow-up queued into the running turn keeps that turn's deadline, a later
-# turn has its own, and a turn that ends first ends its timer (`end_timer`). The timer belongs to the parent's turn
-# that ran the call, so a `/stop` of it ends the timer, as it stops the child's turn too.
+# turn has its own, and a turn that ends first ends its timer (`end_timer`). The timer runs as a task of the parent's
+# turn that ran the call: a `/stop` while that turn still runs ends it, and once that turn is over it runs on.
 def time_turn(
   host: Spec.Host,
   child: String,
@@ -1131,10 +1161,10 @@ def timed_out(
   for now in option_list(running)
     return if not now.empty? and now != turn
 
-    for own in option_list(take_wake(locks, child, turn, turns, wakes))
+    for own in option_list(take_unwaited_wake(locks, child, turn, turns, waits, wakes))
       reason = "ended"
       if now == turn
-        reason = stopped_reason(host, child, turn, limits)
+        reason = stopped_reason(host, child, turn, limits, turns)
       end
 
       wake_now(host, own, child, names, saving, reason)
@@ -1143,8 +1173,9 @@ def timed_out(
 end
 
 # Stops `turn` alone, so a turn that started since is never stopped: the timeout, or `ended` when the turn ended
-# first, or the timeout with why the stop failed.
-def stopped_reason(host: Spec.Host, child: String, turn: String, limits: Limits) -> String
+# first, or the timeout with why the stop failed. A waited send that queues into the turn after its wake was claimed
+# here gets the stopped answer as its own.
+def stopped_reason(host: Spec.Host, child: String, turn: String, limits: Limits, turns: ATS[String, String]) -> String
   text = "timed out after #{limits.timeout_ms} ms"
   stopped = case host.stop_turn
     some(stop) -> stop.call(child, turn)
@@ -1154,7 +1185,10 @@ def stopped_reason(host: Spec.Host, child: String, turn: String, limits: Limits)
   case stopped
     ok(true) -> text
     ok(_) -> "ended"
-    error(e) -> "#{text}; the stop failed: #{e.message}"
+    error(e) ->
+      # The turn may still run: it stays tracked, so the cap counts it.
+      _ = turns.put_new(child, turn)
+      "#{text}; the stop failed: #{e.message}"
   end
 end
 
@@ -1206,8 +1240,10 @@ def send_waiting(
     ok(_) -> nil
   end
 
-  waits.put(id, addr)
   # The waiter owns the child's next answer and its own deadline: a background timer of the same turn ends.
+  claim_lock(locks, id)
+  waits.put(id, addr)
+  release_lock(locks, id)
   end_timer(saving, id, "")
   sent = host.send.call(id, args.text)
   case sent
@@ -1614,7 +1650,9 @@ def dispatch(
   turn = turn_of(seen)
   reason = reason_of(seen)
   case turns.get(child)
-    ok(expected) if turn != "" and turn != expected -> return
+    ok(expected) if turn != "" and turn != expected ->
+      end_timer(saving, child, turn)
+      return
     ok(_) -> nil
     error(_) ->
       # No expected turn yet: the send has not recorded it. A waiter still gets it, so a fast finish cannot hang;

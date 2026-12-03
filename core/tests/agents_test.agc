@@ -1254,6 +1254,18 @@ def test_a_turn_that_ends_in_time_leaves_no_timer() -> Result[Void]
   Test.assert(setup.rig.wakes.keys().empty?, "a wake is left behind")
 end
 
+# Deleting a child with a running timed turn ends its timer: the timeout is far past the test.
+def test_deleting_a_timed_child_ends_its_timer() -> Result[Void]
+  setup = timing_rig(60_000)
+  try Test.eq(try setup.rig.tools[0].run.call(setup.rig.ctx, try start_input()), "child-1")
+  # The timer registers first, so only the delete can end it.
+  Task.sleep(50)
+  delete = try JSON.parse("{\"id\": \"child-1\"}")
+  _ = try setup.rig.tools[4].run.call(setup.rig.ctx, delete)
+  Task.sleep(100)
+  Test.assert(setup.rig.turns.keys().empty?, "a turn is left behind")
+end
+
 # A turn whose finish never comes still wakes once at its deadline, as `ended`, with nothing to stop.
 def test_a_lost_finish_wakes_at_the_deadline() -> Result[Void]
   setup = timing_rig(100)
