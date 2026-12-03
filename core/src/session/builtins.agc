@@ -7,6 +7,7 @@ import Commands from "../ext/commands"
 import Config from "../config/config"
 import Extension from "../approval/extension"
 import Extensions from "../config/registry"
+import Permissions from "../approval/permissions"
 import Actor from "std/actor"
 import Mcp from "pkg/mcp/mcp"
 import Chatgpt from "../providers/chatgpt"
@@ -142,7 +143,7 @@ def approvals(
       approver_in(all, place, asking)
     }
 
-    return served.with(approver: some(latest))
+    return Extensions.add_builtin(served.with(approver: some(latest)), Extensions.Builtin(open: &rules_opened))
   end
 
   served
@@ -520,6 +521,15 @@ def opened(place: Extensions.Place, catalog: String) -> Extensions.Opened
     message: ->(text: String, marks: List[String]) { noted(Skills.on_message(text, skills, marks)) },
     fold: Skills.on_fold(skills),
     warnings: discovered.warnings.map { |warning| "skills: #{warning}" },
+  )
+end
+
+# What a session in `place` says of its folder's `.finn/config.json`: a file that does not read is ignored.
+def rules_opened(place: Extensions.Place, _system: String) -> Extensions.Opened
+  Extensions.Opened(
+    message: ->(text: String, _marks: List[String]) { Extensions.Noted(text: text, names: []) },
+    fold: ->(_marks: List[String], _staying: List[LLM.Message]) { "" },
+    warnings: Permissions.project_problems(place.root).map { |w| "rules: #{w}" },
   )
 end
 

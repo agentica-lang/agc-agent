@@ -68,7 +68,7 @@ def with_project(rules: Approval.Rules, root: String, trusted: Bool) -> Result[A
 
   read = rules_of(path)
   if not read.ok?
-    Logger.warning("#{read.message}; its rules are ignored")
+    Logger.warning(ignored(read.message))
     return ok(rules)
   end
 
@@ -77,6 +77,17 @@ def with_project(rules: Approval.Rules, root: String, trusted: Bool) -> Result[A
   denies = project.all.select { |rule| rule.action == Spec.Verdict.Deny }
   opened = project.all.select { |rule| trusted and rule.action != Spec.Verdict.Deny }
   ok(Approval.Rules(all: opened + rules.all + denies))
+end
+
+## What the session in `root` says of a project file that does not read: it is ignored, all its rules.
+def project_problems(root: String) -> List[String]
+  path = "#{root}/#{PROJECT_FILE}"
+  return [] if not File.stat(path).ok?
+
+  case rules_of(path)
+    ok(_) -> []
+    error(e) -> [ignored(e.message)]
+  end
 end
 
 ## What an "always" answer would allow for a `bash` command in `root`; none for another tool or a command that
@@ -162,6 +173,8 @@ def user_file(read: Fn[String, Result[String]]) -> Result[UserFile]
     none -> ok(UserFile(path: "", file: RulesFile()))
   end
 end
+
+def ignored(problem: String) -> String = "#{problem}; its rules are ignored"
 
 def rules_of(path: String) -> Result[Approval.Rules] = parsed_rules(path, try file_of(path))
 
