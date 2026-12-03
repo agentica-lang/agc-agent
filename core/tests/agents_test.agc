@@ -12,7 +12,8 @@ ANSWER = "Hello! It's a pleasure to meet you."
 
 FAIL_STOP = "fail-stop"
 
-# `agent` with two tasks answers at once with both ids, and each child's answer wakes the parent, under its name.
+# `agent` with two tasks answers at once with both ids, and each child's answer wakes the parent, under its name and
+# with its id, so two children of one profile stay apart.
 def test_agent_with_two_tasks_wakes_the_parent_with_both_answers() -> Result[Void]
   replies = ["agent_two.sse", "text.sse", "text.sse", "text.sse", "text.sse"]
   H.using(H.Setup(replies: replies, approvals: false, max_rounds: some(1))) do |h|
@@ -21,9 +22,10 @@ def test_agent_with_two_tasks_wakes_the_parent_with_both_answers() -> Result[Voi
     _ = try H.send(h, parent, "Go.")
     a = try H.until(a, Protocol.EventKind.ToolFinished)
     H.close(a)
-    ids = (try H.tool_output(a)).split("\n")
+    ids = (try H.tool_output(a)).split("\n").map { |line| line.split(" ")[0] }
     try Test.eq(ids.size, 2)
-    texts = try H.until_history(h, parent, ["build (local/", "plan (local/"])
+    tags = ids.map { |id| "[subagent #{id}]" }
+    texts = try H.until_history(h, parent, ["build (local/", "plan (local/"] + tags)
     Test.assert(texts.include?("#{ANSWER}"), "the wakes carried no answer")
   end
 end

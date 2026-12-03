@@ -1190,11 +1190,15 @@ def wake_now(
     end
 
     text = "#{head(display, session.provider, session.model, reason)}\n#{body}"
-    # A retained child's answer names its stable id for `agent_list`, `agent_send` and `agent_delete`.
+    # The answer names its child's id for `agent_send` and `agent_delete`, since two children of one profile share
+    # a head; a retained child's id also stays for `agent_list` after a restart.
     kept: List[String] = host.retained.call().unwrap_or([])
+    tag = "subagent"
     if kept.include?(child)
-      text = "#{text}\n[retained as #{child}]"
+      tag = "retained as"
     end
+
+    text = "#{text}\n[#{tag} #{child}]"
 
     _ = host.send.call(own, text)
   end

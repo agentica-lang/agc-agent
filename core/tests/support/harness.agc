@@ -662,7 +662,7 @@ end
 ## join one message, so the texts are counted in the whole history; no event says that a wake was saved.
 def until_history(h: Harness, id: String, needles: List[String], times: Int = 1) -> Result[String]
   text = ""
-  for _i in 1..200
+  for _i in 1..100
     text = (try session(h, id)).history.map { |m| m.text }.join("\n")
     return ok(text) if needles.all? { |needle| text.split(needle).size - 1 >= times }
 
