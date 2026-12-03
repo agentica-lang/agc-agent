@@ -1705,7 +1705,8 @@ def host_of(at: Address[Msg], options: Config.Options, header: Store.Header) -> 
   Extensions.Host(
     create: ->(child: Extensions.NewChild) { child_created(at, options, header, child) },
     send: ->(id: String, text: String) { host_send(reach, id, text) },
-    stop: ->(id: String) { host_stop(reach, id) },
+    stop: ->(id: String) { host_stop(reach, id, none) },
+    stop_turn: some(->(id: String, turn: String) { host_stop(reach, id, some(turn)) }),
     delete: ->(id: String) { host_delete(reach, id) },
     snapshot: ->(id: String) { host_snapshot(reach, id) },
     watch: ->(id: String, names: List[String], handler: Fn[Extensions.Seen, Void]) {
@@ -1822,7 +1823,9 @@ def host_send(reach: Reach, id: String, text: String) -> Result[Protocol.Message
   SessionActor.send(child, text)
 end
 
-def host_stop(reach: Reach, id: String) -> Result[Bool] = SessionActor.stop(try child_at(reach, id), none)
+def host_stop(reach: Reach, id: String, turn: Optional[String]) -> Result[Bool]
+  SessionActor.stop(try child_at(reach, id), turn)
+end
 
 # A child's turn stops first: a session with a running turn is not deleted. An unloaded child is deleted directly
 # without loading its actor, so a retained child whose folder is gone can still be removed.

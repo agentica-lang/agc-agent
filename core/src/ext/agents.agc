@@ -936,6 +936,7 @@ def reconcile_async(
           # still-owed wake delivers it; the wake itself runs past the claim, never under the lock.
           case take_wake(locks, child, accepted, turns, wakes)
             some(_) ->
+              end_timer(saving, child, accepted)
               wake_now(host, own, child, names, saving, "ended")
               ok()
             none -> ok()
@@ -1020,7 +1021,7 @@ def run_async(
         end
 
         case reconciled
-          ok(_) -> time_turn(host, child, limits, turns, wakes, names, locks, saving)
+          ok(_) -> time_turn(host, child, limits, turns, waits, wakes, names, locks, saving)
           error(e) ->
             release_slots(resuming, slots)
             cleanup_started(host, started, turns, waits, wakes, names, saving)
@@ -1035,32 +1036,36 @@ def run_async(
 end
 
 # The timeout of the background turn a send just left tracked (none when it already ended, or when a waiter owns it):
-# past `limits.timeout_ms` that turn is stopped and wakes with the part of its answer there is. Only that turn: a
-# later turn of the child has its own timer, and a turn that ended in time leaves nothing for this one to stop.
+# past `limits.timeout_ms` that turn is stopped and wakes with the part of its answer there is. One timer per turn,
+# armed by the send that started it: a follow-up queued into the running turn keeps that turn's deadline, a later
+# turn has its own, and a turn that ends first ends its timer (`end_timer`). The timer belongs to the parent's turn
+# that ran the call, so a `/stop` of it ends the timer, as it stops the child's turn too.
 def time_turn(
   host: Spec.Host,
   child: String,
   limits: Limits,
   turns: ATS[String, String],
+  waits: ATS[String, Address[Heard]],
   wakes: ATS[String, String],
   names: ATS[String, String],
   locks: ATS[String, Bool],
   saving: Saving,
 ) -> Void
   turn = turns.get(child).unwrap_or("")
-  return if limits.timeout_ms <= 0 or turn.empty? or not wakes.get(child).ok?
+  return if limits.timeout_ms <= 0 or turn.empty? or not wakes.get(child).ok? or waits.get(child).ok?
 
-  _ = Task.spawn do timer(host, child, turn, limits, turns, wakes, names, locks, saving) end
+  _ = Task.spawn do timer(host, child, turn, limits, turns, waits, wakes, names, locks, saving) end
 end
 
-# Waits out `turn`'s timeout unless its end comes first (`end_timer`). A turn that ended before the timer was there
-# to be ended is no longer tracked, so the timer ends at once.
+# Waits out `turn`'s timeout unless its end comes first. A turn that already has a timer keeps it, and a turn that
+# ended before this timer was there to be ended is no longer tracked: either way this timer ends at once.
 def timer(
   host: Spec.Host,
   child: String,
   turn: String,
   limits: Limits,
   turns: ATS[String, String],
+  waits: ATS[String, Address[Heard]],
   wakes: ATS[String, String],
   names: ATS[String, String],
   locks: ATS[String, Bool],
@@ -1068,7 +1073,8 @@ def timer(
 ) -> Void
   key = timer_key(child, turn)
   ended: Channel[Bool] = Channel.new(1)
-  saving.timers.put(key, ended.address)
+  return if not saving.timers.put_new(key, ended.address)
+
   if turns.get(child).unwrap_or("") != turn
     saving.timers.delete(key)
     return
@@ -1077,12 +1083,13 @@ def timer(
   return if ended.recv(limits.timeout_ms).ok?
 
   saving.timers.delete(key)
-  timed_out(host, child, turn, limits, turns, wakes, names, locks, saving)
+  timed_out(host, child, turn, limits, turns, waits, wakes, names, locks, saving)
 end
 
 def timer_key(child: String, turn: String) -> String = "#{child}\n#{turn}"
 
-# Ends the timer of `turn`, or of every turn of `child` when `turn` is empty: its turn ended or is no longer owed.
+# Ends the timer of `turn`, or of every turn of `child` when `turn` is empty: its turn ended, a waiter owns it, or it
+# is no longer owed.
 def end_timer(saving: Saving, child: String, turn: String) -> Void
   keys = [timer_key(child, turn)]
   if turn.empty?
@@ -1099,33 +1106,55 @@ def end_timer(saving: Saving, child: String, turn: String) -> Void
   end
 end
 
-# The deadline of `turn`: when it still runs, whoever of this timer and the watcher claims its owed wake delivers
-# it, so it wakes once. The timer stops the turn first and names the timeout, or `ended` when the turn ended between.
+# The deadline of `turn`. A waiter that took the turn over owns it and its own deadline. Otherwise whoever of this
+# timer and the watcher claims the owed wake delivers it, so it wakes once: a turn still running is stopped (that
+# turn only) and wakes with the timeout, and a turn that already ended, whose finish never came, wakes as `ended`.
 def timed_out(
   host: Spec.Host,
   child: String,
   turn: String,
   limits: Limits,
   turns: ATS[String, String],
+  waits: ATS[String, Address[Heard]],
   wakes: ATS[String, String],
   names: ATS[String, String],
   locks: ATS[String, Bool],
   saving: Saving,
 ) -> Void
+  return if waits.get(child).ok?
+
   running = case host.snapshot.call(child)
-    ok(session) -> session.turn_id.unwrap_or("")
-    error(_) -> ""
+    ok(session) -> some(session.turn_id.unwrap_or(""))
+    error(_) -> none
   end
 
-  return if running != turn
+  for now in option_list(running)
+    return if not now.empty? and now != turn
 
-  for own in option_list(take_wake(locks, child, turn, turns, wakes))
-    reason = "ended"
-    if host.stop.call(child).unwrap_or(false)
-      reason = "timed out after #{limits.timeout_ms} ms"
+    for own in option_list(take_wake(locks, child, turn, turns, wakes))
+      reason = "ended"
+      if now == turn
+        reason = stopped_reason(host, child, turn, limits)
+      end
+
+      wake_now(host, own, child, names, saving, reason)
     end
+  end
+end
 
-    wake_now(host, own, child, names, saving, reason)
+# Stops `turn` alone, so a turn that started since is never stopped: the timeout, or `ended` when the turn ended
+# first, or the timeout with why the stop failed.
+def stopped_reason(host: Spec.Host, child: String, turn: String, limits: Limits) -> String
+  text = "timed out after #{limits.timeout_ms} ms"
+  stopped = case host.stop_turn
+    some(stop) -> stop.call(child, turn)
+    none -> host.stop.call(child)
+  end
+
+  case stopped
+    ok(true) -> text
+    ok(_) -> "ended"
+    error(e) -> "#{text}; the stop failed: #{e.message}"
   end
 end
 
@@ -1138,8 +1167,8 @@ end
 
 def capped(max: Int) -> String
   (
-    "at most #{max} subagents run at once of this session: start more after an answer wakes this session, or " +
-    "stop one with agent_stop"
+    "at most #{max} subagents run at once of this session: start more after a running one answers, or stop one " +
+    "with agent_stop"
   )
 end
 
@@ -1178,6 +1207,8 @@ def send_waiting(
   end
 
   waits.put(id, addr)
+  # The waiter owns the child's next answer and its own deadline: a background timer of the same turn ends.
+  end_timer(saving, id, "")
   sent = host.send.call(id, args.text)
   case sent
     error(e) ->
@@ -1302,7 +1333,7 @@ def send_async(
 
       case reconciled
         ok(_) ->
-          time_turn(host, id, limits, turns, wakes, names, locks, saving)
+          time_turn(host, id, limits, turns, waits, wakes, names, locks, saving)
           ok(id)
         error(e) -> error(e.message)
       end
@@ -1606,6 +1637,7 @@ def dispatch(
       _ = addr.send(Heard(id: child, turn_id: turn, reason: reason), 1000)
       forget_turn_if(turns, child, turn)
       waits.delete(child)
+      end_timer(saving, child, turn)
     error(_) ->
       # The async turn's wake: of this arm and the reconciling send racing the same finish, exactly one claims
       # the still-owed wake and delivers it, so a second event for the turn finds nothing and never wakes twice.
@@ -1817,7 +1849,9 @@ def prune_turns(
       ok(_) ->
         case wakes.get(id)
           ok(_) -> idle = idle.put(id, recorded)
-          error(_) -> forget_turn_if(turns, id, recorded)
+          error(_) ->
+            forget_turn_if(turns, id, recorded)
+            end_timer(saving, id, recorded)
         end
 
       error(e) if e.kind == Protocol.KIND_SESSION_NOT_FOUND -> forget_turn(turns, saving, id)

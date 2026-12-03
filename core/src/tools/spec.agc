@@ -46,6 +46,8 @@ struct Host
   create: Fn[NewChild, Result[String]]
   send: Fn[String, String, Result[Protocol.MessageAccepted]]
   stop: Fn[String, Result[Bool]]
+  ## Stops a child's turn only while it is that turn: `false` when it is over. None stops through `stop`.
+  stop_turn: Optional[Fn[String, String, Result[Bool]]] = none
   delete: Fn[String, Result[Void]]
   snapshot: Fn[String, Result[Protocol.Session]]
   watch: Fn[String, List[String], Fn[Seen, Void], Result[Void]]

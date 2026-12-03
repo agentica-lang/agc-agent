@@ -566,6 +566,12 @@ struct Immediate
   ctx: Spec.Context
 end
 
+struct TimingRig
+  rig: Immediate
+  stops: Channel[String]
+  running: ATS[String, String]
+end
+
 # The child whose tool call the events name.
 def child_of(a: H.Sub) -> Result[String]
   for seen in a.seen
@@ -1201,54 +1207,101 @@ def check_immediate_wake(setup: Immediate) -> Result[Void]
 end
 
 # `FINN_SUBAGENT_TIMEOUT_MS` stops a background child's turn: the one its send started, never a later one. A turn
-# that ends in time wakes once with its answer and its timer stops nothing; the next turn, still running at its own
-# deadline, is stopped and wakes once with the part of the answer there is, and its cancelled finish wakes nothing.
+# that ends in time wakes once with its answer; the next turn, still running at its own deadline, is stopped (that
+# turn only) and wakes once with the part of the answer there is, and its cancelled finish wakes nothing.
 def test_a_background_turn_times_out_and_only_that_turn() -> Result[Void]
-  handlers: Channel[Fn[Spec.Seen, Void]] = Channel.new(1)
-  woken: Channel[Woke] = Channel.new(4)
-  stops: Channel[String] = Channel.new(4)
-  running: ATS[String, String] = ATS.new()
-  setup = rig_on(handlers, woken, timing_host(handlers, woken, stops, running), 400)
-  start = try JSON.parse("{\"tasks\": [{\"prompt\": \"Say hi.\"}], \"wait\": false}")
-  try Test.eq(try setup.tools[0].run.call(setup.ctx, start), "child-1")
-  running.put("child-1", "")
-  fire_now(setup.handlers, "child-1", "turn-1")
-  first = try setup.woken.recv(5000)
+  setup = timing_rig(300)
+  try Test.eq(try setup.rig.tools[0].run.call(setup.rig.ctx, try start_input()), "child-1")
+  setup.running.put("child-1", "")
+  fire_now(setup.rig.handlers, "child-1", "turn-1")
+  first = try setup.rig.woken.recv(5000)
   try Test.assert(first.text.include?("build (local/m): end_turn"), "the first turn did not wake: #{first.text}")
-  Task.sleep(200)
-  again = try JSON.parse("{\"id\": \"child-1\", \"text\": \"Again.\", \"wait\": false}")
-  try Test.eq(try setup.tools[1].run.call(setup.ctx, again), "child-1")
-  # The first turn's timer fires now: its turn is over, so the running second turn goes on.
-  try Test.assert(not stops.recv(350).ok?, "the first turn's timer stopped the second turn")
-  try Test.eq(try stops.recv(5000), "turn-2")
-  timed = try setup.woken.recv(5000)
+  try Test.eq(try setup.rig.tools[1].run.call(setup.rig.ctx, try send_input(false)), "child-1")
+  try Test.eq(try setup.stops.recv(5000), "turn-2")
+  timed = try setup.rig.woken.recv(5000)
   try Test.eq(timed.id, "parent")
-  try Test.assert(timed.text.include?("build (local/m): timed out after 400 ms"), "no timeout wake: #{timed.text}")
+  try Test.assert(timed.text.include?("build (local/m): timed out after 300 ms"), "no timeout wake: #{timed.text}")
   try Test.assert(timed.text.include?(ANSWER), "the wake has no partial answer: #{timed.text}")
-  fire_now(setup.handlers, "child-1", "turn-2")
-  try Test.assert(not setup.woken.recv(200).ok?, "the stopped turn woke again")
-  try Test.assert(setup.turns.keys().empty?, "a turn is left behind")
-  Test.assert(setup.wakes.keys().empty?, "a wake is left behind")
+  fire_now(setup.rig.handlers, "child-1", "turn-2")
+  try Test.assert(not setup.rig.woken.recv(200).ok?, "the stopped turn woke again")
+  try Test.assert(setup.rig.turns.keys().empty?, "a turn is left behind")
+  Test.assert(setup.rig.wakes.keys().empty?, "a wake is left behind")
 end
 
 # A background start's own turn times out the same way: it is stopped and wakes once.
 def test_a_background_start_times_out() -> Result[Void]
+  setup = timing_rig(100)
+  try Test.eq(try setup.rig.tools[0].run.call(setup.rig.ctx, try start_input()), "child-1")
+  try Test.eq(try setup.stops.recv(5000), "turn-1")
+  timed = try setup.rig.woken.recv(5000)
+  try Test.assert(timed.text.include?("timed out after 100 ms"), "no timeout wake: #{timed.text}")
+  fire_now(setup.rig.handlers, "child-1", "turn-1")
+  Test.assert(not setup.rig.woken.recv(200).ok?, "the stopped turn woke again")
+end
+
+# A turn that ends before its deadline leaves no timer running, also when a follow-up was queued into it: the test
+# runner fails a test whose tasks still run when it returns, and the timeout here is far past the test.
+def test_a_turn_that_ends_in_time_leaves_no_timer() -> Result[Void]
+  setup = timing_rig(60_000)
+  try Test.eq(try setup.rig.tools[0].run.call(setup.rig.ctx, try start_input()), "child-1")
+  try Test.eq(try setup.rig.tools[1].run.call(setup.rig.ctx, try send_input(false)), "child-1")
+  setup.running.put("child-1", "")
+  fire_now(setup.rig.handlers, "child-1", "turn-1")
+  woke = try setup.rig.woken.recv(5000)
+  try Test.assert(woke.text.include?("end_turn"), "the turn did not wake: #{woke.text}")
+  # The ended timer exits on its next run, which the wake can come before.
+  Task.sleep(100)
+  Test.assert(setup.rig.wakes.keys().empty?, "a wake is left behind")
+end
+
+# A turn whose finish never comes still wakes once at its deadline, as `ended`, with nothing to stop.
+def test_a_lost_finish_wakes_at_the_deadline() -> Result[Void]
+  setup = timing_rig(100)
+  try Test.eq(try setup.rig.tools[0].run.call(setup.rig.ctx, try start_input()), "child-1")
+  setup.running.put("child-1", "")
+  woke = try setup.rig.woken.recv(5000)
+  try Test.assert(woke.text.include?("build (local/m): ended"), "the lost finish did not wake: #{woke.text}")
+  try Test.assert(not setup.stops.recv(0).ok?, "an ended turn was stopped")
+  Test.assert(not setup.rig.woken.recv(200).ok?, "it woke twice")
+end
+
+# A waited `agent_send` queued into a timed background turn takes it over: the waiter alone answers, at its own
+# deadline, and the background timer neither stops the turn nor wakes the session.
+def test_a_waited_send_takes_a_timed_background_turn_over() -> Result[Void]
+  setup = timing_rig(300)
+  try Test.eq(try setup.rig.tools[0].run.call(setup.rig.ctx, try start_input()), "child-1")
+  # Half the timeout in: the background deadline then falls inside the waited call, before its own.
+  Task.sleep(150)
+  send = setup.rig.tools[1]
+  ctx = setup.rig.ctx
+  waited = try send_input(true)
+  call = Task.spawn do send.run.call(ctx, waited) end
+  try Test.eq(try setup.stops.recv(5000), "any turn-1")
+  fire_now(setup.rig.handlers, "child-1", "turn-1")
+  answer = try Task.await(call)
+  try Test.assert(answer.include?("timed out after 300 ms"), "the waiter did not answer at its deadline: #{answer}")
+  try Test.assert(not setup.stops.recv(0).ok?, "the turn was stopped twice")
+  Test.assert(not setup.rig.woken.recv(300).ok?, "a background wake delivered the waited turn too")
+end
+
+def timing_rig(timeout_ms: Int) -> TimingRig
   handlers: Channel[Fn[Spec.Seen, Void]] = Channel.new(1)
   woken: Channel[Woke] = Channel.new(4)
   stops: Channel[String] = Channel.new(4)
   running: ATS[String, String] = ATS.new()
-  setup = rig_on(handlers, woken, timing_host(handlers, woken, stops, running), 100)
-  start = try JSON.parse("{\"tasks\": [{\"prompt\": \"Say hi.\"}], \"wait\": false}")
-  try Test.eq(try setup.tools[0].run.call(setup.ctx, start), "child-1")
-  try Test.eq(try stops.recv(5000), "turn-1")
-  timed = try setup.woken.recv(5000)
-  try Test.assert(timed.text.include?("timed out after 100 ms"), "no timeout wake: #{timed.text}")
-  fire_now(setup.handlers, "child-1", "turn-1")
-  Test.assert(not setup.woken.recv(200).ok?, "the stopped turn woke again")
+  rig = rig_on(handlers, woken, timing_host(handlers, woken, stops, running), timeout_ms)
+  TimingRig(rig: rig, stops: stops, running: running)
 end
 
-# A child whose turns run until a test finishes them or `stop` ends them: each send starts the next turn
-# (`turn-1`, `turn-2`, ...), and `stop` records the turn it stopped.
+def start_input() -> Result[JSON.Value] = JSON.parse("{\"tasks\": [{\"prompt\": \"Say hi.\"}], \"wait\": false}")
+
+def send_input(wait: Bool) -> Result[JSON.Value]
+  JSON.parse("{\"id\": \"child-1\", \"text\": \"Again.\", \"wait\": #{wait}}")
+end
+
+# A child whose turns run until a test finishes them or a stop ends them: a send to an idle child starts the next
+# turn (`turn-1`, `turn-2`, ...) and one to a busy child queues into its running turn, as a session does; a stop
+# records the turn it stopped, and a stop of a turn ends only that turn (a stop of whatever runs records `any`).
 def timing_host(
   handlers: Channel[Fn[Spec.Seen, Void]],
   woken: Channel[Woke],
@@ -1256,10 +1309,27 @@ def timing_host(
   running: ATS[String, String],
 ) -> Spec.Host
   sent: ATS[String, Int] = ATS.new()
+  stop = ->(id: String, turn: String) {
+    now = running.get(id).unwrap_or("")
+    return ok(false) if now.empty? or (not turn.empty? and now != turn)
+
+    running.put(id, "")
+    stopped = now
+    if turn.empty?
+      stopped = "any #{now}"
+    end
+
+    _ = stops.send(stopped, 1000)
+    ok(true)
+  }
+
   Spec.Host(
     create: ->(_child: Spec.NewChild) { ok("child-1") },
     send: ->(id: String, text: String) {
       if id == "child-1"
+        busy = running.get(id).unwrap_or("")
+        return ok(Protocol.MessageAccepted(turn_id: busy)) if not busy.empty?
+
         count = sent.get(id).unwrap_or(0) + 1
         sent.put(id, count)
         running.put(id, "turn-#{count}")
@@ -1269,14 +1339,8 @@ def timing_host(
       _ = woken.send(Woke(id: id, text: text), 1000)
       ok(Protocol.MessageAccepted(turn_id: "wake-turn"))
     },
-    stop: ->(id: String) {
-      turn = running.get(id).unwrap_or("")
-      return ok(false) if turn.empty?
-
-      running.put(id, "")
-      _ = stops.send(turn, 1000)
-      ok(true)
-    },
+    stop: ->(id: String) { stop.call(id, "") },
+    stop_turn: some(stop),
     delete: ->(_id: String) { ok() },
     snapshot: ->(id: String) {
       if id == "child-1"
