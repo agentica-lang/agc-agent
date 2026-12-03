@@ -27,7 +27,7 @@ Finn reads environment variables when the server starts, and a few JSON files. A
 | `approvals` | `true` makes a call of a [tool that asks](security.md#what-asks) wait for your answer, unless a rule allows it |
 | `permission` | the rules, in order: the last one that matches a call allows it, asks or denies it; a file rule covers the file tools, and a `read_file` rule also, best effort, the files that `cat`, `grep` and the like name in `bash` ([how they check bash](security.md#how-rules-check-bash)) |
 | `providers` | OpenAI-compatible APIs of your own ([Providers](providers.md#your-own-provider)) |
-| `require_trust` | `true` lets only the [trusted folders](#trusted-folders) load their own rules, skills, commands, profiles and MCP servers, and start worktrees; by default every folder does |
+| `require_trust` | `true` lets only the [trusted folders](#trusted-folders) load their own rules, skills, commands, profiles and MCP servers, and start worktrees; by default every folder does (read when the server starts: restart it after a change) |
 | `confine_files` | `true` keeps the file tools in the session folder; by default they reach any path ([The session folder](tools.md#the-session-folder)) |
 | `mouse` | `false` starts `finn` with the mouse reporting off (the server reads it when it starts: restart it after a change), so the terminal selects text with a plain drag; `/mouse` turns it on ([Copying text](cli.md#copying-text)) |
 | `clipboard`, `clipboard_command` | how `finn` copies a selection: `auto` (the default) picks tmux, a tool of the local display or OSC 52; `osc52`, `tmux` or `command` forces one, and `command` runs the program that `clipboard_command` lists, such as `["xclip", "-selection", "clipboard"]` ([Copying text](cli.md#copying-text)) |
@@ -70,7 +70,7 @@ By default every folder is trusted. A session reads what anyone who can write it
 
 A subagent's [managed worktree](tools.md#sub-agents) also starts only in a trusted repository.
 
-So a repository you clone and open runs its own MCP servers and loads its own instructions without asking. To stop that, set `"require_trust": true` in your config file, or `FINN_REQUIRE_TRUST=1` for the server (`0` turns it off over the file), and list the folders you trust in `FINN_TRUSTED_DIRS`, separated by `:`. Then only a session in one of them, or below, reads the list above, and a worktree starts only there. Restart the server after a change.
+So a repository you clone and open runs its own MCP servers and loads its own instructions without asking. To stop that, set `"require_trust": true` in your config file, or `FINN_REQUIRE_TRUST=1` for the server (`0` turns it off over the file), and list the folders you trust in `FINN_TRUSTED_DIRS`, separated by `:`. Then only a session in one of them, or below, reads the list above, and a worktree starts only there. Restart the server after a change. `FINN_TRUSTED_DIRS` alone limits nothing: when trust is not required, the server warns at start that it ignores the list.
 
 The deny rules of a project count everywhere.
 

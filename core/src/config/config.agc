@@ -11,9 +11,10 @@
 ## (`0` keeps HTTP/1.1 to the providers).
 ## Code mode is on unless `FINN_CODE_MODE=0` (`--no-codemode`); its Monty worker is `FINN_MONTY` (a trusted Monty 1.6.0
 ## binary: its hash is not checked), else the pinned one fetched at the first script into `$XDG_CACHE_HOME/finn` (else
-## `~/.cache/finn`, which must be private to the user). With neither for this platform, there is no code mode. Trust: every session folder is trusted, so its skills, commands, profiles, MCP servers and
-## rules count, unless `FINN_REQUIRE_TRUST=1` (or `require_trust` of the user's config file) limits that to the
-## folders of `FINN_TRUSTED_DIRS` (separated by `:`) and below. Approval rules: the user's config file (`FINN_CONFIG`, else
+## `~/.cache/finn`, which must be private to the user). With neither for this platform, there is no code mode.
+## Trust: every session folder is trusted, so its skills, commands, profiles, MCP servers and rules count, unless
+## `FINN_REQUIRE_TRUST=1` (or `require_trust` of the user's config file) limits that to the folders of
+## `FINN_TRUSTED_DIRS` (separated by `:`) and below.
 ## `$XDG_CONFIG_HOME/finn/config.json`, else `~/.config/finn/config.json`) and the project file `.finn/config.json`
 ## (`Permissions`); the deny rules always count, and a call no rule allows asks only when `FINN_APPROVALS=1`, or the
 ## user's file has `"approvals": true` and `FINN_APPROVALS` is not `0`. The user's file alone (never a project's) may
@@ -351,6 +352,8 @@ def from_env_with(
   end
 
   user_file = try settings(read)
+  required = try require_trust(read, user_file)
+  dirs = set(read, "FINN_TRUSTED_DIRS").unwrap_or("")
   ok(
     Options(
       state_dir: states,
@@ -364,7 +367,8 @@ def from_env_with(
         option_list(Chatgpt.refusal(chatgpt)) +
         stale +
         moved +
-        first.notes
+        first.notes +
+        ignored_trusted_dirs(required, dirs)
       ),
       login: some(login),
       model: set(read, "FINN_MODEL").unwrap_or(model),
@@ -388,7 +392,7 @@ def from_env_with(
       skill_user: first.skill_user,
       skill_project: first.skill_project,
       docs: docs_folder(read),
-      trusted: trusted_folders(try require_trust(read, user_file), set(read, "FINN_TRUSTED_DIRS").unwrap_or("")),
+      trusted: trusted_folders(required, dirs),
       files_command: first.files_command,
       confine_files: try confine_files(read, user_file),
       mouse: first.mouse,
@@ -711,6 +715,16 @@ def confine_files(read: Fn[String, Result[String]], found: UserFile) -> Result[B
     some(other) -> error("FINN_CONFINE_FILES must be 0 or 1, not #{other.inspect}")
     none -> flag(found, "confine_files", false)
   end
+end
+
+# A warning when `FINN_TRUSTED_DIRS` names folders but trust is not required, so the list limits nothing.
+def ignored_trusted_dirs(required: Bool, dirs: String) -> List[String]
+  return [] if required or trusted_folders(true, dirs).empty?
+
+  [
+    "FINN_TRUSTED_DIRS is ignored: every folder is trusted; FINN_REQUIRE_TRUST=1 (or \"require_trust\": true) " +
+    "limits trust to it",
+  ]
 end
 
 # `FINN_REQUIRE_TRUST` (0 or 1), else `require_trust` of the user's config file, else off.

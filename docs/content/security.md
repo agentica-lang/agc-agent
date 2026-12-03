@@ -18,7 +18,7 @@ So run Finn where a mistake costs little:
 - as a user that owns only the project;
 - with the approvals on, and read each call before you allow it.
 
-Every folder is trusted by default as well: a session loads its repository's own rules, skills, commands, profiles and MCP servers, which start programs. Set `require_trust` to load them only from the folders you list ([Trusted folders](config.md#trusted-folders)).
+Every folder is trusted by default as well: a session loads its repository's own rules, skills, commands, profiles and MCP servers, which start programs. Its `allow` rules let calls run without asking, and its profiles may replace `plan` and `build`. Set `require_trust` to load them only from the folders you list ([Trusted folders](config.md#trusted-folders)).
 
 ## Turn the approvals on
 
@@ -86,7 +86,7 @@ An [extension](extensions.md#prompts-and-events) that changes a call (`Core.Even
 - When no rule matches, the tool's default holds: with the approvals on, the tools of [What asks](#what-asks) ask and the others run.
 - **Deny rules count with the approvals on or off**, and no answer or mode allows what a rule denies. `ask` and `allow` rules count with the approvals on.
 - With the approvals off, a call that would ask runs, an unclear `bash` line too: only the deny rules count.
-- The rules come from your config file, then from the project's `.finn/config.json` ([Configuration](config.md)), whose rules come after yours. The project's `deny` rules always count; its `allow` and `ask` rules count only under a [trusted folder](config.md#trusted-folders).
+- The rules come from your config file, then from the project's `.finn/config.json` ([Configuration](config.md)), whose rules come after yours. The project's `deny` rules always count; its `allow` and `ask` rules count only under a [trusted folder](config.md#trusted-folders) (by default every folder).
 - A deny rule of `read_file` also denies `edit_file`, and hides the file from `glob`, `grep` and the `@` completion of `finn`. The rules of `read_file` also check, best effort, the files that `cat`, `head`, `tail`, `grep`, `wc`, `diff` and `cp` name in a `bash` command ([how](#how-rules-check-bash)). The rules of `edit_file` and `write_file` cover the file tools only.
 - An old config with `"allow"` or `"deny"` stops the start, and the message lists its rules as `"allow X"` and `"deny X"` for `permission`.
 - A rule with a space in its tool (`allow bash (git *)`) or a pattern over 256 characters is refused.

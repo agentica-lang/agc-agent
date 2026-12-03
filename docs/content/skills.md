@@ -16,7 +16,7 @@ By default Finn searches `~/.finn/skills/` and `.finn/skills/` in the session fo
 {"skills": {"user": ["~/.agents/skills", "~/.claude/skills"], "project": [".agents/skills"]}}
 ```
 
-User paths are absolute, `~/` paths, or relative to the home folder. Project paths are relative to the session folder and cannot contain `..`. Only the user's config can add them, and skills of the session folder count only when it is under a [trusted folder](config.md#trusted-folders). Loaded sessions apply changes from the next turn after `/reload`. A resumed session refreshes its saved catalog when the configured paths change and keeps the catalog from its last successful reload across restarts.
+User paths are absolute, `~/` paths, or relative to the home folder. Project paths are relative to the session folder and cannot contain `..`. Only the user's config can add them, and skills of the session folder count only when it is under a [trusted folder](config.md#trusted-folders) (by default every folder). Loaded sessions apply changes from the next turn after `/reload`. A resumed session refreshes its saved catalog when the configured paths change and keeps the catalog from its last successful reload across restarts.
 
 The first time Finn resumes a session saved by an older version, it reads the current project instructions and saves the generated catalog separately from them.
 

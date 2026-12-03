@@ -296,7 +296,9 @@ end
 def project_warnings(place: Extensions.Place, project_servers: Fn[String, Result[McpTools.Found]]) -> List[String]
   file = McpTools.project_file(place.root)
   return [] if file.empty?
-  return ["mcp: #{file} is ignored: the folder is not in FINN_TRUSTED_DIRS"] if not place.trusted
+  if not place.trusted
+    return ["mcp: #{file} is ignored: require_trust is on and the folder is not in FINN_TRUSTED_DIRS"]
+  end
 
   case project_servers.call(place.root)
     ok(found) -> found.warnings.map { |warning| "mcp: #{warning}" }

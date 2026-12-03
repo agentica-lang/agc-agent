@@ -7,8 +7,8 @@
 ## project profile. A worktree isolates the Git changes, not the operating system access: the child's commands run as
 ## the server's user and reach what that user reaches.
 ##
-## A managed worktree starts only in a repository the workspace explicitly trusts (`FINN_TRUSTED_DIRS` covers the
-## repository's top folder): a checkout can run what the repository carries, so an untrusted repository never allocates
+## A managed worktree starts only in a repository the trusted folders cover (`Config.trusted_folders`: every folder
+## unless trust is required, then those of `FINN_TRUSTED_DIRS`): a checkout can run what the repository carries, so an untrusted repository never allocates
 ## one, and a child never gains trust its parent lacks. A relative `cwd` resolves against the parent's folder, never
 ## against the server's own working directory. Git runs with the ambient configuration shut out (its global and system
 ## files ignored, hooks and the filesystem monitor disabled, `LC_ALL=C`) and with no shell; a repository that defines

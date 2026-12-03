@@ -379,6 +379,8 @@ def test_the_trusted_folders_are_every_folder_unless_trust_is_required() -> Resu
   odd = Config.from_env(->(n) { located({"FINN_REQUIRE_TRUST": "yes"}, n) })
   _ = Path.remove(dir)
   try Test.eq([bare.trusted, over.trusted, from_file.trusted], [["/"], ["/"], ["/c"]])
+  ignored = ->(o: Config.Options) { o.warnings.any? { |w| w.start_with?("FINN_TRUSTED_DIRS is ignored") } }
+  try Test.eq([ignored.call(bare), ignored.call(over), ignored.call(from_file)], [true, false, false])
   try Test.eq(odd.ok?, false)
   for value in ["", ":"]
     unset = try Config.from_env(->(name) { required_env(name, value) })
@@ -394,6 +396,25 @@ def required_env(name: String, dirs: String) -> Result[String]
   return ok("1") if name == "FINN_REQUIRE_TRUST"
 
   trusted_env(name, dirs)
+end
+
+# The pages of Finn's own docs are `docs/content` of the install that `FINN_HOME` names; none when it is unset
+# or empty.
+def test_the_docs_folder_comes_from_finn_home() -> Result[Void]
+  for value in ["", "-"]
+    unset = try Config.from_env(->(name) { home_env(name, value) })
+    try Test.eq(unset.docs, "")
+  end
+
+  set = try Config.from_env(->(name) { home_env(name, "/opt/finn") })
+  Test.eq(set.docs, "/opt/finn/docs/content")
+end
+
+def home_env(name: String, home: String) -> Result[String]
+  return ok(home) if name == "FINN_HOME" and home != "-"
+  return error("not set") if name == "FINN_HOME"
+
+  env(name, "")
 end
 
 def trusted_env(name: String, dirs: String) -> Result[String]
