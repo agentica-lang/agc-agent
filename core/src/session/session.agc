@@ -844,7 +844,6 @@ def open_session(
   end
 
   turns: ATS[String, String] = ATS.new()
-  waits: ATS[String, Address[Agents.Heard]] = ATS.new()
   wakes: ATS[String, String] = ATS.new()
   names: ATS[String, String] = ATS.new()
   locks: ATS[String, Bool] = ATS.new()
@@ -889,7 +888,6 @@ def open_session(
       model,
       parent,
       turns,
-      waits,
       wakes,
       names,
       locks,
@@ -957,7 +955,6 @@ def read(options: Config.Options, listed: Entry, at: Address[Msg]) -> Result[Loa
 
   provider = saved.header.provider.unwrap_or(provider_of_api(options, saved.header.api))
   turns: ATS[String, String] = ATS.new()
-  waits: ATS[String, Address[Agents.Heard]] = ATS.new()
   wakes: ATS[String, String] = ATS.new()
   names: ATS[String, String] = ATS.new()
   locks: ATS[String, Bool] = ATS.new()
@@ -978,7 +975,6 @@ def read(options: Config.Options, listed: Entry, at: Address[Msg]) -> Result[Loa
       saved.header.model,
       saved.header.parent,
       turns,
-      waits,
       wakes,
       names,
       locks,
@@ -1517,7 +1513,6 @@ def agents_late(
   model: String,
   parent: Optional[String],
   turns: ATS[String, String],
-  waits: ATS[String, Address[Agents.Heard]],
   wakes: ATS[String, String],
   names: ATS[String, String],
   locks: ATS[String, Bool],
@@ -1531,7 +1526,7 @@ def agents_late(
   roster = -> { agent_roster(options, root, provider, model) }
   limits = Agents.Limits(max: options.subagents_max, timeout_ms: options.subagent_timeout_ms)
   with_agents = ->(_root: String) {
-    Agents.tools(roster, limits, turns, waits, wakes, names, locks, saving, options.trusted, some(resuming))
+    Agents.tools(roster, limits, turns, wakes, names, locks, saving, options.trusted, some(resuming))
   }
 
   case existing

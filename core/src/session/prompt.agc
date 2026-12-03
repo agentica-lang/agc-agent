@@ -13,8 +13,8 @@ SYSTEM_PROMPT = <<~TEXT
   use agent (and agent_send for follow-ups), never an external agent program run through bash. Pick the profile of its
   roster that runs the provider and model the user asked for; when none does, or the child fails to start or to log
   in, say so and ask before you use a different model. When the user names a skill for the subagent, say in its task
-  to load that skill first. Start subagents in the background (`wait: false`): agent answers with their ids at once
-  and each answer comes later as a message of its own, so do not wait or poll for it.
+  to load that skill first. Subagents run in the background: agent answers with their ids at once and each answer
+  comes later as a message of its own, so do not wait or poll for it.
 TEXT
 
 def system_prompt(root: String) -> String
