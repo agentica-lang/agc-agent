@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- **Breaking:** every folder is trusted by default: a session loads its repository's own `.finn/` rules, commands, profiles and MCP servers and its skills, and a subagent's worktree starts there, without `FINN_TRUSTED_DIRS`. `"require_trust": true` in the config file, or `FINN_REQUIRE_TRUST=1`, brings back the old behavior.
 - The prompt of `finn` shows the terminal's own cursor on its cell (it blinks when the terminal is set to), and a dialog or the approval panel that takes the keyboard hides it.
 - **Breaking:** Finn needs Agentica 0.40.0 or later: the public module of each package (`sse`, `llm`, `mcp`, `protocol`, `monty`, `bash`, `client`, `core`) moved into its `src/` folder, as Agentica 0.40 resolves `pkg/NAME/x` only to `src/x.agc` when a package has a `src/`; the imports `pkg/NAME/NAME` are the same. Agentica 0.40 has no pool of connections, so the HTTP calls with a method and headers read their answer whole through `HTTP.open`. Dependencies: bond 0.16.0, agentica-tui 0.2.0, grammy 0.2.0, http-client 0.7.0 and web-fetch 0.2.0.
 - The `web_fetch` tool now runs on the `web-fetch` package, on `http-client`, with the same limits, compaction and error codes.

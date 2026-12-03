@@ -142,6 +142,8 @@ struct Setup
   ## the test's folder itself when none) are trusted.
   skills: Bool = false
   trust: Optional[List[String]] = none
+  ## The server's default over `trust`: trust is not required, so every folder is trusted.
+  trust_all: Bool = false
   ## Finn's own documentation pages are the folder `docs` of the test's folder (the built-in skill `finn`).
   docs: Bool = false
   ## The user's config folder is `config/finn` of the test's folder (`XDG_CONFIG_HOME`), with its profiles and commands.
@@ -499,6 +501,7 @@ def docs_folder(setup: Setup, base: String) -> String
 end
 
 def skills_trusted(setup: Setup, base: String) -> List[String]
+  return Config.trusted_folders(false, "") if setup.trust_all
   return [] if not setup.skills
 
   setup.trust.unwrap_or(["."]).map { |dir| "#{base}/#{dir}" }

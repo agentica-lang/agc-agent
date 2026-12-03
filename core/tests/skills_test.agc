@@ -204,19 +204,32 @@ def test_project_skills_need_a_trusted_folder() -> Result[Void]
   ok()
 end
 
+# By default trust is not required: a folder in no trusted folder loads its own skills.
+def test_project_skills_load_when_trust_is_not_required() -> Result[Void]
+  H.using(H.Setup(replies: ["text.sse"], skills: true, trust_all: true)) do |h|
+    try write("#{h.work}/.agents/skills/lint/SKILL.md", LINT_PROJECT)
+    Test.assert((try first_system(h)).include?("<name>lint</name>"), "the project skill did not load")
+  end
+end
+
 def trusted_case(trust: List[String], expected: Bool) -> Result[Void]
   H.using(H.Setup(replies: ["text.sse"], skills: true, trust: some(trust))) do |h|
     try write("#{h.work}/.agents/skills/lint/SKILL.md", LINT_PROJECT)
     try link(h.work, "#{h.base}/work-link")
-    id = try H.new_session(h)
-    a = try H.subscribe(h, id)
-    _ = try H.send(h, id, "Hi.")
-    a = try H.until(a, Protocol.EventKind.TurnFinished)
-    H.close(a)
-    first = try JSON.parse((try H.next_request(h)).body)
-    system = try JSON.string(try JSON.get(try JSON.at(try JSON.get(first, "messages"), 0), "content"))
+    system = try first_system(h)
     Test.eq("#{trust} #{system.include?("<name>lint</name>")}", "#{trust} #{expected}")
   end
+end
+
+# The system prompt of the first request of a new session that says hi.
+def first_system(h: H.Harness) -> Result[String]
+  id = try H.new_session(h)
+  a = try H.subscribe(h, id)
+  _ = try H.send(h, id, "Hi.")
+  a = try H.until(a, Protocol.EventKind.TurnFinished)
+  H.close(a)
+  first = try JSON.parse((try H.next_request(h)).body)
+  JSON.string(try JSON.get(try JSON.at(try JSON.get(first, "messages"), 0), "content"))
 end
 
 def test_discovery_skips_what_it_cannot_use_with_a_warning() -> Result[Void]

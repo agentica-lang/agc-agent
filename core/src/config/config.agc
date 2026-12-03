@@ -11,8 +11,9 @@
 ## (`0` keeps HTTP/1.1 to the providers).
 ## Code mode is on unless `FINN_CODE_MODE=0` (`--no-codemode`); its Monty worker is `FINN_MONTY` (a trusted Monty 1.6.0
 ## binary: its hash is not checked), else the pinned one fetched at the first script into `$XDG_CACHE_HOME/finn` (else
-## `~/.cache/finn`, which must be private to the user). With neither for this platform, there is no code mode. Skills: those of the home folder always, those of a session folder only under a folder of
-## `FINN_TRUSTED_DIRS` (separated by `:`). Approval rules: the user's config file (`FINN_CONFIG`, else
+## `~/.cache/finn`, which must be private to the user). With neither for this platform, there is no code mode. Trust: every session folder is trusted, so its skills, commands, profiles, MCP servers and
+## rules count, unless `FINN_REQUIRE_TRUST=1` (or `require_trust` of the user's config file) limits that to the
+## folders of `FINN_TRUSTED_DIRS` (separated by `:`) and below. Approval rules: the user's config file (`FINN_CONFIG`, else
 ## `$XDG_CONFIG_HOME/finn/config.json`, else `~/.config/finn/config.json`) and the project file `.finn/config.json`
 ## (`Permissions`); the deny rules always count, and a call no rule allows asks only when `FINN_APPROVALS=1`, or the
 ## user's file has `"approvals": true` and `FINN_APPROVALS` is not `0`. The user's file alone (never a project's) may
@@ -67,6 +68,8 @@ WAKES_MAX = 100
 NO_CODE_MODE = "finn --no-codemode (or FINN_CODE_MODE=0) turns code mode off"
 ## How long a failed fetch of the worker is given again without a new try.
 FAILED_FETCH_MS = 600_000
+## The folder every other is in: the one trusted folder when trust is not required.
+EVERY_FOLDER = "/"
 
 struct Options
   state_dir: String
@@ -142,7 +145,8 @@ struct Options
   skill_project: List[String] = []
   ## The folder of Finn's own documentation pages, which the built-in skill `finn` reads in place; empty for none.
   docs: String = ""
-  ## The folders whose sessions load the skills of their own folder: a project's skills are its instructions.
+  ## The folders whose sessions load the skills, commands, profiles, MCP servers and rules of their own folder: a
+  ## project's files are its instructions. `trusted_folders` makes it every folder unless trust is required.
   trusted: List[String] = []
   ## The program and arguments that list the files for `@`, from the user's config only; empty for the built-in walk.
   files_command: List[String] = []
@@ -384,7 +388,7 @@ def from_env_with(
       skill_user: first.skill_user,
       skill_project: first.skill_project,
       docs: docs_folder(read),
-      trusted: set(read, "FINN_TRUSTED_DIRS").unwrap_or("").split(":").select { |dir| dir != "" },
+      trusted: trusted_folders(try require_trust(read, user_file), set(read, "FINN_TRUSTED_DIRS").unwrap_or("")),
       files_command: first.files_command,
       confine_files: try confine_files(read, user_file),
       mouse: first.mouse,
@@ -612,6 +616,13 @@ end
 
 def data_dir(read: Fn[String, Result[String]]) -> Result[String] = folder(read, DATA_DIR_ENV, "XDG_DATA_HOME", "share")
 
+## The trusted folders: those of `dirs` (separated by `:`) when trust is `required`, else every folder.
+def trusted_folders(required: Bool, dirs: String) -> List[String]
+  return [EVERY_FOLDER] if not required
+
+  dirs.split(":").select { |dir| dir != "" }
+end
+
 private
 
 CLIPBOARDS = ["auto", "osc52", "tmux", "command"]
@@ -699,6 +710,16 @@ def confine_files(read: Fn[String, Result[String]], found: UserFile) -> Result[B
     some("0") -> ok(false)
     some(other) -> error("FINN_CONFINE_FILES must be 0 or 1, not #{other.inspect}")
     none -> flag(found, "confine_files", false)
+  end
+end
+
+# `FINN_REQUIRE_TRUST` (0 or 1), else `require_trust` of the user's config file, else off.
+def require_trust(read: Fn[String, Result[String]], found: UserFile) -> Result[Bool]
+  case set(read, "FINN_REQUIRE_TRUST")
+    some("1") -> ok(true)
+    some("0") -> ok(false)
+    some(other) -> error("FINN_REQUIRE_TRUST must be 0 or 1, not #{other.inspect}")
+    none -> flag(found, "require_trust", false)
   end
 end
 

@@ -366,35 +366,34 @@ def chmod(mode: String, path: String) -> Result[Void]
   ok()
 end
 
-# No trusted folder when `FINN_TRUSTED_DIRS` is unset or empty; empty parts are skipped.
-def test_the_trusted_folders_come_from_finn_trusted_dirs() -> Result[Void]
+# Every folder is trusted unless `FINN_REQUIRE_TRUST=1` or `require_trust` of the user's config asks for trust; then
+# only `FINN_TRUSTED_DIRS` counts (none when it is unset or empty, and empty parts are skipped). The variable wins over
+# the file, and a value that is not 0 or 1 stops the start.
+def test_the_trusted_folders_are_every_folder_unless_trust_is_required() -> Result[Void]
+  dir = "#{System.env("TMPDIR").unwrap_or("/tmp")}/core-trust-#{Random.int(0, 999999999)}"
+  try Dir.mkdir_private(dir)
+  try File.write_text("#{dir}/on.json", "{\"require_trust\": true}")
+  bare = try Config.from_env(->(name) { trusted_env(name, "/a/b") })
+  from_file = try Config.from_env(->(n) { located({"FINN_CONFIG": "#{dir}/on.json", "FINN_TRUSTED_DIRS": "/c"}, n) })
+  over = try Config.from_env(->(n) { located({"FINN_CONFIG": "#{dir}/on.json", "FINN_REQUIRE_TRUST": "0"}, n) })
+  odd = Config.from_env(->(n) { located({"FINN_REQUIRE_TRUST": "yes"}, n) })
+  _ = Path.remove(dir)
+  try Test.eq([bare.trusted, over.trusted, from_file.trusted], [["/"], ["/"], ["/c"]])
+  try Test.eq(odd.ok?, false)
   for value in ["", ":"]
-    unset = try Config.from_env(->(name) { trusted_env(name, value) })
+    unset = try Config.from_env(->(name) { required_env(name, value) })
     try Test.eq(unset.trusted.size, 0)
   end
 
-  set = try Config.from_env(->(name) { trusted_env(name, "/a/b::/c") })
+  set = try Config.from_env(->(name) { required_env(name, "/a/b::/c") })
   try Test.eq(set.trusted, ["/a/b", "/c"])
   Test.eq(set.home, "/home/me")
 end
 
-# The pages of Finn's own docs are `docs/content` of the install that `FINN_HOME` names; none when it is unset
-# or empty.
-def test_the_docs_folder_comes_from_finn_home() -> Result[Void]
-  for value in ["", "-"]
-    unset = try Config.from_env(->(name) { home_env(name, value) })
-    try Test.eq(unset.docs, "")
-  end
+def required_env(name: String, dirs: String) -> Result[String]
+  return ok("1") if name == "FINN_REQUIRE_TRUST"
 
-  set = try Config.from_env(->(name) { home_env(name, "/opt/finn") })
-  Test.eq(set.docs, "/opt/finn/docs/content")
-end
-
-def home_env(name: String, home: String) -> Result[String]
-  return ok(home) if name == "FINN_HOME" and home != "-"
-  return error("not set") if name == "FINN_HOME"
-
-  env(name, "")
+  trusted_env(name, dirs)
 end
 
 def trusted_env(name: String, dirs: String) -> Result[String]

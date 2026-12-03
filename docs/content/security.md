@@ -18,6 +18,8 @@ So run Finn where a mistake costs little:
 - as a user that owns only the project;
 - with the approvals on, and read each call before you allow it.
 
+Every folder is trusted by default as well: a session loads its repository's own rules, skills, commands, profiles and MCP servers, which start programs. Set `require_trust` to load them only from the folders you list ([Trusted folders](config.md#trusted-folders)).
+
 ## Turn the approvals on
 
 Any of these:

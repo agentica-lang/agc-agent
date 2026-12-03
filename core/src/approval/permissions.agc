@@ -4,7 +4,7 @@
 ## config file (`FINN_CONFIG`, else `$XDG_CONFIG_HOME/finn/config.json`, else `~/.config/finn/config.json`),
 ## `{"approvals": true, "permission": [...]}` in the syntax of `Approval`, whose `approvals` turns the asking on
 ## (`FINN_APPROVALS` wins over it); and the project file `.finn/config.json` of the session folder, whose rules count
-## in a folder of `FINN_TRUSTED_DIRS` (`:` between folders) and elsewhere only its deny rules, since anyone who writes
+## in a trusted folder (`Config.trusted_folders`) and elsewhere only its deny rules, since anyone who writes
 ## the project can write them. Its `approvals` is not read: a project cannot change the mode. The deny rules count with
 ## the asking off too.
 ##

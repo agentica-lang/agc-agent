@@ -214,30 +214,42 @@ def test_only_plain_refs_start_a_worktree() -> Result[Void]
   ok()
 end
 
-# A managed worktree starts only in an explicitly trusted repository: without trust the child fails and leaves no
-# worktree, branch or directory behind.
-def test_a_worktree_starts_only_in_a_trusted_repository() -> Result[Void]
-  calls: Channel[Core.Call] = Channel.new(4)
-  replies = ["spawn.sse", "text.sse"]
-  setup = H.Setup(replies: replies, registry: some(with_spawn(calls)), approvals: false)
-  H.using(setup) do |h|
-    try init_repo(h.work)
-    parent = try H.new_session(h)
-    a = try H.subscribe(h, parent)
-    _ = try H.send(h, parent, "Go.")
-    a = try H.until(a, Protocol.EventKind.TurnFinished)
-    H.close(a)
-    host = try host_of(calls)
-    before_branches = try git(h.work, ["branch", "--list"])
-    case host.create.call(Core.NewChild(worktree: some(Spec.Worktree())))
-      ok(_) -> return error("a worktree started in a repository that is not trusted")
-      error(e) -> try Test.assert(e.message.include?("not trusted"), "unexpected refusal: #{e.message}")
-    end
+# By default trust is not required and a managed worktree starts in any repository. When it is required, it starts
+# only in an explicitly trusted one: without trust the child fails and leaves no worktree, branch or directory behind.
+def test_a_worktree_needs_a_trusted_repository_only_when_trust_is_required() -> Result[Void]
+  for trust_all in [true, false]
+    calls: Channel[Core.Call] = Channel.new(4)
+    replies = ["spawn.sse", "text.sse"]
+    setup = H.Setup(replies: replies, registry: some(with_spawn(calls)), approvals: false, trust_all: trust_all)
+    try H.using(setup) do |h|
+      try init_repo(h.work)
+      parent = try H.new_session(h)
+      a = try H.subscribe(h, parent)
+      _ = try H.send(h, parent, "Go.")
+      a = try H.until(a, Protocol.EventKind.TurnFinished)
+      H.close(a)
+      host = try host_of(calls)
+      before_branches = try git(h.work, ["branch", "--list"])
+      started = host.create.call(Core.NewChild(worktree: some(Spec.Worktree())))
+      if trust_all
+        child = try started
+        root = (try host.snapshot.call(child)).cwd
+        try Test.assert(root.start_with?("#{h.work}/.finn/worktrees/"), "no worktree: #{root}")
+        return ok()
+      end
 
-    try Test.eq(try git(h.work, ["branch", "--list"]), before_branches)
-    try Test.assert(not File.lstat("#{h.work}/.finn").ok?, "an untrusted child allocated #{h.work}/.finn")
-    ok()
+      case started
+        ok(_) -> return error("a worktree started in a repository that is not trusted")
+        error(e) -> try Test.assert(e.message.include?("not trusted"), "unexpected refusal: #{e.message}")
+      end
+
+      try Test.eq(try git(h.work, ["branch", "--list"]), before_branches)
+      try Test.assert(not File.lstat("#{h.work}/.finn").ok?, "an untrusted child allocated #{h.work}/.finn")
+      ok()
+    end
   end
+
+  ok()
 end
 
 # A confined parent keeps a confined child: the child inherits the parent's effective confinement at creation (a
