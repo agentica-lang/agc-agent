@@ -557,7 +557,7 @@ end
 
 def followup_respects_subagents_max_cap(retain: Bool) -> Result[Void]
   calls: Channel[Core.Call] = Channel.new(4)
-  replies = ["spawn.sse", "text.sse", "text.sse@hold", "text.sse", "text.sse"]
+  replies = ["spawn.sse", "text.sse", "text.sse@hold", "text.sse", "text.sse", "text.sse", "text.sse"]
   setup = H.Setup(replies: replies, registry: some(with_spawn(calls)), approvals: false, max_rounds: some(1))
   H.using(setup) do |h|
     parent = try H.new_session(h)
@@ -572,6 +572,9 @@ def followup_respects_subagents_max_cap(retain: Bool) -> Result[Void]
     refused = tools.send.run.call(ctx, try JSON.parse("{\"id\": \"#{idle_child}\", \"text\": \"Resume.\"}"))
     try Test.assert(not refused.ok?, "capped resume succeeded: #{refused}")
     try Test.assert(message_of(refused).include?("at most 1 subagents"), "unexpected cap message: #{refused}")
+    # A follow-up that joins the running turn takes no slot.
+    joined = tools.send.run.call(ctx, try JSON.parse("{\"id\": \"#{running_child}\", \"text\": \"Also.\"}"))
+    try Test.eq(joined, ok(running_child))
     # Release the running child, wait for it to finish, then resume succeeds.
     c = try H.subscribe(h, running_child)
     p = try H.subscribe(h, parent)
