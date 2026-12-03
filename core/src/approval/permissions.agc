@@ -1,8 +1,8 @@
 ## Where the approval rules come from, and what a session allowed while it runs.
 ##
-## Where the approval rules come from, in their order (the last that matches wins): `Approval.DEFAULTS`; the `allow`
-## and `ask` rules of the project file `.finn/config.json` of the session folder, only in a trusted folder
-## (`Config.trusted_folders`), since anyone who writes the project can write them; Finn's denies of its own key files;
+## Where the approval rules come from, in their order (the last that matches wins): the `allow` and `ask` rules of the
+## project file `.finn/config.json` of the session folder, only in a trusted folder (`Config.trusted_folders`), since
+## anyone who writes the project can write them; `Approval.DEFAULTS`; Finn's denies of its own key files;
 ## the user's config file (`FINN_CONFIG`, else `$XDG_CONFIG_HOME/finn/config.json`, else `~/.config/finn/config.json`),
 ## `{"approvals": true, "permission": [...]}` in the syntax of `Approval`, whose `approvals` turns the asking on
 ## (`FINN_APPROVALS` wins over it); and the project's deny rules, which only refuse more. A project's `approvals` is
@@ -61,21 +61,19 @@ end
 
 ## `rules` with those of the project file of `root` around them: its `allow` and `ask` rules (only when `root` is
 ## `trusted`) before them, so that none wins over a rule of `rules`, and its deny rules after them, which can only
-## refuse more. A broken file in a folder that is not trusted is ignored with a warning, so a repository cannot stop
-## its sessions.
+## refuse more. A broken file is ignored with a warning, so a repository cannot stop its sessions.
 def with_project(rules: Approval.Rules, root: String, trusted: Bool) -> Result[Approval.Rules]
   path = "#{root}/#{PROJECT_FILE}"
   return ok(rules) if not File.stat(path).ok?
 
   read = rules_of(path)
-  case read
-    error(e) if not trusted ->
-      Logger.warning("#{e.message}; its rules are ignored")
-      return ok(rules)
-    _ -> nil
+  if not read.ok?
+    Logger.warning("#{read.message}; its rules are ignored")
+    return ok(rules)
   end
 
   project = try read
+
   denies = project.all.select { |rule| rule.action == Spec.Verdict.Deny }
   opened = project.all.select { |rule| trusted and rule.action != Spec.Verdict.Deny }
   ok(Approval.Rules(all: opened + rules.all + denies))

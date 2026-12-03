@@ -47,9 +47,10 @@ USAGE = <<~TEXT
   or "approvals": true in the user's config file, turns them on; FINN_APPROVALS=0 keeps them off over the file, and a
   project file cannot change them. The deny rules always count; the asks, the answers and accept_edits only with the
   approvals on. The rules {"permission": ["ask bash(*)", "allow bash(git *)", "deny read_file(*.pem)"]} come from
-  FINN_CONFIG, else $XDG_CONFIG_HOME/finn/config.json, else ~/.config/finn/config.json, then from .finn/config.json of
-  the session folder (all of them in a trusted folder, else only its deny rules); the last rule that
-  matches wins, and reads of .env files ask by default. An answer may allow the same call (allow_session), what
+  FINN_CONFIG, else $XDG_CONFIG_HOME/finn/config.json, else ~/.config/finn/config.json, and from .finn/config.json of
+  the session folder: its allow and ask rules (in a trusted folder only) before the defaults, Finn's denies of its key
+  files and the user's rules, its deny rules after them; the last rule that matches wins, and reads of .env files ask
+  by default. An answer may allow the same call (allow_session), what
   "always" allows (the first words of each bash command, allow_prefix) or the whole tool (allow_tool) for the session,
   until the server restarts; PATCH {"accept_edits": true} runs the edits of files without asking. None of them reaches
   into .git/ or past a deny rule. A bash rule matches each command of the line (best effort, not a sandbox), and a file

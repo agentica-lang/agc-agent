@@ -80,8 +80,9 @@ def test_a_project_file_denies_anywhere_and_allows_only_when_trusted() -> Result
     trusted = try Permissions.with_project(base, h.work, true)
     try Test.eq([untrusted.all.size, trusted.all.size], [1, 3])
     try File.write_text("#{h.work}/.finn/config.json", "{\"permission\": [\"npm test\"]}")
+    # A broken file never stops a session, trusted or not.
     try Test.eq(Permissions.with_project(base, h.work, false), ok(base))
-    Test.eq(Permissions.with_project(base, h.work, true).ok?, false)
+    Test.eq(Permissions.with_project(base, h.work, true), ok(base))
   end
 end
 
@@ -187,8 +188,9 @@ def test_a_deny_rule_after_an_allow_rule_wins_for_bash() -> Result[Void]
   ok()
 end
 
-# A trusted project's `allow` and `ask` rules come before Finn's denies of its key files and the user's rules, and its
-# deny rules after them: a project never wins over either, while the user's own order still holds (a later `allow`
+# A trusted project's `allow` and `ask` rules come before the defaults, Finn's denies of its key files and the user's
+# rules, and its deny rules after them: a project never wins over them, while the user's own order still holds (a
+# later `allow`
 # lifts an earlier deny, and the key files too).
 def test_a_trusted_project_never_wins_over_finn_or_the_user() -> Result[Void]
   root = try Path.real(System.env("TMPDIR").unwrap_or("/tmp"))
@@ -206,16 +208,16 @@ def test_a_trusted_project_never_wins_over_finn_or_the_user() -> Result[Void]
   shown: List[List[Tools.Verdict]] = []
   for user in [narrowed, lifted]
     a = try Extension.open(Approval.Rules(all: finn + user.all), dir, true, true)
-    read = Extension.verdict(a, ctx, "read_file", JSON.from({"path": "finn/auth.json"}))
-    shown = shown.push(["git status", "ls", "rm x"].map { |c| bash_verdict(a, ctx, c) } + [read])
+    reads = ["finn/auth.json", ".env"].map { |path| Extension.verdict(a, ctx, "read_file", JSON.from({"path": path})) }
+    shown = shown.push(["git status", "ls", "rm x"].map { |c| bash_verdict(a, ctx, c) } + reads)
   end
 
   _ = Path.remove(dir)
   Test.eq(
     shown,
     [
-      [Tools.Verdict.Allow, Tools.Verdict.Deny, Tools.Verdict.Deny, Tools.Verdict.Deny],
-      [Tools.Verdict.Allow, Tools.Verdict.Allow, Tools.Verdict.Deny, Tools.Verdict.Allow],
+      [Tools.Verdict.Allow, Tools.Verdict.Deny, Tools.Verdict.Deny, Tools.Verdict.Deny, Tools.Verdict.Ask],
+      [Tools.Verdict.Allow, Tools.Verdict.Allow, Tools.Verdict.Deny, Tools.Verdict.Allow, Tools.Verdict.Allow],
     ],
   )
 end

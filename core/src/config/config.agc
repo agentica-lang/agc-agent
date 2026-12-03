@@ -14,7 +14,7 @@
 ## `~/.cache/finn`, which must be private to the user). With neither for this platform, there is no code mode.
 ## Trust: every session folder is trusted, so its skills, commands, profiles, MCP servers and rules count, unless
 ## `FINN_REQUIRE_TRUST=1` (or `require_trust` of the user's config file) limits that to the folders of
-## `FINN_TRUSTED_DIRS` (separated by `:`) and below.
+## `FINN_TRUSTED_DIRS` (separated by `:`) and below. Approval rules: the user's config file (`FINN_CONFIG`, else
 ## `$XDG_CONFIG_HOME/finn/config.json`, else `~/.config/finn/config.json`) and the project file `.finn/config.json`
 ## (`Permissions`); the deny rules always count, and a call no rule allows asks only when `FINN_APPROVALS=1`, or the
 ## user's file has `"approvals": true` and `FINN_APPROVALS` is not `0`. The user's file alone (never a project's) may

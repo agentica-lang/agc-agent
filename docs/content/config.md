@@ -56,7 +56,7 @@ A `status_line` that is not an object, or whose `left` or `right` is not a list 
 
 ## The project file
 
-`.finn/config.json` in the folder of a session holds `permission` rules for that project. Its `deny` rules always count, after yours, so they can only refuse more. Its `allow` and `ask` rules count only when the folder is trusted (by default every folder is: [Trusted folders](#trusted-folders)), and they come before Finn's denies of its own key files and before your rules, so they never win over either. A file with the old `allow` and `deny` keys is ignored there with a warning that names the rules to write. A project file cannot turn the approvals on or off.
+`.finn/config.json` in the folder of a session holds `permission` rules for that project. Its `deny` rules always count, after yours, so they can only refuse more. Its `allow` and `ask` rules count only when the folder is trusted (by default every folder is: [Trusted folders](#trusted-folders)), and they come before the defaults (such as the ask for `.env` files), Finn's denies of its own key files and your rules, so they never win over them. A project file that does not read is ignored with a warning. A file with the old `allow` and `deny` keys is ignored there with a warning that names the rules to write. A project file cannot turn the approvals on or off.
 
 ## Trusted folders
 
