@@ -1,6 +1,6 @@
-## The built-in subagent tools (`agent`, `agent_send`, `agent_stop`): ordered waited answers, the roster and the
-## provider and tool ceilings, the cap, `/stop` during a wait, the async wake, and the refused inputs. Each turn here
-## runs its fixture alone, except for the children an `agent` call starts, which share identical replies.
+## The built-in subagent tools (`agent`, `agent_send`, `agent_stop`): the wake of each answer, the roster and the
+## provider and tool ceilings, the cap, the timeout, and the refused inputs. `max_rounds: 1` ends the parent's turn
+## right after its call, so each wake starts a turn of its own and the fake's replies go out in a fixed order.
 
 import Protocol from "pkg/protocol/protocol"
 import Agents from "../src/ext/agents"
@@ -10,29 +10,23 @@ import H from "support/harness"
 
 ANSWER = "Hello! It's a pleasure to meet you."
 
-# `agent` with two tasks answers both in input order, and the parent's next request holds the answers but not the
-# children's tool output.
 FAIL_STOP = "fail-stop"
 
-def test_agent_with_two_tasks_answers_both_in_input_order() -> Result[Void]
-  replies = ["agent_two.sse", "bash_echo.sse", "text.sse", "bash_echo.sse", "text.sse", "text.sse"]
-  H.using(H.Setup(replies: replies, approvals: false)) do |h|
+# `agent` with two tasks answers at once with both ids, and each child's answer wakes the parent, under its name and
+# with its id, so two children of one profile stay apart.
+def test_agent_with_two_tasks_wakes_the_parent_with_both_answers() -> Result[Void]
+  replies = ["agent_two.sse", "text.sse", "text.sse", "text.sse", "text.sse"]
+  H.using(H.Setup(replies: replies, approvals: false, max_rounds: some(1))) do |h|
     parent = try H.new_session(h)
     a = try H.subscribe(h, parent)
     _ = try H.send(h, parent, "Go.")
-    a = try H.until(a, Protocol.EventKind.TurnFinished)
+    a = try H.until(a, Protocol.EventKind.ToolFinished)
     H.close(a)
-    for _i in 1..5
-      _ = try H.next_request(h)
-    end
-
-    body = (try H.next_request(h)).body
-    try Test.assert(body.include?(ANSWER), "the parent's next request holds no answer")
-    alpha = body.index_of("build (local/").unwrap_or(-1)
-    beta = body.index_of("plan (local/").unwrap_or(-1)
-    try Test.assert(alpha >= 0 and beta > alpha, "the answers are not in input order")
-    try Test.assert(body.include?(": end_turn"), "the answers name no stop reason")
-    Test.assert(not body.include?("other"), "a child's tool output leaked into the parent's request")
+    ids = (try H.tool_output(a)).split("\n").map { |line| line.split(" ")[0] }
+    try Test.eq(ids.size, 2)
+    tags = ids.map { |id| "[subagent #{id}]" }
+    texts = try H.until_history(h, parent, ["build (local/", "plan (local/"] + tags)
+    Test.assert(texts.include?("#{ANSWER}"), "the wakes carried no answer")
   end
 end
 
@@ -44,7 +38,7 @@ end
 
 def user_profile_runs_on_its_provider() -> Result[Void]
   replies = ["agent_other.sse", "text.sse", "text.sse"]
-  setup = H.Setup(replies: replies, providers: ["other"], approvals: false, profiles: true)
+  setup = H.Setup(replies: replies, providers: ["other"], approvals: false, profiles: true, max_rounds: some(1))
   H.using(setup) do |h|
     try write("#{h.base}/config/finn/profiles/fast.md", "---\ndescription: quick\nmodel: other/small\n---\n")
     parent = try H.new_session(h)
@@ -61,7 +55,15 @@ end
 
 def project_profile_stays_on_the_sessions_provider() -> Result[Void]
   replies = ["agent_other.sse", "text.sse", "text.sse"]
-  setup = H.Setup(replies: replies, providers: ["other"], approvals: false, profiles: true, skills: true)
+  setup = H.Setup(
+    replies: replies,
+    providers: ["other"],
+    approvals: false,
+    profiles: true,
+    skills: true,
+    max_rounds: some(1),
+  )
+
   H.using(setup) do |h|
     dir = "#{h.work}/.finn/profiles"
     try write("#{dir}/fast.md", "---\ndescription: project model\nmodel: other/small\n---\n")
@@ -77,55 +79,9 @@ def project_profile_stays_on_the_sessions_provider() -> Result[Void]
   end
 end
 
-# With cap 1 the children run one at a time: the second child's first tool call comes only after the first child's
-# usage reached the parent.
-def test_with_cap_1_the_children_run_one_at_a_time() -> Result[Void]
-  replies = ["agent_two.sse", "bash_echo.sse", "text.sse@hold", "bash_echo.sse", "text.sse", "text.sse"]
-  setup = H.Setup(replies: replies, approvals: false, subagents_max: 1)
-  H.using(setup) do |h|
-    parent = try H.new_session(h)
-    a = try H.subscribe(h, parent)
-    _ = try H.send(h, parent, "Go.")
-    a = try H.until(a, Protocol.EventKind.ToolFinished)
-    first = try child_of(a)
-    H.release(h)
-    second = try until_other_child(a, first)
-    H.close(a)
-    before = before_second(second, first)
-    try Test.assert(before.any? { |s| is_usage(s) }, "the second child starts before the first child's usage")
-    b = try H.subscribe(h, parent)
-    b = try H.until(b, Protocol.EventKind.TurnFinished)
-    H.close(b)
-    body = (try H.session(h, parent)).history.map { |m| m.text }.join("\n")
-    Test.assert(body.include?(ANSWER), "the serial children gave no answers")
-  end
-end
-
-# `/stop` during a waited `agent` call ends the call and stops the children's turns, and they stay open.
-def test_stop_during_a_wait_ends_the_call_and_stops_the_children() -> Result[Void]
-  replies = ["agent_one.sse", "bash_echo.sse", "text.sse@hold"]
-  H.using(H.Setup(replies: replies, approvals: false)) do |h|
-    parent = try H.new_session(h)
-    a = try H.subscribe(h, parent)
-    _ = try H.send(h, parent, "Go.")
-    a = try H.until(a, Protocol.EventKind.ToolFinished)
-    child = try child_of(a)
-    try Test.eq((try H.post(h, Protocol.stop_path(parent), "{}")).status, 200)
-    a = try H.until(a, Protocol.EventKind.TurnFinished)
-    H.close(a)
-    try Test.eq(H.stop_reason(a), "cancelled")
-    idle = try H.idle(h, child)
-    try Test.eq(idle.turn_id.none?, true)
-    try Test.eq((try H.get(h, Protocol.session_path(child))).status, 200)
-    Test.eq((try H.get(h, Protocol.session_path(parent))).status, 200)
-  end
-end
-
-# `wait: false` answers with the ids, and the child's answer wakes the parent once it is idle. `max_rounds: 1` ends
-# the parent's first turn right after the call, so the wake always starts a turn of its own instead of joining a
-# running one.
-def test_wait_false_answers_with_the_ids_and_the_answer_wakes_the_parent() -> Result[Void]
-  replies = ["agent_one_nowait.sse", "text.sse", "text.sse"]
+# `agent` answers with the ids, and the child's answer wakes the parent once it is idle.
+def test_agent_answers_with_the_ids_and_the_answer_wakes_the_parent() -> Result[Void]
+  replies = ["agent_one.sse", "text.sse", "text.sse"]
   setup = H.Setup(replies: replies, approvals: false, max_rounds: some(1))
   H.using(setup) do |h|
     parent = try H.new_session(h)
@@ -143,11 +99,41 @@ def test_wait_false_answers_with_the_ids_and_the_answer_wakes_the_parent() -> Re
   end
 end
 
-# A timed-out child stops its turn, and its result holds the part of the answer there is. The child's reply is
+# A stop of the parent's running turn stops its background child's turn too, and the child stays open. Both the
+# parent's request after its call and the child's are held, so both turns still run when the stop lands.
+def test_a_stop_of_the_running_parent_turn_stops_the_children() -> Result[Void]
+  replies = ["agent_one.sse", "text.sse@hold", "text.sse@hold"]
+  H.using(H.Setup(replies: replies, approvals: false)) do |h|
+    parent = try H.new_session(h)
+    a = try H.subscribe(h, parent)
+    _ = try H.send(h, parent, "Go.")
+    a = try H.until(a, Protocol.EventKind.ToolFinished)
+    child = (try H.tool_output(a)).strip()
+    for _i in 1..3
+      _ = try H.next_request(h)
+    end
+
+    try Test.assert((try H.session(h, child)).turn_id.some?, "the child's turn is not running")
+    c = try H.subscribe(h, child)
+    try Test.eq((try H.post(h, Protocol.stop_path(parent), "{}")).status, 200)
+    a = try H.until(a, Protocol.EventKind.TurnFinished)
+    H.close(a)
+    try Test.eq(H.stop_reason(a), "cancelled")
+    c = try H.until(c, Protocol.EventKind.TurnFinished)
+    H.close(c)
+    try Test.eq(H.stop_reason(c), "cancelled")
+    try Test.eq((try H.get(h, Protocol.session_path(child))).status, 200)
+    H.release(h)
+    H.release(h)
+    ok()
+  end
+end
+
+# A timed-out child stops its turn, and its wake holds the part of the answer there is. The child's reply is
 # delayed past the timeout, so no test waits for anything.
 def test_a_timeout_stops_the_child_turn_and_keeps_a_partial_answer() -> Result[Void]
   replies = ["agent_one.sse", "text.sse@1500", "text.sse"]
-  setup = H.Setup(replies: replies, approvals: false, subagent_timeout_ms: 500)
+  setup = H.Setup(replies: replies, approvals: false, subagent_timeout_ms: 500, max_rounds: some(1))
   H.using(setup) do |h|
     parent = try H.new_session(h)
     a = try H.subscribe(h, parent)
@@ -157,7 +143,7 @@ def test_a_timeout_stops_the_child_turn_and_keeps_a_partial_answer() -> Result[V
     _ = try H.next_request(h)
     _ = try H.next_request(h)
     body = (try H.next_request(h)).body
-    Test.assert(body.include?("timed out after 500 ms"), "the result names no timeout")
+    Test.assert(body.include?("timed out after 500 ms"), "the wake names no timeout")
   end
 end
 
@@ -181,59 +167,6 @@ def refused_input(fixture: String, complaint: String) -> Result[Void]
   end
 end
 
-# A waited follow-up after an async start gets its own answer, and a second waited follow-up does too: one watcher
-# per child dispatches by turn, so no waiter is dropped and no wake is misdirected.
-def test_async_then_two_waited_followups_each_get_an_answer() -> Result[Void]
-  calls: Channel[Core.Call] = Channel.new(4)
-  replies = ["spawn.sse", "text.sse", "text.sse", "text.sse", "text.sse", "text.sse", "text.sse"]
-  setup = H.Setup(replies: replies, registry: some(with_spawn(calls)), approvals: false)
-  H.using(setup) do |h|
-    parent = try H.new_session(h)
-    a = try H.subscribe(h, parent)
-    _ = try H.send(h, parent, "Go.")
-    a = try H.until(a, Protocol.EventKind.TurnFinished)
-    H.close(a)
-    host = try host_of(calls)
-    turns: ATS[String, String] = ATS.new()
-    waits: ATS[String, Address[Agents.Heard]] = ATS.new()
-    wakes: ATS[String, String] = ATS.new()
-    locks: ATS[String, Bool] = ATS.new()
-    names: ATS[String, String] = ATS.new()
-    roster: Fn[List[Agents.Profile]] = -> { [] }
-    limits = Agents.Limits(max: 0, timeout_ms: 0)
-    tools = Agents.tools(
-      roster,
-      limits,
-      turns,
-      waits,
-      wakes,
-      names,
-      locks,
-      Agents.Saving(port: none, wanted: ATS.new(), timers: ATS.new()),
-    )
-
-    ctx = Spec.Context(
-      root: h.work,
-      env: ->(_name: String) { error("no env") },
-      host: some(host),
-      session: some(parent),
-    )
-
-    async_input = try JSON.parse("{\"tasks\": [{\"prompt\": \"Say hi.\"}], \"wait\": false}")
-    child = (try tools[0].run.call(ctx, async_input)).strip()
-    try Test.assert(not child.empty?, "async start gave no id")
-    c = try H.subscribe(h, child)
-    c = try H.until(c, Protocol.EventKind.TurnFinished)
-    H.close(c)
-    first_input = try JSON.parse("{\"id\": \"" + child + "\", \"text\": \"Again.\", \"wait\": true}")
-    first = try tools[1].run.call(ctx, first_input)
-    try Test.assert(first.include?(ANSWER), "the first waited follow-up got no answer: #{first}")
-    second_input = try JSON.parse("{\"id\": \"" + child + "\", \"text\": \"Once more.\", \"wait\": true}")
-    second = try tools[1].run.call(ctx, second_input)
-    Test.assert(second.include?(ANSWER), "the second waited follow-up got no answer: #{second}")
-  end
-end
-
 # An async batch that does not fit the cap starts nothing, so no started id is ever lost and no unknown child is
 # left running.
 def test_async_batch_over_cap_starts_nothing() -> Result[Void]
@@ -248,7 +181,6 @@ def test_async_batch_over_cap_starts_nothing() -> Result[Void]
     H.close(a)
     host = try host_of(calls)
     turns: ATS[String, String] = ATS.new()
-    waits: ATS[String, Address[Agents.Heard]] = ATS.new()
     wakes: ATS[String, String] = ATS.new()
     locks: ATS[String, Bool] = ATS.new()
     names: ATS[String, String] = ATS.new()
@@ -258,7 +190,6 @@ def test_async_batch_over_cap_starts_nothing() -> Result[Void]
       roster,
       limits,
       turns,
-      waits,
       wakes,
       names,
       locks,
@@ -272,7 +203,7 @@ def test_async_batch_over_cap_starts_nothing() -> Result[Void]
       session: some(parent),
     )
 
-    input = try JSON.parse("{\"tasks\": [{\"prompt\": \"One.\"}, {\"prompt\": \"Two.\"}], \"wait\": false}")
+    input = try JSON.parse("{\"tasks\": [{\"prompt\": \"One.\"}, {\"prompt\": \"Two.\"}]}")
     result = tools[0].run.call(ctx, input)
     case result
       ok(_) -> return error("an over-cap async batch started")
@@ -296,7 +227,6 @@ def test_empty_profile_means_the_sessions_own() -> Result[Void]
     H.close(a)
     host = try host_of(calls)
     turns: ATS[String, String] = ATS.new()
-    waits: ATS[String, Address[Agents.Heard]] = ATS.new()
     wakes: ATS[String, String] = ATS.new()
     locks: ATS[String, Bool] = ATS.new()
     names: ATS[String, String] = ATS.new()
@@ -306,7 +236,6 @@ def test_empty_profile_means_the_sessions_own() -> Result[Void]
       roster,
       limits,
       turns,
-      waits,
       wakes,
       names,
       locks,
@@ -320,9 +249,9 @@ def test_empty_profile_means_the_sessions_own() -> Result[Void]
       session: some(parent),
     )
 
-    input = try JSON.parse("{\"tasks\": [{\"agent\": \"\", \"prompt\": \"Say hi.\"}], \"wait\": true}")
-    text = try tools[0].run.call(ctx, input)
-    Test.assert(text.include?(ANSWER), "an empty profile gave no answer: #{text}")
+    input = try JSON.parse("{\"tasks\": [{\"agent\": \"\", \"prompt\": \"Say hi.\"}]}")
+    child = (try tools[0].run.call(ctx, input)).strip()
+    Test.eq(names.get(child).unwrap_or(""), "build")
   end
 end
 
@@ -358,7 +287,7 @@ end
 # `/other/`, found by path rather than by arrival order.
 def test_child_request_hides_subagent_tools() -> Result[Void]
   replies = ["agent_other.sse", "text.sse", "text.sse"]
-  setup = H.Setup(replies: replies, providers: ["other"], approvals: false, profiles: true)
+  setup = H.Setup(replies: replies, providers: ["other"], approvals: false, profiles: true, max_rounds: some(1))
   H.using(setup) do |h|
     try write("#{h.base}/config/finn/profiles/fast.md", "---\ndescription: quick\nmodel: other/small\n---\n")
     parent = try H.new_session(h)
@@ -383,7 +312,7 @@ def test_child_request_hides_subagent_tools() -> Result[Void]
       try Test.assert(offered.include?("agent_delete"), "the parent request hides agent_delete")
     end
 
-    # The system prompt teaches the native tools, in the background, over an external agent program.
+    # The system prompt teaches the native tools, which run in the background, over an external agent program.
     messages = try JSON.get(try JSON.parse(parents[0].body), "messages")
     system = try JSON.string(try JSON.get(try JSON.at(messages, 0), "content"))
     for taught in ["never an external agent program", "ask before you use a different model", "in the background"]
@@ -400,66 +329,11 @@ def test_child_request_hides_subagent_tools() -> Result[Void]
   end
 end
 
-# A waited child kept open by its timeout, later sent a follow-up with `wait: false`, wakes this session exactly
-# once with the child's answer: the wake is owed to the async turn, not to the watcher the waited start
-# registered. The child's first reply is delayed past the timeout, so the wait ends while the child is still
-# running; the follow-up's reply is immediate, so the wake follows at once.
-def test_waited_child_kept_open_then_sent_async_wakes_parent_once() -> Result[Void]
-  calls: Channel[Core.Call] = Channel.new(4)
-  replies = ["spawn.sse", "text.sse", "text.sse@1500", "text.sse", "text.sse"]
-  setup = H.Setup(replies: replies, registry: some(with_spawn(calls)), approvals: false)
-  H.using(setup) do |h|
-    parent = try H.new_session(h)
-    a = try H.subscribe(h, parent)
-    _ = try H.send(h, parent, "Go.")
-    a = try H.until(a, Protocol.EventKind.TurnFinished)
-    host = try host_of(calls)
-    turns: ATS[String, String] = ATS.new()
-    waits: ATS[String, Address[Agents.Heard]] = ATS.new()
-    wakes: ATS[String, String] = ATS.new()
-    locks: ATS[String, Bool] = ATS.new()
-    names: ATS[String, String] = ATS.new()
-    roster: Fn[List[Agents.Profile]] = -> { [] }
-    tools = Agents.tools(
-      roster,
-      Agents.Limits(max: 0, timeout_ms: 500),
-      turns,
-      waits,
-      wakes,
-      names,
-      locks,
-      Agents.Saving(port: none, wanted: ATS.new(), timers: ATS.new()),
-    )
-
-    ctx = Spec.Context(
-      root: h.work,
-      env: ->(_name: String) { error("no env") },
-      host: some(host),
-      session: some(parent),
-    )
-
-    waited = try JSON.parse("{\"tasks\": [{\"prompt\": \"Say hi.\"}], \"wait\": true}")
-    partial = try tools[0].run.call(ctx, waited)
-    try Test.assert(partial.include?("timed out after 500 ms"), "no partial answer after the timeout: #{partial}")
-    try Test.eq(names.keys().size, 1)
-    child = names.keys()[0]
-    followup = try JSON.parse("{\"id\": \"" + child + "\", \"text\": \"Again.\", \"wait\": false}")
-    try Test.eq(try tools[1].run.call(ctx, followup), child)
-    a = try H.until(a, Protocol.EventKind.TurnFinished)
-    H.close(a)
-    try Test.eq(extension_wakes(a), 1)
-    texts = (try H.session(h, parent)).history.map { |m| m.text }
-    try Test.assert(texts.any? { |t| t.include?(ANSWER) }, "the wake carried no answer")
-    Test.assert(texts.any? { |t| t.include?("build (local/") }, "the wake has no headed answer")
-  end
-end
-
 # A child whose turn has ended since frees its cap slot at once: the cap counts running turns, not table entries,
-# so a `/stop` that cancels the waiting call (which never cleans up) still lets the parent launch again. The stub
-# host's child is always idle, so its expected turn is stale by definition.
+# so a turn whose finish never came still lets the parent launch again. The stub host's child is always idle, so
+# its expected turn is stale by definition.
 def test_an_idle_child_with_an_expected_turn_frees_its_cap_slot() -> Result[Void]
   turns: ATS[String, String] = ATS.new()
-  waits: ATS[String, Address[Agents.Heard]] = ATS.new()
   wakes: ATS[String, String] = ATS.new()
   locks: ATS[String, Bool] = ATS.new()
   names: ATS[String, String] = ATS.new()
@@ -469,7 +343,6 @@ def test_an_idle_child_with_an_expected_turn_frees_its_cap_slot() -> Result[Void
     roster,
     Agents.Limits(max: 1, timeout_ms: 0),
     turns,
-    waits,
     wakes,
     names,
     locks,
@@ -483,7 +356,7 @@ def test_an_idle_child_with_an_expected_turn_frees_its_cap_slot() -> Result[Void
     session: some("parent"),
   )
 
-  input = try JSON.parse("{\"tasks\": [{\"prompt\": \"Say hi.\"}], \"wait\": false}")
+  input = try JSON.parse("{\"tasks\": [{\"prompt\": \"Say hi.\"}]}")
   case tools[0].run.call(ctx, input)
     ok(_) -> return error("the stubbed create should fail")
     error(e) ->
@@ -493,34 +366,19 @@ def test_an_idle_child_with_an_expected_turn_frees_its_cap_slot() -> Result[Void
   Test.assert(turns.keys().empty?, "an idle child keeps its expected turn")
 end
 
-# `/stop` during a capped waited call still lets the parent launch again: the stopped child is idle, so the next
-# call starts a new child instead of failing every task with the cap. The child's first answer is held, so the wait
-# is still in flight when the stop lands.
-def test_stop_during_wait_then_capped_parent_launches_again() -> Result[Void]
-  replies = [
-    "agent_one.sse", "bash_echo.sse", "text.sse@hold", "agent_one.sse", "bash_echo.sse", "text.sse", "text.sse",
-  ]
-
-  setup = H.Setup(replies: replies, approvals: false, subagents_max: 1)
-  H.using(setup) do |h|
-    parent = try H.new_session(h)
-    a = try H.subscribe(h, parent)
-    _ = try H.send(h, parent, "Go.")
-    a = try H.until(a, Protocol.EventKind.ToolFinished)
-    child = try child_of(a)
-    try Test.eq((try H.post(h, Protocol.stop_path(parent), "{}")).status, 200)
-    a = try H.until(a, Protocol.EventKind.TurnFinished)
-    try Test.eq(H.stop_reason(a), "cancelled")
-    idle = try H.idle(h, child)
-    try Test.eq(idle.turn_id.none?, true)
-    try Test.eq((try H.get(h, Protocol.session_path(child))).status, 200)
-    H.release(h)
-    _ = try H.send(h, parent, "Go again.")
-    a = try H.until(a, Protocol.EventKind.TurnFinished)
-    H.close(a)
-    history = (try H.session(h, parent)).history.map { |m| m.text }.join("\n")
-    Test.assert(history.include?(ANSWER), "the capped parent gave no answer after the stop")
+# `wait` is gone: a call that still sends it, true or false, is refused before any child starts or any send runs.
+def test_wait_is_refused_before_any_child_starts() -> Result[Void]
+  setup = immediate()
+  for wait in ["true", "false"]
+    start = try JSON.parse("{\"tasks\": [{\"prompt\": \"Say hi.\"}], \"wait\": #{wait}}")
+    try refused_wait(setup.tools[0].run.call(setup.ctx, start), "agent")
+    again = try JSON.parse("{\"id\": \"child-1\", \"text\": \"Again.\", \"wait\": #{wait}}")
+    try refused_wait(setup.tools[1].run.call(setup.ctx, again), "agent_send")
   end
+
+  try Test.assert(setup.names.keys().empty?, "a refused call named a child")
+  try Test.assert(setup.turns.keys().empty?, "a refused call started a turn")
+  Test.assert(not setup.woken.recv(100).ok?, "a refused call woke the session")
 end
 
 # An async `agent` start whose child finishes before the wake is registered still wakes the parent exactly once:
@@ -528,7 +386,7 @@ end
 # or stale turn after it wakes nothing and leaves no turn, waiter or wake behind.
 def test_async_start_with_immediate_completion_wakes_once() -> Result[Void]
   setup = immediate()
-  input = try JSON.parse("{\"tasks\": [{\"prompt\": \"Say hi.\"}], \"wait\": false}")
+  input = try JSON.parse("{\"tasks\": [{\"prompt\": \"Say hi.\"}]}")
   try Test.eq(try setup.tools[0].run.call(setup.ctx, input), "child-1")
   check_immediate_wake(setup)
 end
@@ -540,7 +398,7 @@ def test_async_send_with_immediate_completion_wakes_once() -> Result[Void]
   setup = immediate()
   # A follow-up to a child the first call started keeps its recorded display name.
   setup.names.put("child-1", "build")
-  input = try JSON.parse("{\"id\": \"child-1\", \"text\": \"Again.\", \"wait\": false}")
+  input = try JSON.parse("{\"id\": \"child-1\", \"text\": \"Again.\"}")
   try Test.eq(try setup.tools[1].run.call(setup.ctx, input), "child-1")
   check_immediate_wake(setup)
 end
@@ -560,7 +418,6 @@ struct Immediate
   woken: Channel[Woke]
   host: Spec.Host
   turns: ATS[String, String]
-  waits: ATS[String, Address[Agents.Heard]]
   wakes: ATS[String, String]
   names: ATS[String, String]
   locks: ATS[String, Bool]
@@ -574,17 +431,6 @@ struct TimingRig
   running: ATS[String, String]
 end
 
-# The child whose tool call the events name.
-def child_of(a: H.Sub) -> Result[String]
-  for seen in a.seen
-    for child in option_list(child_session(seen))
-      return ok(child)
-    end
-  end
-
-  error("no child tool call yet")
-end
-
 def child_session(seen: H.Seen) -> Optional[String]
   case seen.event
     Protocol.Event.ToolStarted(started) -> started.session
@@ -592,40 +438,6 @@ def child_session(seen: H.Seen) -> Optional[String]
     Protocol.Event.Usage(usage) -> usage.session
     _ -> none
   end
-end
-
-def is_usage(seen: H.Seen) -> Bool
-  case seen.event
-    Protocol.Event.Usage(_) -> true
-    _ -> false
-  end
-end
-
-# Reads the stream until another child's tool call starts, and gives all it read so far.
-def until_other_child(a: H.Sub, first: String) -> Result[H.Sub]
-  current = a
-  while true
-    for seen in current.seen
-      for child in option_list(child_session(seen))
-        return ok(current) if child != first
-      end
-    end
-
-    current = try H.until(current, Protocol.EventKind.ToolStarted)
-  end
-
-  ok(current)
-end
-
-# The events before the second child's first tool call: the first child's usage is among them.
-def before_second(second: H.Sub, first: String) -> List[H.Seen]
-  for at in 0...second.seen.size
-    for child in option_list(child_session(second.seen[at]))
-      return second.seen.take(at).select { |s| child_session(s) == some(first) } if child != first
-    end
-  end
-
-  []
 end
 
 # The child id the parent's file names besides its own: the forwarded events carry it.
@@ -638,7 +450,13 @@ def child_from_file(h: H.Harness, parent: String) -> Result[String]
   error("the parent's file names no child")
 end
 
-# The source of the last `turn_started`, `user` for a user's message.
+def refused_wait(result: Result[String], tool: String) -> Result[Void]
+  case result
+    ok(text) -> error("#{tool} ran with `wait`: #{text}")
+    error(e) -> Test.assert(e.message.include?("#{tool} takes no `wait`"), "not a `wait` refusal: #{e.message}")
+  end
+end
+
 def started_source(sub: H.Sub) -> String
   sources: List[String] = []
   for seen in sub.seen
@@ -714,23 +532,6 @@ def option_list[T](value: Optional[T]) -> List[T]
   end
 end
 
-# How many turns of `sub` an extension wake started.
-def extension_wakes(sub: H.Sub) -> Int
-  woken = 0
-  for seen in sub.seen
-    case seen.event
-      Protocol.Event.TurnStarted(started) ->
-        if started.source == some("extension")
-          woken = woken + 1
-        end
-
-      _ -> nil
-    end
-  end
-
-  woken
-end
-
 # A session handle whose child is always idle: its snapshots show no running turn.
 def stub_host() -> Spec.Host
   Spec.Host(
@@ -762,7 +563,6 @@ def immediate() -> Immediate
   woken: Channel[Woke] = Channel.new(4)
   host = immediate_host(handlers, woken)
   turns: ATS[String, String] = ATS.new()
-  waits: ATS[String, Address[Agents.Heard]] = ATS.new()
   wakes: ATS[String, String] = ATS.new()
   locks: ATS[String, Bool] = ATS.new()
   names: ATS[String, String] = ATS.new()
@@ -770,7 +570,6 @@ def immediate() -> Immediate
     -> { [] },
     Agents.Limits(max: 0, timeout_ms: 0),
     turns,
-    waits,
     wakes,
     names,
     locks,
@@ -789,7 +588,6 @@ def immediate() -> Immediate
     woken: woken,
     host: host,
     turns: turns,
-    waits: waits,
     wakes: wakes,
     locks: locks,
     names: names,
@@ -806,7 +604,6 @@ def rig_on(
   timeout_ms: Int = 0,
 ) -> Immediate
   turns: ATS[String, String] = ATS.new()
-  waits: ATS[String, Address[Agents.Heard]] = ATS.new()
   wakes: ATS[String, String] = ATS.new()
   locks: ATS[String, Bool] = ATS.new()
   names: ATS[String, String] = ATS.new()
@@ -814,7 +611,6 @@ def rig_on(
     -> { [] },
     Agents.Limits(max: 0, timeout_ms: timeout_ms),
     turns,
-    waits,
     wakes,
     names,
     locks,
@@ -833,7 +629,6 @@ def rig_on(
     woken: woken,
     host: host,
     turns: turns,
-    waits: waits,
     wakes: wakes,
     locks: locks,
     names: names,
@@ -912,14 +707,6 @@ def failing_host() -> Spec.Host
     watch: ->(_id: String, _names: List[String], _handler: Fn[Spec.Seen, Void]) { ok() },
     retained: -> { ok([]) },
   )
-end
-
-# A child whose stale finish a hung waiter still owns while an async send starts: `send` fires the stale finish
-# before it answers, and the idle snapshot already holds an answer.
-def hung_setup() -> Immediate
-  handlers: Channel[Fn[Spec.Seen, Void]] = Channel.new(1)
-  woken: Channel[Woke] = Channel.new(4)
-  rig_on(handlers, woken, hung_host(handlers, woken))
 end
 
 def hung_host(handlers: Channel[Fn[Spec.Seen, Void]], woken: Channel[Woke]) -> Spec.Host
@@ -1120,75 +907,6 @@ def racing_host(handlers: Channel[Fn[Spec.Seen, Void]], woken: Channel[Woke], fi
   )
 end
 
-# A child whose turn ends between the contention check and the reconciliation: the first snapshot (the contention
-# check's) still runs the waiter's turn, every later one is idle with an answer.
-def contended_idle_host(
-  handlers: Channel[Fn[Spec.Seen, Void]],
-  woken: Channel[Woke],
-  checked: ATS[String, Bool],
-) -> Spec.Host
-  Spec.Host(
-    create: ->(_child: Spec.NewChild) { ok("child-1") },
-    send: ->(id: String, text: String) {
-      return ok(Protocol.MessageAccepted(turn_id: "turn-1")) if id == "child-1"
-
-      _ = woken.send(Woke(id: id, text: text), 1000)
-      ok(Protocol.MessageAccepted(turn_id: "wake-turn"))
-    },
-    stop: ->(_id: String) { ok(false) },
-    delete: ->(_id: String) { ok() },
-    snapshot: ->(id: String) {
-      if id == "child-1"
-        return ok(running_child(id, "turn-1")) if checked.put_new("once", true)
-
-        return ok(immediate_child(id))
-      end
-
-      ok(immediate_parent(id))
-    },
-    watch: ->(_id: String, _names: List[String], handler: Fn[Spec.Seen, Void]) {
-      _ = handlers.send(handler, 0)
-      ok()
-    },
-    retained: -> { ok([]) },
-  )
-end
-
-# A child whose live turn swaps between the contention check and the reconciliation: the first snapshot (the
-# contention check's) runs the waiter's turn, every later one runs a newer turn, and `send` answers the turn it
-# queued into in between.
-def contended_swap_host(
-  handlers: Channel[Fn[Spec.Seen, Void]],
-  woken: Channel[Woke],
-  checked: ATS[String, Bool],
-) -> Spec.Host
-  Spec.Host(
-    create: ->(_child: Spec.NewChild) { ok("child-1") },
-    send: ->(id: String, text: String) {
-      return ok(Protocol.MessageAccepted(turn_id: "turn-2")) if id == "child-1"
-
-      _ = woken.send(Woke(id: id, text: text), 1000)
-      ok(Protocol.MessageAccepted(turn_id: "wake-turn"))
-    },
-    stop: ->(_id: String) { ok(false) },
-    delete: ->(_id: String) { ok() },
-    snapshot: ->(id: String) {
-      if id == "child-1"
-        return ok(running_child(id, "turn-1")) if checked.put_new("once", true)
-
-        return ok(running_child(id, "turn-9"))
-      end
-
-      ok(immediate_parent(id))
-    },
-    watch: ->(_id: String, _names: List[String], handler: Fn[Spec.Seen, Void]) {
-      _ = handlers.send(handler, 0)
-      ok()
-    },
-    retained: -> { ok([]) },
-  )
-end
-
 # One wake to the real parent with the headed answer, and nothing after: neither a duplicate of its turn nor a
 # stale turn wakes again, and no turn, waiter or wake is left behind. The async child stays open, so its display
 # name stays by design.
@@ -1204,7 +922,6 @@ def check_immediate_wake(setup: Immediate) -> Result[Void]
   fire_now(setup.handlers, "child-1", "other-turn")
   try Test.assert(not setup.woken.recv(0).ok?, "a stale finish woke")
   try Test.assert(setup.turns.keys().empty?, "a turn is left behind")
-  try Test.assert(setup.waits.keys().empty?, "a waiter is left behind")
   Test.assert(setup.wakes.keys().empty?, "a wake is left behind")
 end
 
@@ -1218,7 +935,7 @@ def test_a_background_turn_times_out_and_only_that_turn() -> Result[Void]
   fire_now(setup.rig.handlers, "child-1", "turn-1")
   first = try setup.rig.woken.recv(5000)
   try Test.assert(first.text.include?("build (local/m): end_turn"), "the first turn did not wake: #{first.text}")
-  try Test.eq(try setup.rig.tools[1].run.call(setup.rig.ctx, try send_input(false)), "child-1")
+  try Test.eq(try setup.rig.tools[1].run.call(setup.rig.ctx, try send_input()), "child-1")
   try Test.eq(try setup.stops.recv(5000), "turn-2")
   timed = try setup.rig.woken.recv(5000)
   try Test.eq(timed.id, "parent")
@@ -1246,7 +963,7 @@ end
 def test_a_turn_that_ends_in_time_leaves_no_timer() -> Result[Void]
   setup = timing_rig(60_000)
   try Test.eq(try setup.rig.tools[0].run.call(setup.rig.ctx, try start_input()), "child-1")
-  try Test.eq(try setup.rig.tools[1].run.call(setup.rig.ctx, try send_input(false)), "child-1")
+  try Test.eq(try setup.rig.tools[1].run.call(setup.rig.ctx, try send_input()), "child-1")
   setup.running.put("child-1", "")
   fire_now(setup.rig.handlers, "child-1", "turn-1")
   woke = try setup.rig.woken.recv(5000)
@@ -1303,25 +1020,6 @@ def test_a_lost_finish_wakes_at_the_deadline() -> Result[Void]
   Test.assert(not setup.rig.woken.recv(200).ok?, "it woke twice")
 end
 
-# A waited `agent_send` queued into a timed background turn takes it over: the waiter alone answers, at its own
-# deadline, and the background timer neither stops the turn nor wakes the session.
-def test_a_waited_send_takes_a_timed_background_turn_over() -> Result[Void]
-  setup = timing_rig(1000)
-  try Test.eq(try setup.rig.tools[0].run.call(setup.rig.ctx, try start_input()), "child-1")
-  # Half the timeout in: the background deadline then falls inside the waited call, well before its own.
-  Task.sleep(500)
-  send = setup.rig.tools[1]
-  ctx = setup.rig.ctx
-  waited = try send_input(true)
-  call = Task.spawn do send.run.call(ctx, waited) end
-  try Test.eq(try setup.stops.recv(5000), "any turn-1")
-  fire_now(setup.rig.handlers, "child-1", "turn-1")
-  answer = try Task.await(call)
-  try Test.assert(answer.include?("timed out after 1000 ms"), "the waiter did not answer at its deadline: #{answer}")
-  try Test.assert(not setup.stops.recv(0).ok?, "the turn was stopped twice")
-  Test.assert(not setup.rig.woken.recv(300).ok?, "a background wake delivered the waited turn too")
-end
-
 def timing_rig(timeout_ms: Int) -> TimingRig
   handlers: Channel[Fn[Spec.Seen, Void]] = Channel.new(1)
   woken: Channel[Woke] = Channel.new(4)
@@ -1331,11 +1029,9 @@ def timing_rig(timeout_ms: Int) -> TimingRig
   TimingRig(rig: rig, stops: stops, running: running)
 end
 
-def start_input() -> Result[JSON.Value] = JSON.parse("{\"tasks\": [{\"prompt\": \"Say hi.\"}], \"wait\": false}")
+def start_input() -> Result[JSON.Value] = JSON.parse("{\"tasks\": [{\"prompt\": \"Say hi.\"}]}")
 
-def send_input(wait: Bool) -> Result[JSON.Value]
-  JSON.parse("{\"id\": \"child-1\", \"text\": \"Again.\", \"wait\": #{wait}}")
-end
+def send_input() -> Result[JSON.Value] = JSON.parse("{\"id\": \"child-1\", \"text\": \"Again.\"}")
 
 # A child whose turns run until a test finishes them or a stop ends them: a send to an idle child starts the next
 # turn (`turn-1`, `turn-2`, ...) and one to a busy child queues into its running turn, as a session does; a stop
@@ -1406,7 +1102,7 @@ end
 def test_async_send_with_stale_finish_before_send_returns_wakes_once() -> Result[Void]
   setup = stale_race()
   setup.names.put("child-1", "build")
-  input = try JSON.parse("{\"id\": \"child-1\", \"text\": \"Again.\", \"wait\": false}")
+  input = try JSON.parse("{\"id\": \"child-1\", \"text\": \"Again.\"}")
   try Test.eq(try setup.tools[1].run.call(setup.ctx, input), "child-1")
   # The stale turn woke nothing, and the live turn stayed tracked for the cap with its wake still owed.
   try Test.assert(not setup.woken.recv(0).ok?, "a stale finish woke")
@@ -1422,7 +1118,6 @@ def test_async_send_with_stale_finish_before_send_returns_wakes_once() -> Result
   fire_now(setup.handlers, "child-1", "other-turn")
   try Test.assert(not setup.woken.recv(0).ok?, "a stale finish woke")
   try Test.assert(setup.turns.keys().empty?, "a turn is left behind")
-  try Test.assert(setup.waits.keys().empty?, "a waiter is left behind")
   Test.assert(setup.wakes.keys().empty?, "a wake is left behind")
 end
 
@@ -1430,7 +1125,7 @@ end
 # the live turn.
 def test_async_start_with_stale_finish_before_send_returns_wakes_once() -> Result[Void]
   setup = stale_race()
-  input = try JSON.parse("{\"tasks\": [{\"prompt\": \"Say hi.\"}], \"wait\": false}")
+  input = try JSON.parse("{\"tasks\": [{\"prompt\": \"Say hi.\"}]}")
   try Test.eq(try setup.tools[0].run.call(setup.ctx, input), "child-1")
   try Test.assert(not setup.woken.recv(0).ok?, "a stale finish woke")
   try Test.eq(setup.turns.get("child-1").unwrap_or(""), "turn-2")
@@ -1442,7 +1137,6 @@ def test_async_start_with_stale_finish_before_send_returns_wakes_once() -> Resul
   fire_now(setup.handlers, "child-1", "turn-1")
   try Test.assert(not setup.woken.recv(0).ok?, "a stale finish woke")
   try Test.assert(setup.turns.keys().empty?, "a turn is left behind")
-  try Test.assert(setup.waits.keys().empty?, "a waiter is left behind")
   Test.assert(setup.wakes.keys().empty?, "a wake is left behind")
 end
 
@@ -1460,7 +1154,7 @@ def failing_send(foreign: Bool) -> Result[Void]
     setup.wakes.put("child-1", "parent")
   end
 
-  input = try JSON.parse("{\"id\": \"child-1\", \"text\": \"Again.\", \"wait\": false}")
+  input = try JSON.parse("{\"id\": \"child-1\", \"text\": \"Again.\"}")
   result = setup.tools[1].run.call(setup.ctx, input)
   case result
     ok(_) -> return error("a failed send answered")
@@ -1468,7 +1162,6 @@ def failing_send(foreign: Bool) -> Result[Void]
   end
 
   try Test.assert(not setup.woken.recv(0).ok?, "a failed send woke")
-  try Test.assert(setup.waits.keys().empty?, "a waiter is left behind")
   if foreign
     try Test.eq(setup.turns.get("child-1").unwrap_or(""), "turn-2")
     Test.eq(setup.wakes.get("child-1").unwrap_or(""), "parent")
@@ -1484,7 +1177,6 @@ def test_async_send_records_its_turn_despite_a_missing_wake() -> Result[Void]
   handlers: Channel[Fn[Spec.Seen, Void]] = Channel.new(1)
   woken: Channel[Woke] = Channel.new(4)
   turns: ATS[String, String] = ATS.new()
-  waits: ATS[String, Address[Agents.Heard]] = ATS.new()
   wakes: ATS[String, String] = ATS.new()
   locks: ATS[String, Bool] = ATS.new()
   names: ATS[String, String] = ATS.new()
@@ -1494,7 +1186,6 @@ def test_async_send_records_its_turn_despite_a_missing_wake() -> Result[Void]
     -> { [] },
     Agents.Limits(max: 0, timeout_ms: 0),
     turns,
-    waits,
     wakes,
     names,
     locks,
@@ -1508,7 +1199,7 @@ def test_async_send_records_its_turn_despite_a_missing_wake() -> Result[Void]
     session: some("parent"),
   )
 
-  input = try JSON.parse("{\"id\": \"child-1\", \"text\": \"Again.\", \"wait\": false}")
+  input = try JSON.parse("{\"id\": \"child-1\", \"text\": \"Again.\"}")
   try Test.eq(try tools[1].run.call(ctx, input), "child-1")
   # The wake was consumed mid-send, yet the live turn is tracked.
   try Test.assert(not woken.recv(0).ok?, "nothing finished yet, but something woke")
@@ -1516,76 +1207,6 @@ def test_async_send_records_its_turn_despite_a_missing_wake() -> Result[Void]
   fire_now(handlers, "child-1", "turn-2")
   try Test.assert(not woken.recv(0).ok?, "nobody was owed a wake, but something woke")
   try Test.assert(turns.keys().empty?, "a turn is left behind")
-  try Test.assert(waits.keys().empty?, "a waiter is left behind")
-  Test.assert(wakes.keys().empty?, "a wake is left behind")
-end
-
-# A late finish that lands while an async `agent_send` starts still goes to the hung waiter that owns it, and the
-# send still reconciles its own turn and wakes once for it: the waiter path never consumes the newer wake.
-def test_async_send_with_a_hung_waiter_still_wakes_once() -> Result[Void]
-  setup = hung_setup()
-  waiter: Channel[Agents.Heard] = Channel.new(4)
-  setup.turns.put("child-1", "turn-1")
-  setup.waits.put("child-1", waiter.address)
-  setup.names.put("child-1", "build")
-  input = try JSON.parse("{\"id\": \"child-1\", \"text\": \"Again.\", \"wait\": false}")
-  try Test.eq(try setup.tools[1].run.call(setup.ctx, input), "child-1")
-  heard = try waiter.recv(5000)
-  try Test.eq(heard.turn_id, "turn-1")
-  woke = try setup.woken.recv(5000)
-  try Test.eq(woke.id, "parent")
-  try Test.assert(woke.text.include?(ANSWER), "the wake carried no answer: #{woke.text}")
-  try Test.assert(woke.text.include?("build (local/m): ended"), "the wake has no headed answer: #{woke.text}")
-  fire_now(setup.handlers, "child-1", "turn-2")
-  try Test.assert(not setup.woken.recv(0).ok?, "a duplicate finish woke again")
-  fire_now(setup.handlers, "child-1", "turn-9")
-  try Test.assert(not setup.woken.recv(0).ok?, "a stale finish woke")
-  try Test.assert(setup.turns.keys().empty?, "a turn is left behind")
-  try Test.assert(setup.waits.keys().empty?, "a waiter is left behind")
-  Test.assert(setup.wakes.keys().empty?, "a wake is left behind")
-end
-
-# An async `agent_send` queued into a waited turn owes no wake: the waiter's finish goes to the waiter alone.
-def test_async_send_queued_into_a_waited_turn_wakes_nothing() -> Result[Void]
-  handlers: Channel[Fn[Spec.Seen, Void]] = Channel.new(1)
-  woken: Channel[Woke] = Channel.new(4)
-  waiter: Channel[Agents.Heard] = Channel.new(4)
-  host = manual_host(handlers, woken)
-  turns: ATS[String, String] = ATS.new()
-  waits: ATS[String, Address[Agents.Heard]] = ATS.new()
-  wakes: ATS[String, String] = ATS.new()
-  locks: ATS[String, Bool] = ATS.new()
-  names: ATS[String, String] = ATS.new()
-  turns.put("child-1", "turn-1")
-  waits.put("child-1", waiter.address)
-  tools = Agents.tools(
-    -> { [] },
-    Agents.Limits(max: 0, timeout_ms: 0),
-    turns,
-    waits,
-    wakes,
-    names,
-    locks,
-    Agents.Saving(port: none, wanted: ATS.new(), timers: ATS.new()),
-  )
-
-  ctx = Spec.Context(
-    root: "/tmp",
-    env: ->(_name: String) { error("no env") },
-    host: some(host),
-    session: some("parent"),
-  )
-
-  input = try JSON.parse("{\"id\": \"child-1\", \"text\": \"Again.\", \"wait\": false}")
-  try Test.eq(try tools[1].run.call(ctx, input), "child-1")
-  try Test.assert(not woken.recv(0).ok?, "a queued send owed a wake")
-  try Test.assert(wakes.keys().empty?, "a queued send left a wake behind")
-  fire_now(handlers, "child-1", "turn-1")
-  heard = try waiter.recv(5000)
-  try Test.eq(heard.turn_id, "turn-1")
-  try Test.assert(not woken.recv(0).ok?, "the waiter’s finish woke as well")
-  try Test.assert(turns.keys().empty?, "a turn is left behind")
-  try Test.assert(waits.keys().empty?, "a waiter is left behind")
   Test.assert(wakes.keys().empty?, "a wake is left behind")
 end
 
@@ -1595,7 +1216,7 @@ end
 def test_async_send_with_observer_finish_mid_reconcile_wakes_once() -> Result[Void]
   setup = racing_setup()
   setup.names.put("child-1", "build")
-  input = try JSON.parse("{\"id\": \"child-1\", \"text\": \"Again.\", \"wait\": false}")
+  input = try JSON.parse("{\"id\": \"child-1\", \"text\": \"Again.\"}")
   try Test.eq(try setup.tools[1].run.call(setup.ctx, input), "child-1")
   first = try setup.woken.recv(5000)
   try Test.assert(not setup.woken.recv(0).ok?, "the racing finish woke twice")
@@ -1603,61 +1224,6 @@ def test_async_send_with_observer_finish_mid_reconcile_wakes_once() -> Result[Vo
   try Test.assert(first.text.include?(ANSWER), "the wake carried no answer: #{first.text}")
   try Test.assert(first.text.include?("build (local/m): ended"), "the wake has no headed answer: #{first.text}")
   try Test.assert(setup.turns.keys().empty?, "a turn is left behind")
-  try Test.assert(setup.waits.keys().empty?, "a waiter is left behind")
   try Test.assert(setup.wakes.keys().empty?, "a wake is left behind")
-  Test.assert(setup.locks.keys().empty?, "a claim lock is left behind")
-end
-
-# An async send contended by a live waiter whose turn has since ended owns nothing: it wakes nothing and removes
-# neither the prior owed wake nor the waiter entry, so the waiter still gets its finish and the prior wake stays
-# owed for its own turn.
-def test_contended_idle_send_leaves_prior_wake_and_waiter_alone() -> Result[Void]
-  handlers: Channel[Fn[Spec.Seen, Void]] = Channel.new(1)
-  woken: Channel[Woke] = Channel.new(4)
-  checked: ATS[String, Bool] = ATS.new()
-  setup = rig_on(handlers, woken, contended_idle_host(handlers, woken, checked))
-  waiter: Channel[Agents.Heard] = Channel.new(4)
-  setup.turns.put("child-1", "turn-1")
-  setup.waits.put("child-1", waiter.address)
-  setup.wakes.put("child-1", "parent")
-  setup.names.put("child-1", "build")
-  input = try JSON.parse("{\"id\": \"child-1\", \"text\": \"Again.\", \"wait\": false}")
-  try Test.eq(try setup.tools[1].run.call(setup.ctx, input), "child-1")
-  try Test.assert(not setup.woken.recv(0).ok?, "a contended send woke")
-  try Test.eq(setup.wakes.get("child-1").unwrap_or(""), "parent")
-  try Test.eq(setup.turns.get("child-1").unwrap_or(""), "turn-1")
-  try Test.eq(setup.waits.keys().size, 1)
-  # The waiter still owns its finish: it arrives, wakes nothing, and the prior wake stays owed.
-  fire_now(setup.handlers, "child-1", "turn-1")
-  heard = try waiter.recv(5000)
-  try Test.eq(heard.turn_id, "turn-1")
-  try Test.assert(not setup.woken.recv(0).ok?, "the waiter’s finish woke as well")
-  try Test.eq(setup.wakes.get("child-1").unwrap_or(""), "parent")
-  try Test.assert(setup.turns.keys().empty?, "a turn is left behind")
-  try Test.assert(setup.waits.keys().empty?, "a waiter is left behind")
-  Test.assert(setup.locks.keys().empty?, "a claim lock is left behind")
-end
-
-# A contended send whose snapshot shows a newer running turn records nothing of its own: the waiter's expected turn
-# stays tracked for the cap, and the waiter still gets its finish alone.
-def test_contended_send_with_turn_swap_records_nothing() -> Result[Void]
-  handlers: Channel[Fn[Spec.Seen, Void]] = Channel.new(1)
-  woken: Channel[Woke] = Channel.new(4)
-  checked: ATS[String, Bool] = ATS.new()
-  setup = rig_on(handlers, woken, contended_swap_host(handlers, woken, checked))
-  waiter: Channel[Agents.Heard] = Channel.new(4)
-  setup.turns.put("child-1", "turn-1")
-  setup.waits.put("child-1", waiter.address)
-  input = try JSON.parse("{\"id\": \"child-1\", \"text\": \"Again.\", \"wait\": false}")
-  try Test.eq(try setup.tools[1].run.call(setup.ctx, input), "child-1")
-  try Test.assert(not setup.woken.recv(0).ok?, "a contended send woke")
-  try Test.eq(setup.turns.get("child-1").unwrap_or(""), "turn-1")
-  try Test.assert(setup.wakes.keys().empty?, "a contended send left a wake behind")
-  fire_now(setup.handlers, "child-1", "turn-1")
-  heard = try waiter.recv(5000)
-  try Test.eq(heard.turn_id, "turn-1")
-  try Test.assert(not setup.woken.recv(0).ok?, "the waiter’s finish woke as well")
-  try Test.assert(setup.turns.keys().empty?, "a turn is left behind")
-  try Test.assert(setup.waits.keys().empty?, "a waiter is left behind")
   Test.assert(setup.locks.keys().empty?, "a claim lock is left behind")
 end

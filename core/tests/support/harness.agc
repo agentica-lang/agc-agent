@@ -657,6 +657,34 @@ def idle(h: Harness, id: String) -> Result[Protocol.Session]
   error("the turn did not end")
 end
 
+## Waits until the history of the session holds every text of `needles` at least `times` times, and gives the
+## history's text. A wake lands as a message the session saves when its turn takes it, and wakes that land together
+## join one message, so the texts are counted in the whole history; no event says that a wake was saved.
+def until_history(h: Harness, id: String, needles: List[String], times: Int = 1) -> Result[String]
+  text = ""
+  for _i in 1..100
+    text = (try session(h, id)).history.map { |m| m.text }.join("\n")
+    return ok(text) if needles.all? { |needle| text.split(needle).size - 1 >= times }
+
+    Task.sleep(50)
+  end
+
+  error("the history never held #{needles.inspect}: #{text}")
+end
+
+## The output of the session's own first finished call, or its summary when the output is the summary (a child's
+## calls name their session).
+def tool_output(sub: Sub) -> Result[String]
+  for seen in sub.seen
+    case seen.event
+      Protocol.Event.ToolFinished(done) if done.session.none? -> return ok(done.output.unwrap_or(done.summary))
+      _ -> nil
+    end
+  end
+
+  error("no finished call")
+end
+
 def kinds(seen: List[Seen]) -> List[String] = seen.map { |s| Protocol.event_name(s.event) }
 
 ## The user messages and answers of a history, without the thinking, tool calls and stops of the turns.

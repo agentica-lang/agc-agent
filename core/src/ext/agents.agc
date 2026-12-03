@@ -1,33 +1,28 @@
-## The built-in subagent tools: `agent` starts one child session per task, sends it its prompt and either waits
-## for their answers or returns their ids; `agent_send` sends a follow-up message to a child, waiting or not; and
+## The built-in subagent tools: `agent` starts one child session per task in the background, sends it its prompt
+## and answers with the children's ids; `agent_send` sends a follow-up message to a child the same way; and
 ## `agent_stop` stops a child's turn. `agent_list` lists the session's retained subagents, and `agent_delete`
-## removes one. They run over the session's own handle (`Spec.Context.host`), so a stranger's
-## id, a deleted child and the session itself are refused exactly as the handle refuses them. A child's answer comes
-## back cut at `MAX_ANSWER_CHARS` characters, under its name and provider and model. A wait ends when the child's
-## turn does or when `Limits.timeout_ms` stops it; a parent's `/stop` stops the children's turns too through the
-## session route, and they stay open. A child that times out stays open for `agent_send` follow-up; an async child
-## stays open too, and every child dies with its parent. One watcher per child dispatches each `turn_finished`
-## by turn id: to the waiter of a waited turn, or to the parent's wake for an async turn, whose entry holds the
-## real id of the session to wake. A turn nobody waits for and nobody is owed a wake for is stale and never wakes,
-## so a waited follow-up after an async start and two waited follow-ups in a row each get their own answer and
-## never wake twice. An async wake is owed before its send runs, unless a waiter with a running turn already owns
-## the child's answer: then the send owes no wake and the finish goes to the waiter alone, and the contended send
-## removes nothing it did not add, so an owed wake stays owed for its own turn. The send's accepted turn
+## removes one. They run over the session's own handle (`Spec.Context.host`), so a stranger's id, a deleted child
+## and the session itself are refused exactly as the handle refuses them. Each answer wakes the session as a message
+## of its own, cut at `MAX_ANSWER_CHARS` characters, under the child's name and provider and model;
+## `Limits.timeout_ms` stops a turn that runs too long, and its wake keeps the part of the answer there is. A child
+## stays open for `agent_send` follow-up and dies with its parent. One watcher per child dispatches each
+## `turn_finished` by turn id to the parent's wake, whose entry holds the real id of the session to wake. A turn
+## nobody is owed a wake for is stale and never wakes. A wake is owed before its send runs. The send's accepted turn
 ## is recorded at once; a finish that lands before that finds no expectation and wakes nothing, and the send
 ## reconciles it from its own snapshot, waking exactly once for a turn that already ended. The expected turn is
 ## always recorded while its turn runs, so the cap counts it however the wake went. One watcher per child reads its
 ## events serially, but never atomically with the sends, and a full inbox drops an event outright: the pre-ack arm
 ## below therefore never consumes a wake, leaving every finish for the send that owns it to reconcile. Of the
-## watcher and the reconciling send racing one finish, exactly one wakes: the per-child claim lock makes the
-## owed-wake check and its consume one atomic claim, held across the tables alone and never across a host call, so
-## a wake in flight cannot deadlock it. Transient per-turn state (the expected turns, the waiter addresses, the
-## async wakes and the claim locks) is cleared on every completion, timeout, delete or release, so it never grows
-## past the live turns; the names keep one display name per live child.
+## watcher, the reconciling send and the timeout racing one finish, exactly one wakes: the per-child claim lock makes
+## the owed-wake check and its consume one atomic claim, held across the tables alone and never across a host call,
+## so a wake in flight cannot deadlock it. Transient per-turn state (the expected turns, the wakes, the timers and the
+## claim locks) is cleared on every completion, timeout, delete or release, so it never grows past the live turns;
+## the names keep one display name per live child.
 ##
 ## A task or follow-up with `deliverable: true` saves the child's whole answer as a Markdown deliverable in the
 ## parent session's artifact store (`saving.port`, the same store `read_tool_output` reads), and answers with a
 ## bounded preview and a stable `[deliverable: ID]` reference instead of the whole text. The reference is only ever
-## answered after the save succeeded, so it always reads back: waited and async completions save before the reference
+## answered after the save succeeded, so it always reads back: a completion saves before the reference
 ## is claimed, a partial answer saves under its timeout head, and a write failure answers with a failure note and no
 ## reference. The deliverable stays after the child is deleted and after a server restart, under the store's own size
 ## limit, quota and cleanup; no sibling or stranger can read it, since `read_tool_output` reads only its own session.
@@ -39,7 +34,7 @@
 ## parent's confinement or trust. A retained child is removed by `agent_delete` or with its parent; its worktree or
 ## folder, when it has one of its own, is always left in place for explicit cleanup by hand. A restart never restarts
 ## a child: its cut turn ends as `cancelled` in its file, with no tool call replayed and no new turn started. Without
-## `retain` a waited child is deleted with its answer, as before.
+## `retain` a child stays open for follow-up until it is deleted or its parent is.
 
 import Protocol from "pkg/protocol/protocol"
 import Sandbox from "../tools/sandbox"
@@ -56,13 +51,11 @@ struct Profile
   model: String
 end
 
-## What bounds the subagents of a session: at most `max` children with a running turn (0 for no cap), a child's
-## turn stops `timeout_ms` after its prompt was sent (0 for no timeout), and a wait with no timeout reaps gone
-## children and missed answers every `heartbeat_ms` (0 for the hour-long production heartbeat; tests bound it).
+## What bounds the subagents of a session: at most `max` children with a running turn (0 for no cap), and a child's
+## turn stops `timeout_ms` after its prompt was sent (0 for no timeout).
 struct Limits
   max: Int = 0
   timeout_ms: Int = 0
-  heartbeat_ms: Int = 0
 end
 
 ## Where a Markdown deliverable goes: the parent session's artifact store, with one wanted flag per live child.
@@ -76,22 +69,14 @@ struct Saving
   timers: ATS[String, Address[Bool]]
 end
 
-## A `turn_finished` of a child: its id, the turn it ends and why it ended.
-struct Heard
-  id: String
-  turn_id: String
-  reason: String
-end
-
 ## The subagent tools: a roster read fresh on every call (and naming the profiles in their description), the bounds,
-## the per-session tables of expected turns, waiter addresses, async wakes (one parent id per child with an
-## async turn: who its finish wakes) and display names, and where Markdown deliverables go. The description is made
+## the per-session tables of expected turns, wakes (one parent id per child with a turn running: who its finish
+## wakes) and display names, and where Markdown deliverables go. The description is made
 ## when the tools are, so a session reads its profiles again on every turn.
 def tools(
   roster: Fn[List[Profile]],
   limits: Limits,
   turns: ATS[String, String],
-  waits: ATS[String, Address[Heard]],
   wakes: ATS[String, String],
   names: ATS[String, String],
   locks: ATS[String, Bool],
@@ -107,7 +92,7 @@ def tools(
       input_schema: JSON.schema(AgentArgs),
       asks: false,
       run: ->(ctx: Spec.Context, input: JSON.Value) {
-        run_all(ctx, input, roster, limits, turns, waits, wakes, names, locks, saving, gate)
+        run_all(ctx, input, roster, limits, turns, wakes, names, locks, saving, gate)
       },
       target: ->(_ctx: Spec.Context, input: JSON.Value) { ok(agent_target(input)) },
     ),
@@ -115,16 +100,15 @@ def tools(
       name: SEND,
       description: (
         "Send a follow-up message to one of the session's subagents, or resume a retained one with its prior " +
-        "context: `agent_list` lists them. With `wait` (the default) it answers with " +
-        "the child's next answer, or the part of it there is when `FINN_SUBAGENT_TIMEOUT_MS` stops its turn; " +
-        "without it, it answers with the id and the answer wakes this session. With `deliverable: true` it also " +
-        "saves the answer as a Markdown deliverable in this session (the wake carries the reference when it " +
-        "does not wait), read back with `read_tool_output`."
+        "context: `agent_list` lists them. It answers at once with the id, and the child's next answer wakes this " +
+        "session later as a message of its own (the part of it there is when `FINN_SUBAGENT_TIMEOUT_MS` stops its " +
+        "turn); do not wait or poll for it. With `deliverable: true` it also saves the answer as a Markdown " +
+        "deliverable in this session: the wake carries the reference, read back with `read_tool_output`."
       ),
       input_schema: JSON.schema(SendArgs),
       asks: false,
       run: ->(ctx: Spec.Context, input: JSON.Value) {
-        run_send(ctx, input, limits, turns, waits, wakes, names, locks, saving, trusted, gate)
+        run_send(ctx, input, limits, turns, wakes, names, locks, saving, trusted, gate)
       },
       target: ->(_ctx: Spec.Context, input: JSON.Value) { ok(send_target(input)) },
     ),
@@ -158,7 +142,7 @@ def tools(
       ),
       input_schema: JSON.schema(DeleteArgs),
       asks: false,
-      run: ->(ctx: Spec.Context, input: JSON.Value) { run_delete(ctx, input, turns, waits, wakes, names, saving) },
+      run: ->(ctx: Spec.Context, input: JSON.Value) { run_delete(ctx, input, turns, wakes, names, saving) },
       target: ->(_ctx: Spec.Context, input: JSON.Value) { ok(delete_target(input)) },
     ),
   ]
@@ -200,8 +184,6 @@ LIST = "agent_list"
 DELETE = "agent_delete"
 ## The most characters of an answer a result keeps.
 MAX_ANSWER_CHARS = 8000
-## How long a wait with no timeout waits at once before it checks its children again.
-WAIT_MS = 3_600_000
 ## Lock key serializing slot checks and reservations in `locks` (never matches a session id).
 CAP_LOCK = "$cap"
 
@@ -215,7 +197,7 @@ struct AgentTask
   worktree: Optional[Spec.Worktree] = none
   ## Keep the child as a retained subagent of this session: its conversation is kept on disk, so it stays
   ## discoverable after a server restart (`agent_list`) and resumes with its prior context (`agent_send`), until
-  ## `agent_delete` or the session's own delete removes it. Without it a waited child is deleted with its answer.
+  ## `agent_delete` or the session's own delete removes it. Without it the child is not listed after a restart.
   retain: Optional[Bool] = none
   ## Save the child's whole answer as a Markdown deliverable in this session: the result carries a stable
   ## `[deliverable: ID]` reference with a bounded preview, read back with `read_tool_output`, also after the child
@@ -225,13 +207,11 @@ end
 
 struct AgentArgs
   tasks: List[AgentTask]
-  wait: Optional[Bool] = none
 end
 
 struct SendArgs
   id: String
   text: String
-  wait: Optional[Bool] = none
   ## Save the child's answer as a Markdown deliverable in this session, as a task with `deliverable` does.
   deliverable: Optional[Bool] = none
 end
@@ -245,32 +225,6 @@ end
 
 struct DeleteArgs
   id: String
-end
-
-## A child this call waits for: its task, its display name, where it works for the coordinator (its worktree path
-## and branch, its explicit folder when it differs from the session's, and nothing when it is the session's own),
-## and when its turn times out (none without a timeout).
-struct Active
-  index: Int
-  id: String
-  name: String
-  place: String = ""
-  deadline: Optional[Int] = none
-  ## A retained child is kept after its answer instead of deleted, and its answer names its id for `agent_list`,
-  ## `agent_send` and `agent_delete`.
-  retain: Bool = false
-end
-
-struct Reaped
-  live: List[Active]
-  found: Map[Int, String]
-end
-
-## Who owns the async wake of one send: none while a waiter with a running turn owns the child's answer already
-## (`contended`), else this call, with the wake entry it overwrote (`prior`, none when there was none).
-struct WakeClaim
-  contended: Bool
-  prior: Optional[String]
 end
 
 ## Where a child works for the coordinator: its folder, its worktree branch when it is a managed worktree, and how
@@ -289,12 +243,13 @@ def agent_description(roster: Fn[List[Profile]]) -> String
     "from the roster below; a profile whose provider is not set up is left out. Each task works in the session's " +
     "folder unless it names `cwd` (an existing folder) or `worktree` (`{}` for a worktree on the session's own " +
     "commit, or `{\"base_ref\": \"REF\"}` on the named ref): a fresh branch and directory per writer, which " +
-    "the answer names. With `wait` (the default) it answers with each answer in input order, each under " +
-    "`NAME (provider/model): reason` and cut at 8000 characters; without it, it answers with their ids, one per " +
-    "line (each with its worktree path and branch when it has one), and each answer wakes this session. A task " +
-    "with `retain: true` keeps its child after its answer instead of deleting it: the answer names its id, which " +
-    "`agent_list` lists, `agent_send` resumes with its prior context (also after a server restart), and " +
-    "`agent_delete` removes. A task " +
+    "the answer names. Every subagent runs in the background: `agent` answers at once with their ids, one per " +
+    "line (each with its worktree path and branch when it has one), and each answer wakes this session later as " +
+    "a message of its own, under `NAME (provider/model): reason` and cut at 8000 characters; do not wait or poll " +
+    "for it. A task with `retain: true` keeps its child as a retained subagent: `agent_list` lists it, " +
+    "`agent_send` resumes it with its prior context (also after a server restart), and `agent_delete` removes it. " +
+    "Every child stays open for `agent_send` after its answer: delete one you no longer need with `agent_delete`. " +
+    "A task " +
     "with `deliverable: true` also saves its whole answer as a Markdown deliverable in this session: the result " +
     "carries a `[deliverable: ID]` reference with the first 8000 characters, and `read_tool_output` reads the " +
     "whole answer by that ID, also after the child is gone."
@@ -356,13 +311,13 @@ def run_all(
   roster: Fn[List[Profile]],
   limits: Limits,
   turns: ATS[String, String],
-  waits: ATS[String, Address[Heard]],
   wakes: ATS[String, String],
   names: ATS[String, String],
   locks: ATS[String, Bool],
   saving: Saving,
   resuming: ATS[String, Bool],
 ) -> Result[String]
+  try background_only(input, AGENT)
   args = try Spec.args(input, AgentArgs.codec)
   return error("agent needs at least one task") if args.tasks.empty?
 
@@ -382,40 +337,7 @@ def run_all(
 
   parent = try parent_profile(host, own)
   store = gated(ctx, saving)
-  if args.wait.unwrap_or(true)
-    run_waiting(
-      host,
-      parent,
-      args.tasks,
-      limits,
-      turns,
-      waits,
-      wakes,
-      names,
-      locks,
-      store,
-      ctx.root,
-      ctx.env,
-      resuming,
-    )
-  else
-    run_async(
-      host,
-      own,
-      parent,
-      args.tasks,
-      limits,
-      turns,
-      waits,
-      wakes,
-      names,
-      locks,
-      store,
-      ctx.root,
-      ctx.env,
-      resuming,
-    )
-  end
+  run_async(host, own, parent, args.tasks, limits, turns, wakes, names, locks, store, ctx.root, ctx.env, resuming)
 end
 
 def run_send(
@@ -423,7 +345,6 @@ def run_send(
   input: JSON.Value,
   limits: Limits,
   turns: ATS[String, String],
-  waits: ATS[String, Address[Heard]],
   wakes: ATS[String, String],
   names: ATS[String, String],
   locks: ATS[String, Bool],
@@ -431,6 +352,7 @@ def run_send(
   trusted: List[String],
   resuming: ATS[String, Bool],
 ) -> Result[String]
+  try background_only(input, SEND)
   args = try Spec.args(input, SendArgs.codec)
   return error("agent_send needs some text") if args.text.strip.empty?
 
@@ -455,11 +377,20 @@ def run_send(
     try claim_resume_slot(host, args.id, limits, turns, wakes, locks, saving, resuming)
   end
 
+  held = retained or try claim_followup_slot(host, args.id, limits, turns, wakes, locks, saving, resuming)
   store = gated(ctx, saving)
-  if args.wait.unwrap_or(true)
-    send_waiting(host, own, args, limits, turns, waits, wakes, names, locks, store, retained, resuming)
-  else
-    send_async(host, own, args, limits, turns, waits, wakes, names, locks, store, retained, resuming)
+  send_async(host, own, args, limits, turns, wakes, names, locks, store, held, resuming)
+end
+
+# `wait` is gone: every subagent runs in the background, so a call that still sends it is refused before any child
+# starts or resumes, with what to do instead.
+def background_only(input: JSON.Value, tool: String) -> Result[Void]
+  case JSON.node(input)
+    JSON.Node.Object(fields) if fields.keys.include?("wait") ->
+      error(
+        "#{tool} takes no `wait`: every subagent runs in the background and its answer wakes this session; drop it",
+      )
+    _ -> ok()
   end
 end
 
@@ -562,7 +493,6 @@ def run_delete(
   ctx: Spec.Context,
   input: JSON.Value,
   turns: ATS[String, String],
-  waits: ATS[String, Address[Heard]],
   wakes: ATS[String, String],
   names: ATS[String, String],
   saving: Saving,
@@ -591,7 +521,7 @@ def run_delete(
   end
 
   try host.delete.call(args.id)
-  forget(turns, waits, wakes, saving, args.id)
+  forget(turns, wakes, saving, args.id)
   names.delete(args.id)
   ok("deleted #{args.id}#{leftover}")
 end
@@ -665,158 +595,20 @@ def retained_child(host: Spec.Host, id: String) -> Result[Protocol.Session]
   end
 end
 
-# Every task's child, started up to `limits.max` at once (in input order) and collected as they finish, in input
-# order. A child that fails to start fails only its task. A wait with no timeout loops on its heartbeat instead of
-# stopping anything; a timed-out child is stopped but stays open for follow-up.
-def run_waiting(
-  host: Spec.Host,
-  parent: String,
-  tasks: List[AgentTask],
-  limits: Limits,
-  turns: ATS[String, String],
-  waits: ATS[String, Address[Heard]],
-  wakes: ATS[String, String],
-  names: ATS[String, String],
-  locks: ATS[String, Bool],
-  saving: Saving,
-  home: String,
-  env: Fn[String, Result[String]],
-  resuming: ATS[String, Bool],
-) -> Result[String]
-  done: Channel[Heard] = Channel.new([2 * tasks.size + 2, 4].max.unwrap!)
-  live: List[Active] = []
-  results: Map[Int, String] = {}
-  next = 0
-  while next < tasks.size or not live.empty?
-    while next < tasks.size
-      slot = ""
-      if limits.max > 0
-        case claim_new_slots(host, 1, limits, turns, wakes, locks, saving, resuming)
-          ok(reserved) -> slot = reserved[0]
-          error(_) -> break
-        end
-      end
-
-      name = named(tasks[next], parent)
-      case start_child(
-        host,
-        tasks[next],
-        name,
-        next,
-        limits,
-        done,
-        turns,
-        waits,
-        wakes,
-        names,
-        locks,
-        saving,
-        home,
-        env,
-        resuming,
-        slot,
-      )
-        ok(active) -> live = live.push(active)
-        error(e) -> results = results.put(next, "#{name}: #{e.message}")
-      end
-
-      next = next + 1
-    end
-
-    if live.empty?
-      # The cap is held by older children: the rest cannot start.
-      while next < tasks.size
-        results = results.put(next, "#{named(tasks[next], parent)}: #{capped(limits.max)}")
-        next = next + 1
-      end
-
-      break
-    end
-
-    case done.recv(wait_ms(limits, live))
-      ok(heard) ->
-        case live.find { |a| a.id == heard.id }
-          ok(active) ->
-            live = live.select { |a| a.id != active.id }
-            results = results.put(
-              active.index,
-              collected(host, active, heard.reason, turns, waits, wakes, names, saving, true),
-            )
-          error(_) -> nil
-        end
-
-      error(_) ->
-        overdue = live.select { |a| past?(a) }
-        if limits.timeout_ms > 0 and not overdue.empty?
-          for active in overdue
-            _ = host.stop.call(active.id)
-            results = results.put(active.index, partial(host, active, limits, saving))
-            forget(turns, waits, wakes, saving, active.id)
-            live = live.select { |a| a.id != active.id }
-          end
-        else
-          # A heartbeat with nothing overdue: reap gone children and answers the watcher missed, then wait again.
-          # A real parent `/stop` cancels this task, so this never stops anything.
-          reaped = reap_finished(host, live, turns, waits, wakes, names, saving)
-          live = reaped.live
-          for index in reaped.found.keys()
-            for text in option_list(reaped.found.get(index))
-              results = results.put(index, text)
-            end
-          end
-        end
-    end
-  end
-
-  ok(ordered(results, tasks.size).join("\n\n"))
-end
-
-def ordered(results: Map[Int, String], count: Int) -> List[String]
-  out: List[String] = []
-  for index in 0...count
-    out = out.push(results.get(index).unwrap_or(""))
-  end
-
-  out
-end
-
-# The async wake this call owes for `child`, owed before its send runs: nobody while a waiter with a running turn
-# owns the child's answer already (its finish goes to the waiter alone, so this call records nothing of its own
-# for it); otherwise the wake, with any stale entry overwritten.
-def claim_wake(
-  host: Spec.Host,
-  child: String,
-  own: String,
-  waits: ATS[String, Address[Heard]],
-  wakes: ATS[String, String],
-) -> WakeClaim
-  return WakeClaim(contended: true, prior: none) if live_waiter?(host, child, waits)
-
+# The async wake this call owes for `child`, owed before its send runs, with any stale entry overwritten: the
+# entry it overwrote, if any, which `abandon_wake` puts back when the send never runs.
+def claim_wake(child: String, own: String, wakes: ATS[String, String]) -> Optional[String]
   prior = case wakes.get(child)
     ok(owed) -> some(owed)
     error(_) -> none
   end
 
   wakes.put(child, own)
-  WakeClaim(contended: false, prior: prior)
-end
-
-# Whether a waiter with a running turn owns the child's answer already: a stale waiter entry (no running turn)
-# owns nothing, so the caller overwrites it and reconciles the turn itself.
-def live_waiter?(host: Spec.Host, child: String, waits: ATS[String, Address[Heard]]) -> Bool
-  case waits.get(child)
-    ok(_) ->
-      case host.snapshot.call(child)
-        ok(session) -> session.turn_id.some?
-        error(_) -> false
-      end
-
-    error(_) -> false
-  end
+  prior
 end
 
 # Take back what the claim added when the send never ran: only the owed wake (restoring any earlier entry, which
-# names the same session anyway), never another generation's turn or waiter.
+# names the same session anyway), never another generation's turn.
 def abandon_wake(wakes: ATS[String, String], child: String, prior: Optional[String]) -> Void
   case prior
     some(owed) -> wakes.put(child, owed)
@@ -825,7 +617,7 @@ def abandon_wake(wakes: ATS[String, String], child: String, prior: Optional[Stri
 end
 
 # Forget what this call's send recorded when the child is gone since: the turn only while it is still the accepted
-# one, and the owed wake. A live turn or waiter belongs to another generation and is left alone.
+# one, and the owed wake. A live turn of another generation is left alone.
 def forget_own(
   turns: ATS[String, String],
   wakes: ATS[String, String],
@@ -876,26 +668,6 @@ def take_wake(
   claimed
 end
 
-# `take_wake` for the timeout: a waiter that took the turn over owns it, checked under the same lock a waited send
-# registers under, so of the two exactly one owns the turn.
-def take_unwaited_wake(
-  locks: ATS[String, Bool],
-  child: String,
-  turn: String,
-  turns: ATS[String, String],
-  waits: ATS[String, Address[Heard]],
-  wakes: ATS[String, String],
-) -> Optional[String]
-  claim_lock(locks, child)
-  claimed: Optional[String] = none
-  if not waits.get(child).ok?
-    claimed = claim_wake_held(child, turn, turns, wakes)
-  end
-
-  release_lock(locks, child)
-  claimed
-end
-
 def claim_wake_held(
   child: String,
   turn: String,
@@ -928,21 +700,20 @@ end
 # the live one (the accepted turn when nothing slipped between, else the turn holding the queued text now) and
 # stays recorded, so the cap counts it however the wake went; an idle child already holds the accepted turn's
 # answer and wakes from it, with `ended` for the reason the deferred finish carried; only a child gone since
-# fails. The waiter with a running turn that made this call contended owns the ended turn instead, so nothing
-# wakes and nothing this call did not add is removed: an owed wake and the waiter entry belong to their own calls.
+# fails.
 def reconcile_async(
   host: Spec.Host,
   child: String,
   own: String,
   accepted: String,
-  claim: WakeClaim,
+  prior: Optional[String],
   turns: ATS[String, String],
   wakes: ATS[String, String],
   names: ATS[String, String],
   locks: ATS[String, Bool],
   saving: Saving,
 ) -> Result[Void]
-  if not claim.contended and not accepted.empty?
+  if not accepted.empty?
     turns.put(child, accepted)
   end
 
@@ -950,17 +721,10 @@ def reconcile_async(
     ok(session) ->
       case session.turn_id
         some(running) if running != accepted ->
-          # The live turn stays recorded while it runs; a contended call records nothing of its own, since the
-          # waiter owns the answer and its own entries track it.
-          if not claim.contended
-            turns.put(child, running)
-          end
-
+          # The live turn stays recorded while it runs.
+          turns.put(child, running)
           ok()
         some(_) -> ok()
-        # A waiter with a running turn that made this call contended owns the ended turn instead, so nothing
-        # wakes and nothing this call did not add is removed.
-        none if claim.contended -> ok()
         none ->
           # Idle: the accepted turn already ended. Whoever of this call and the racing watcher claims the
           # still-owed wake delivers it; the wake itself runs past the claim, never under the lock.
@@ -974,11 +738,8 @@ def reconcile_async(
       end
 
     error(e) ->
-      if not claim.contended
-        forget_own(turns, wakes, child, accepted, claim.prior)
-        saving.wanted.delete(child)
-      end
-
+      forget_own(turns, wakes, child, accepted, prior)
+      saving.wanted.delete(child)
       error(e.message)
   end
 end
@@ -992,7 +753,6 @@ def run_async(
   tasks: List[AgentTask],
   limits: Limits,
   turns: ATS[String, String],
-  waits: ATS[String, Address[Heard]],
   wakes: ATS[String, String],
   names: ATS[String, String],
   locks: ATS[String, Bool],
@@ -1015,7 +775,7 @@ def run_async(
     case created
       error(e) ->
         release_slots(resuming, slots)
-        cleanup_started(host, started, turns, waits, wakes, names, saving)
+        cleanup_started(host, started, turns, wakes, names, saving)
         return error(e.message)
       ok(_) -> nil
     end
@@ -1026,13 +786,13 @@ def run_async(
     kept = kept.put(child, task.retain.unwrap_or(false))
     place = place_of(host, child, home, task.worktree.some?, env)
     shown = shown.put(child, suffixed(place))
-    # The wake is owed before the send runs, unless a waiter with a running turn owns the child's answer already.
-    claim = claim_wake(host, child, own, waits, wakes)
-    case ensure_watch(host, child, turns, waits, wakes, names, locks, saving)
+    # The wake is owed before the send runs.
+    prior = claim_wake(child, own, wakes)
+    case ensure_watch(host, child, turns, wakes, names, locks, saving)
       error(e) ->
         release_slots(resuming, slots)
-        unstarted(host, child, place, turns, waits, wakes, names, saving, env)
-        cleanup_started(host, started, turns, waits, wakes, names, saving)
+        unstarted(host, child, place, turns, wakes, names, saving, env)
+        cleanup_started(host, started, turns, wakes, names, saving)
         return error(e.message)
       ok(_) -> nil
     end
@@ -1040,21 +800,21 @@ def run_async(
     case send_turn(host, child, task.prompt)
       error(e) ->
         release_slots(resuming, slots)
-        unstarted(host, child, place, turns, waits, wakes, names, saving, env)
-        cleanup_started(host, started, turns, waits, wakes, names, saving)
+        unstarted(host, child, place, turns, wakes, names, saving, env)
+        cleanup_started(host, started, turns, wakes, names, saving)
         return error(e.message)
       ok(accepted) ->
         want(saving, child, task.deliverable)
-        reconciled = reconcile_async(host, child, own, accepted, claim, turns, wakes, names, locks, saving)
+        reconciled = reconcile_async(host, child, own, accepted, prior, turns, wakes, names, locks, saving)
         if index < slots.size
           resuming.delete(slots[index])
         end
 
         case reconciled
-          ok(_) -> time_turn(host, child, limits, turns, waits, wakes, names, locks, saving)
+          ok(_) -> time_turn(host, child, limits, turns, wakes, names, locks, saving)
           error(e) ->
             release_slots(resuming, slots)
-            cleanup_started(host, started, turns, waits, wakes, names, saving)
+            cleanup_started(host, started, turns, wakes, names, saving)
             return error(e.message)
         end
     end
@@ -1065,7 +825,7 @@ def run_async(
   ok(started.map { |id| id + shown.get(id).unwrap_or("") + kept_suffix(kept, id) }.join("\n"))
 end
 
-# The timeout of the background turn a send just left tracked (none when it already ended, or when a waiter owns it):
+# The timeout of the turn a send just left tracked (none when it already ended):
 # past `limits.timeout_ms` that turn is stopped and wakes with the part of its answer there is. One timer per turn,
 # armed by the send that started it: a follow-up queued into the running turn keeps that turn's deadline, a later
 # turn has its own, and a turn that ends first ends its timer (`end_timer`). The timer runs as a task of the parent's
@@ -1075,16 +835,15 @@ def time_turn(
   child: String,
   limits: Limits,
   turns: ATS[String, String],
-  waits: ATS[String, Address[Heard]],
   wakes: ATS[String, String],
   names: ATS[String, String],
   locks: ATS[String, Bool],
   saving: Saving,
 ) -> Void
   turn = turns.get(child).unwrap_or("")
-  return if limits.timeout_ms <= 0 or turn.empty? or not wakes.get(child).ok? or waits.get(child).ok?
+  return if limits.timeout_ms <= 0 or turn.empty? or not wakes.get(child).ok?
 
-  _ = Task.spawn do timer(host, child, turn, limits, turns, waits, wakes, names, locks, saving) end
+  _ = Task.spawn do timer(host, child, turn, limits, turns, wakes, names, locks, saving) end
 end
 
 # Waits out `turn`'s timeout unless its end comes first. A turn that already has a timer keeps it, and a turn that
@@ -1095,7 +854,6 @@ def timer(
   turn: String,
   limits: Limits,
   turns: ATS[String, String],
-  waits: ATS[String, Address[Heard]],
   wakes: ATS[String, String],
   names: ATS[String, String],
   locks: ATS[String, Bool],
@@ -1113,13 +871,12 @@ def timer(
   return if ended.recv(limits.timeout_ms).ok?
 
   saving.timers.delete(key)
-  timed_out(host, child, turn, limits, turns, waits, wakes, names, locks, saving)
+  timed_out(host, child, turn, limits, turns, wakes, names, locks, saving)
 end
 
 def timer_key(child: String, turn: String) -> String = "#{child}\n#{turn}"
 
-# Ends the timer of `turn`, or of every turn of `child` when `turn` is empty: its turn ended, a waiter owns it, or it
-# is no longer owed.
+# Ends the timer of `turn`, or of every turn of `child` when `turn` is empty: its turn ended or is no longer owed.
 def end_timer(saving: Saving, child: String, turn: String) -> Void
   keys = [timer_key(child, turn)]
   if turn.empty?
@@ -1136,8 +893,8 @@ def end_timer(saving: Saving, child: String, turn: String) -> Void
   end
 end
 
-# The deadline of `turn`. A waiter that took the turn over owns it and its own deadline. Otherwise whoever of this
-# timer and the watcher claims the owed wake delivers it, so it wakes once: a turn still running is stopped (that
+# The deadline of `turn`. Whoever of this timer and the watcher claims the owed wake delivers it, so it wakes once: a
+# turn still running is stopped (that
 # turn only) and wakes with the timeout, and a turn that already ended, whose finish never came, wakes as `ended`.
 def timed_out(
   host: Spec.Host,
@@ -1145,14 +902,11 @@ def timed_out(
   turn: String,
   limits: Limits,
   turns: ATS[String, String],
-  waits: ATS[String, Address[Heard]],
   wakes: ATS[String, String],
   names: ATS[String, String],
   locks: ATS[String, Bool],
   saving: Saving,
 ) -> Void
-  return if waits.get(child).ok?
-
   running = case host.snapshot.call(child)
     ok(session) -> some(session.turn_id.unwrap_or(""))
     error(_) -> none
@@ -1161,7 +915,7 @@ def timed_out(
   for now in option_list(running)
     return if not now.empty? and now != turn
 
-    for own in option_list(take_unwaited_wake(locks, child, turn, turns, waits, wakes))
+    for own in option_list(take_wake(locks, child, turn, turns, wakes))
       reason = "ended"
       if now == turn
         reason = stopped_reason(host, child, turn, limits, turns)
@@ -1173,8 +927,7 @@ def timed_out(
 end
 
 # Stops `turn` alone, so a turn that started since is never stopped: the timeout, or `ended` when the turn ended
-# first, or the timeout with why the stop failed. A waited send that queues into the turn after its wake was claimed
-# here gets the stopped answer as its own.
+# first, or the timeout with why the stop failed.
 def stopped_reason(host: Spec.Host, child: String, turn: String, limits: Limits, turns: ATS[String, String]) -> String
   text = "timed out after #{limits.timeout_ms} ms"
   stopped = case host.stop_turn
@@ -1206,143 +959,29 @@ def capped(max: Int) -> String
   )
 end
 
-def send_waiting(
-  host: Spec.Host,
-  own: String,
-  args: SendArgs,
-  limits: Limits,
-  turns: ATS[String, String],
-  waits: ATS[String, Address[Heard]],
-  wakes: ATS[String, String],
-  names: ATS[String, String],
-  locks: ATS[String, Bool],
-  saving: Saving,
-  retained: Bool,
-  resuming: ATS[String, Bool],
-) -> Result[String]
-  done: Channel[Heard] = Channel.new(4)
-  addr = done.address
-  id = args.id
-  # The follow-up keeps the display name the child's first call recorded: an unknown id keeps its id, and nothing
-  # is stored for it, so a refused id leaves no name behind.
-  name = case names.get(id)
-    ok(known) -> known
-    error(_) -> id
-  end
-
-  case ensure_watch(host, id, turns, waits, wakes, names, locks, saving)
-    error(e) ->
-      if retained
-        resuming.delete(id)
-      end
-
-      return error(e.message)
-    ok(_) -> nil
-  end
-
-  # The waiter owns the child's next answer and its own deadline: a background timer of the same turn ends.
-  claim_lock(locks, id)
-  waits.put(id, addr)
-  release_lock(locks, id)
-  end_timer(saving, id, "")
-  sent = host.send.call(id, args.text)
-  case sent
-    error(e) ->
-      if retained
-        resuming.delete(id)
-      end
-
-      forget(turns, waits, wakes, saving, id)
-      return error(e.message)
-    ok(accepted) ->
-      if not accepted.turn_id.empty?
-        turns.put(id, accepted.turn_id)
-      end
-  end
-
-  want(saving, id, args.deliverable)
-  active = Active(index: 0, id: id, name: name, deadline: deadline(limits))
-  case turn_of_child(host, id)
-    ok(turn) ->
-      turns.put(id, turn)
-      if retained
-        resuming.delete(id)
-      end
-
-    error(e) ->
-      if retained
-        resuming.delete(id)
-      end
-
-      # The turn may have finished between `send` and the snapshot: its finish is already waiting, so it is
-      # collected instead of failing a child that has an answer.
-      case done.recv(0)
-        ok(heard) -> return ok(collected(host, active, heard.reason, turns, waits, wakes, names, saving, false))
-        error(_) ->
-          forget(turns, waits, wakes, saving, id)
-          return error(e.message)
-      end
-  end
-
-  while true
-    case done.recv(wait_ms(limits, [active]))
-      ok(heard) -> return ok(collected(host, active, heard.reason, turns, waits, wakes, names, saving, false))
-      error(_) ->
-        if limits.timeout_ms > 0 and past?(active)
-          _ = host.stop.call(id)
-          text = partial(host, active, limits, saving)
-          forget(turns, waits, wakes, saving, id)
-          return ok(text)
-        end
-
-        # A heartbeat with no deadline: the turn is still running, so wait again. A child gone since is an
-        # error, and an answer the watcher missed is collected from its snapshot.
-        case host.snapshot.call(id)
-          ok(session) ->
-            if session.turn_id.some?
-              nil
-            else
-              # Collected before anything is cleared: the completion consumes its deliverable flag while saving,
-              # and clears the tables itself; clearing first would lose the reference.
-              return ok(collected(host, active, "ended", turns, waits, wakes, names, saving, false))
-            end
-
-          error(e) ->
-            forget(turns, waits, wakes, saving, id)
-            return error(e.message)
-        end
-    end
-  end
-
-  error("the agent call stopped with its turn")
-end
-
 def send_async(
   host: Spec.Host,
   own: String,
   args: SendArgs,
   limits: Limits,
   turns: ATS[String, String],
-  waits: ATS[String, Address[Heard]],
   wakes: ATS[String, String],
   names: ATS[String, String],
   locks: ATS[String, Bool],
   saving: Saving,
-  retained: Bool,
+  held: Bool,
   resuming: ATS[String, Bool],
 ) -> Result[String]
   id = args.id
-  # The wake is owed before the send runs, unless a waiter with a running turn owns the child's answer already.
-  claim = claim_wake(host, id, own, waits, wakes)
-  case ensure_watch(host, id, turns, waits, wakes, names, locks, saving)
+  # The wake is owed before the send runs.
+  prior = claim_wake(id, own, wakes)
+  case ensure_watch(host, id, turns, wakes, names, locks, saving)
     error(e) ->
-      if retained
+      if held
         resuming.delete(id)
       end
 
-      if not claim.contended
-        abandon_wake(wakes, id, claim.prior)
-      end
+      abandon_wake(wakes, id, prior)
 
       return error(e.message)
     ok(_) -> nil
@@ -1351,95 +990,27 @@ def send_async(
   sent = send_turn(host, id, args.text)
   case sent
     error(e) ->
-      if retained
+      if held
         resuming.delete(id)
       end
 
-      if not claim.contended
-        abandon_wake(wakes, id, claim.prior)
-      end
+      abandon_wake(wakes, id, prior)
 
       error(e.message)
     ok(accepted) ->
       want(saving, id, args.deliverable)
-      reconciled = reconcile_async(host, id, own, accepted, claim, turns, wakes, names, locks, saving)
-      if retained
+      reconciled = reconcile_async(host, id, own, accepted, prior, turns, wakes, names, locks, saving)
+      if held
         resuming.delete(id)
       end
 
       case reconciled
         ok(_) ->
-          time_turn(host, id, limits, turns, waits, wakes, names, locks, saving)
+          time_turn(host, id, limits, turns, wakes, names, locks, saving)
           ok(id)
         error(e) -> error(e.message)
       end
   end
-end
-
-# One finished child: its last answer under its name, or why it cannot be read. A deliverable answer is saved
-# as the parent's artifact before anything else, so the reference it carries always reads back. A child this call
-# started is deleted with its answer, so no worker of it is left; a follow-up child stays open.
-def collected(
-  host: Spec.Host,
-  active: Active,
-  reason: String,
-  turns: ATS[String, String],
-  waits: ATS[String, Address[Heard]],
-  wakes: ATS[String, String],
-  names: ATS[String, String],
-  saving: Saving,
-  remove: Bool,
-) -> String
-  text = case host.snapshot.call(active.id)
-    ok(session) ->
-      answer = last_answer(session.history)
-      body = cut(answer)
-      if take_save(saving, active.id)
-        body = deliver(answer, saving)
-      end
-
-      shown = headed(active, head(active.name, session.provider, session.model, reason), body)
-      # A retained child stays instead of going: its answer names its stable id for `agent_list`, `agent_send`
-      # and `agent_delete`.
-      if active.retain
-        shown = "#{shown}\n[retained as #{active.id}]"
-      end
-
-      shown
-    error(e) -> "#{active.name}: could not read the answer: #{e.message}"
-  end
-
-  forget(turns, waits, wakes, saving, active.id)
-  if remove and not active.retain
-    _ = host.delete.call(active.id)
-    names.delete(active.id)
-  end
-
-  text
-end
-
-# A child past its deadline: its turn is stopped, and the result holds the part of the answer there is, saved as
-# a deliverable when one was asked for. The child stays open for `agent_send` follow-up.
-def partial(host: Spec.Host, active: Active, limits: Limits, saving: Saving) -> String
-  text = "timed out after #{limits.timeout_ms} ms"
-  case host.snapshot.call(active.id)
-    ok(session) ->
-      answer = last_answer(session.history)
-      body = cut(answer)
-      if take_save(saving, active.id)
-        body = deliver(answer, saving)
-      end
-
-      headed(active, head(active.name, session.provider, session.model, text), body)
-    error(e) -> "#{active.name}: #{text}: #{e.message}"
-  end
-end
-
-## A headed answer with where the child worked: its place between the head and the answer, or the head alone.
-def headed(active: Active, head: String, answer: String) -> String
-  return "#{head}\n#{answer}" if active.place.empty?
-
-  "#{head}\n#{active.place}\n#{answer}"
 end
 
 def head(name: String, provider: String, model: String, reason: String) -> String
@@ -1465,92 +1036,6 @@ def parent_profile(host: Spec.Host, own: String) -> Result[String]
       ok("build")
     error(e) -> error(e.message)
   end
-end
-
-def start_child(
-  host: Spec.Host,
-  task: AgentTask,
-  name: String,
-  index: Int,
-  limits: Limits,
-  done: Channel[Heard],
-  turns: ATS[String, String],
-  waits: ATS[String, Address[Heard]],
-  wakes: ATS[String, String],
-  names: ATS[String, String],
-  locks: ATS[String, Bool],
-  saving: Saving,
-  home: String,
-  env: Fn[String, Result[String]],
-  resuming: ATS[String, Bool],
-  slot: String,
-) -> Result[Active]
-  created = host.create.call(
-    Spec.NewChild(profile: profile_of(task), cwd: task.cwd, worktree: task.worktree, retain: task.retain),
-  )
-
-  case created
-    ok(_) -> nil
-    error(e) ->
-      release_slot(resuming, slot)
-      return error(e.message)
-  end
-
-  child = created.unwrap_or("")
-
-  names.put(child, name)
-  place = place_of(host, child, home, task.worktree.some?, env)
-  addr = done.address
-  case ensure_watch(host, child, turns, waits, wakes, names, locks, saving)
-    error(e) ->
-      release_slot(resuming, slot)
-      unstarted(host, child, place, turns, waits, wakes, names, saving, env)
-      return error(e.message)
-    ok(_) -> nil
-  end
-
-  waits.put(child, addr)
-  case host.send.call(child, task.prompt)
-    error(e) ->
-      release_slot(resuming, slot)
-      unstarted(host, child, place, turns, waits, wakes, names, saving, env)
-      return error(e.message)
-    ok(accepted) ->
-      if not accepted.turn_id.empty?
-        turns.put(child, accepted.turn_id)
-      end
-  end
-
-  want(saving, child, task.deliverable)
-
-  case turn_of_child(host, child)
-    ok(turn) ->
-      turns.put(child, turn)
-      release_slot(resuming, slot)
-    error(e) ->
-      # The turn may have finished between `send` and the snapshot: its finish is already waiting for the waiter,
-      # so the child keeps its turn instead of failing with an answer on its way.
-      case done.recv(0)
-        ok(heard) ->
-          turns.put(child, heard.turn_id)
-          release_slot(resuming, slot)
-        error(_) ->
-          release_slot(resuming, slot)
-          cleanup_one(host, child, turns, waits, wakes, names, saving)
-          return error(e.message)
-      end
-  end
-
-  ok(
-    Active(
-      index: index,
-      id: child,
-      name: name,
-      place: place.text,
-      deadline: deadline(limits),
-      retain: task.retain.unwrap_or(false),
-    ),
-  )
 end
 
 ## Where the child works for the coordinator: its worktree path and branch, its explicit folder when it differs from
@@ -1602,28 +1087,25 @@ def unstarted(
   child: String,
   place: Place,
   turns: ATS[String, String],
-  waits: ATS[String, Address[Heard]],
   wakes: ATS[String, String],
   names: ATS[String, String],
   saving: Saving,
   env: Fn[String, Result[String]],
 ) -> Void
-  cleanup_one(host, child, turns, waits, wakes, names, saving)
+  cleanup_one(host, child, turns, wakes, names, saving)
   for branch in option_list(place.branch)
     Worktree.release(place.root, branch, env)
   end
 end
 
 # The one watcher of a child: later watches of the same names keep this first handler by the `Watch` contract,
-# so every waiter registers through it. It sends the finish to the waiter of its turn, or wakes the parent when an
-# async turn owes it a wake. The handler reads who to wake from the tables, never from what the registering call
-# captured, so a child a waited start registered wakes the same as one an async start did. A turn id it does not
-# expect is stale and dropped, so no duplicate or misdirected wake ever runs.
+# so every call registers through it. It wakes the parent when the turn owes it a wake. The handler reads who to wake
+# from the tables, never from what the registering call captured. A turn id it does not expect is stale and dropped,
+# so no duplicate or misdirected wake ever runs.
 def ensure_watch(
   host: Spec.Host,
   child: String,
   turns: ATS[String, String],
-  waits: ATS[String, Address[Heard]],
   wakes: ATS[String, String],
   names: ATS[String, String],
   locks: ATS[String, Bool],
@@ -1632,7 +1114,7 @@ def ensure_watch(
   host.watch.call(
     child,
     ["turn_finished"],
-    ->(seen: Spec.Seen) { dispatch(host, child, turns, waits, wakes, names, locks, saving, seen) },
+    ->(seen: Spec.Seen) { dispatch(host, child, turns, wakes, names, locks, saving, seen) },
   )
 end
 
@@ -1640,7 +1122,6 @@ def dispatch(
   host: Spec.Host,
   child: String,
   turns: ATS[String, String],
-  waits: ATS[String, Address[Heard]],
   wakes: ATS[String, String],
   names: ATS[String, String],
   locks: ATS[String, Bool],
@@ -1654,68 +1135,34 @@ def dispatch(
       end_timer(saving, child, turn)
       return
     ok(_) -> nil
-    error(_) ->
-      # No expected turn yet: the send has not recorded it. A waiter still gets it, so a fast finish cannot hang;
-      # without a waiter nothing is delivered: an owed async wake stays owed for its send to reconcile, so a late
-      # or duplicate turn can neither wake nor hide the live turn, and anything else is stale and dropped.
-      case waits.get(child)
-        ok(addr) ->
-          _ = addr.send(Heard(id: child, turn_id: turn, reason: reason), 1000)
-          waits.delete(child)
-          return
-        error(_) -> return
-      end
+    # No expected turn yet: the send has not recorded it. Nothing is delivered: an owed wake stays owed for its
+    # send to reconcile, so a late or duplicate turn can neither wake nor hide the live turn.
+    error(_) -> return
   end
 
-  case waits.get(child)
-    ok(addr) ->
-      # The waiter owns this turn's answer: a waited call waits for it, and a follow-up sent while an async turn
-      # ran is answered by it. Its entries go, but never an async wake: the send that owes one reconciles it from
-      # its own snapshot, and a send that queued into this turn never owed one.
-      _ = addr.send(Heard(id: child, turn_id: turn, reason: reason), 1000)
-      forget_turn_if(turns, child, turn)
-      waits.delete(child)
-      end_timer(saving, child, turn)
-    error(_) ->
-      # The async turn's wake: of this arm and the reconciling send racing the same finish, exactly one claims
-      # the still-owed wake and delivers it, so a second event for the turn finds nothing and never wakes twice.
-      # Only the delivered turn's entry goes, so a newer turn stays tracked. The wake itself runs past the claim,
-      # never under the lock.
-      case wakes.get(child)
-        ok(_) ->
-          for own in option_list(take_wake(locks, child, turn, turns, wakes))
-            end_timer(saving, child, turn)
-            wake_parent(host, own, child, names, saving, seen, reason)
-          end
-
-        error(_) ->
-          # A turn nobody waits for and nobody is owed a wake for: stale or idle, never a wake. Its entry goes so
-          # the cap never counts a turn nobody owns, with a deliverable nobody will collect.
-          turns.delete(child)
-          saving.wanted.delete(child)
-          end_timer(saving, child, "")
+  # The turn's wake: of this arm and the reconciling send racing the same finish, exactly one claims the still-owed
+  # wake and delivers it, so a second event for the turn finds nothing and never wakes twice. Only the delivered
+  # turn's entry goes, so a newer turn stays tracked. The wake itself runs past the claim, never under the lock.
+  case wakes.get(child)
+    ok(_) ->
+      for own in option_list(take_wake(locks, child, turn, turns, wakes))
+        end_timer(saving, child, turn)
+        wake_now(host, own, child, names, saving, reason)
       end
+
+    error(_) ->
+      # A turn nobody is owed a wake for: stale or idle, never a wake. Its entry goes so the cap never counts a
+      # turn nobody owns, with a deliverable nobody will collect.
+      turns.delete(child)
+      saving.wanted.delete(child)
+      end_timer(saving, child, "")
   end
 end
 
-# The wake of an async answer: one event wakes once, and a child gone since is no wake. The wake comes from the
-# extension, since only a child's own handle wakes as the child.
-def wake_parent(
-  host: Spec.Host,
-  own: String,
-  child: String,
-  names: ATS[String, String],
-  saving: Saving,
-  seen: Spec.Seen,
-  reason: String,
-) -> Void
-  wake_now(host, own, child, names, saving, reason)
-end
-
-# The same wake without the event at hand: the answer the child's snapshot holds now, under the same headed line.
-# A send that reconciles an already-ended turn wakes this way, with `ended` for the reason the deferred finish
-# carried, as a missed answer the heartbeat reaps does. The flag is consumed up front: `take_wake` claimed this
-# turn, so no newer flag for this child can exist at this point.
+# The wake of an answer: the answer the child's snapshot holds now, under its headed line; a child gone since is no
+# wake. The wake comes from the extension, since only a child's own handle wakes as the child. A send that
+# reconciles an already-ended turn wakes with `ended` for the reason the deferred finish carried. The deliverable
+# flag is consumed up front: `take_wake` claimed this turn, so no newer flag for this child can exist at this point.
 def wake_now(
   host: Spec.Host,
   own: String,
@@ -1742,8 +1189,18 @@ def wake_now(
       body = deliver(answer, saving)
     end
 
-    headed = head(display, session.provider, session.model, reason)
-    _ = host.send.call(own, "#{headed}\n#{body}")
+    text = "#{head(display, session.provider, session.model, reason)}\n#{body}"
+    # The answer names its child's id for `agent_send` and `agent_delete`, since two children of one profile share
+    # a head; a retained child's id also stays for `agent_list` after a restart.
+    kept: List[String] = host.retained.call().unwrap_or([])
+    tag = "subagent"
+    if kept.include?(child)
+      tag = "retained as"
+    end
+
+    text = "#{text}\n[#{tag} #{child}]"
+
+    _ = host.send.call(own, text)
   end
 end
 
@@ -1751,12 +1208,11 @@ def cleanup_one(
   host: Spec.Host,
   child: String,
   turns: ATS[String, String],
-  waits: ATS[String, Address[Heard]],
   wakes: ATS[String, String],
   names: ATS[String, String],
   saving: Saving,
 ) -> Void
-  forget(turns, waits, wakes, saving, child)
+  forget(turns, wakes, saving, child)
   names.delete(child)
   _ = host.delete.call(child)
 end
@@ -1765,25 +1221,17 @@ def cleanup_started(
   host: Spec.Host,
   started: List[String],
   turns: ATS[String, String],
-  waits: ATS[String, Address[Heard]],
   wakes: ATS[String, String],
   names: ATS[String, String],
   saving: Saving,
 ) -> Void
   for child in started
-    cleanup_one(host, child, turns, waits, wakes, names, saving)
+    cleanup_one(host, child, turns, wakes, names, saving)
   end
 end
 
-def forget(
-  turns: ATS[String, String],
-  waits: ATS[String, Address[Heard]],
-  wakes: ATS[String, String],
-  saving: Saving,
-  child: String,
-) -> Void
+def forget(turns: ATS[String, String], wakes: ATS[String, String], saving: Saving, child: String) -> Void
   turns.delete(child)
-  waits.delete(child)
   wakes.delete(child)
   saving.wanted.delete(child)
   end_timer(saving, child, "")
@@ -1817,6 +1265,35 @@ def claim_resume_slot(
   return ok() if allowed
 
   error(capped(limits.max))
+end
+
+# The cap slot of a follow-up that starts a turn on an open child that is not retained, as a resume takes one: a
+# child whose turn runs takes the text into that turn and needs none, and a child that is not this session's fails
+# at the send. `true` when the slot is held in `resuming`, which the send gives back once its turn is tracked.
+def claim_followup_slot(
+  host: Spec.Host,
+  id: String,
+  limits: Limits,
+  turns: ATS[String, String],
+  wakes: ATS[String, String],
+  locks: ATS[String, Bool],
+  saving: Saving,
+  resuming: ATS[String, Bool],
+) -> Result[Bool]
+  return ok(false) if limits.max == 0
+
+  idle = case host.snapshot.call(id)
+    ok(child) -> child.turn_id.none?
+    error(_) -> false
+  end
+
+  return ok(false) if not idle
+  if not resuming.put_new(id, false)
+    return error("subagent #{id} is starting a turn; wait for its answer or stop it with agent_stop")
+  end
+
+  try claim_resume_slot(host, id, limits, turns, wakes, locks, saving, resuming)
+  ok(true)
 end
 
 # Atomically reserve `count` cap slots for newly started children under `CAP_LOCK`, returning their keys in `resuming`.
@@ -1855,12 +1332,6 @@ def reserve_key(resuming: ATS[String, Bool]) -> String
   end
 
   ""
-end
-
-def release_slot(resuming: ATS[String, Bool], slot: String) -> Void
-  if not slot.empty?
-    resuming.delete(slot)
-  end
 end
 
 def release_slots(resuming: ATS[String, Bool], slots: List[String]) -> Void
@@ -1929,52 +1400,6 @@ def forget_turn(turns: ATS[String, String], saving: Saving, id: String) -> Void
   end_timer(saving, id, "")
 end
 
-# A heartbeat with nothing overdue: children gone since fail their task, and answers the watcher missed are
-# collected from their snapshots, so a dropped event never hangs the call.
-def reap_finished(
-  host: Spec.Host,
-  live: List[Active],
-  turns: ATS[String, String],
-  waits: ATS[String, Address[Heard]],
-  wakes: ATS[String, String],
-  names: ATS[String, String],
-  saving: Saving,
-) -> Reaped
-  kept: List[Active] = []
-  found: Map[Int, String] = {}
-  for active in live
-    case host.snapshot.call(active.id)
-      ok(session) ->
-        if session.turn_id.some?
-          kept = kept.push(active)
-        else
-          # Collected before anything is cleared: the completion consumes its deliverable flag while saving, and
-          # clears the tables itself; clearing first would lose the reference.
-          found = found.put(active.index, collected(host, active, "ended", turns, waits, wakes, names, saving, true))
-        end
-
-      error(e) ->
-        forget(turns, waits, wakes, saving, active.id)
-        names.delete(active.id)
-        found = found.put(active.index, "#{active.name}: #{e.message}")
-    end
-  end
-
-  Reaped(live: kept, found: found)
-end
-
-def turn_of_child(host: Spec.Host, child: String) -> Result[String]
-  case host.snapshot.call(child)
-    ok(session) ->
-      for turn in option_list(session.turn_id)
-        return ok(turn)
-      end
-
-      error("the subagent ended before its turn started")
-    error(e) -> error(e.message)
-  end
-end
-
 def last_answer(history: List[Protocol.Message]) -> String
   said = history.select { |m| not m.thinking and m.tool.none? and m.stop.none? }
   return "" if said.empty?
@@ -2012,32 +1437,6 @@ def need_session(ctx: Spec.Context, tool: String) -> Result[String]
     some(id) -> ok(id)
     none -> error("#{tool} needs a session to run in")
   end
-end
-
-def deadline(limits: Limits) -> Optional[Int]
-  return none if limits.timeout_ms == 0
-
-  some(Time.monotonic_ms + limits.timeout_ms)
-end
-
-def past?(active: Active) -> Bool
-  for end_at in option_list(active.deadline)
-    return Time.monotonic_ms >= end_at
-  end
-
-  false
-end
-
-def wait_ms(limits: Limits, live: List[Active]) -> Int
-  bound = WAIT_MS
-  if limits.heartbeat_ms > 0
-    bound = limits.heartbeat_ms
-  end
-
-  ends = live.flat_map { |a| option_list(a.deadline) }
-  return bound if ends.empty?
-
-  [[ends.min.unwrap! - Time.monotonic_ms, 0].max.unwrap!, bound].min.unwrap!
 end
 
 def option_list[T](value: Optional[T]) -> List[T]

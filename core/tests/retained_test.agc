@@ -1,4 +1,4 @@
-## Retained subagents (`retain: true`): a waited child is kept instead of deleted, stays after a server restart
+## Retained subagents (`retain: true`): a child is kept, its answer names its id, it stays after a server restart
 ## without appearing in the session list, and resumes with its prior context. Each turn here runs its fixture in
 ## order; the child of an `agent` call shares the identical replies.
 
@@ -10,7 +10,7 @@ import H from "support/harness"
 
 ANSWER = "Hello! It's a pleasure to meet you."
 
-# A waited `retain` task keeps its child: the answer names its stable id, its file stays on disk, and the session
+# A `retain` task keeps its child: the answer's wake names its stable id, its file stays on disk, and the session
 # list hides it. After a restart the child still loads with its history, `agent_list` names it `idle` with its
 # provider, model and profile, and a resumed `agent_send` (run here directly on a fresh table, as after a restart)
 # reaches the model with the prior context. `agent_delete` then removes the session file with its artifacts and
@@ -19,20 +19,23 @@ def test_retained_child_survives_restart_and_resumes_with_prior_context() -> Res
   calls: Channel[Core.Call] = Channel.new(4)
   replies = [
     "agent_retain.sse", "text.sse", "text.sse", "agent_list.sse", "text.sse", "spawn.sse", "text.sse", "text.sse",
+    "text.sse",
   ]
 
-  setup = H.Setup(replies: replies, registry: some(with_spawn(calls)), approvals: false)
+  setup = H.Setup(replies: replies, registry: some(with_spawn(calls)), approvals: false, max_rounds: some(1))
   H.using(setup) do |h|
     parent = try H.new_session(h)
     a = try H.subscribe(h, parent)
     _ = try H.send(h, parent, "Go.")
     a = try H.until(a, Protocol.EventKind.TurnFinished)
     H.close(a)
-    _ = try H.next_request(h)
-    _ = try H.next_request(h)
-    answered = (try H.next_request(h)).body
     child = try child_from_file(h, parent)
-    try Test.assert(answered.include?("[retained as #{child}]"), "the answer names no retained id")
+    _ = try H.until_history(h, parent, ["[retained as #{child}]"])
+    _ = try H.idle(h, parent)
+    for _i in 1..3
+      _ = try H.next_request(h)
+    end
+
     # The child is kept, on disk, and out of the session list.
     try Test.assert(File.stat(H.session_file(h, child)).ok?, "the retained child's file is gone")
     listed = (try H.get(h, Protocol.SESSIONS_PATH)).text
@@ -68,10 +71,11 @@ def test_retained_child_survives_restart_and_resumes_with_prior_context() -> Res
       send_tool = retained_tools().send
       ctx = retained_ctx(host, parent, r.work)
       resumed = try send_tool.run.call(ctx, try JSON.parse("{\"id\": \"#{child}\", \"text\": \"Follow up.\"}"))
-      try Test.assert(resumed.include?(ANSWER), "the resumed answer is gone: #{clipped(resumed)}")
+      try Test.eq(resumed, child)
       asked = (try H.next_request(r)).body
       try Test.assert(asked.include?("Say hi."), "the model lost the prior prompt")
       try Test.assert(asked.include?("Follow up."), "the model lost the follow-up")
+      try settled(r, parent, child, 2)
       # `agent_delete` removes the session file with its artifacts, and the next resume is refused as gone.
       delete_tool = retained_tools().delete
       deleted = try delete_tool.run.call(ctx, try JSON.parse("{\"id\": \"#{child}\"}"))
@@ -113,7 +117,7 @@ def competing_resumes_share_one_live_turn() -> Result[Void]
     ctx = retained_ctx(host, parent, h.work)
     started = try tools.agent.run.call(
       ctx,
-      try JSON.parse("{\"tasks\": [{\"prompt\": \"Say hi.\", \"retain\": true}], \"wait\": false}"),
+      try JSON.parse("{\"tasks\": [{\"prompt\": \"Say hi.\", \"retain\": true}]}"),
     )
 
     child = started.split("\n")[0].split(" ")[0]
@@ -158,10 +162,7 @@ def test_a_live_child_without_retain_is_not_listed() -> Result[Void]
     host = try host_of(calls)
     tools = retained_tools()
     ctx = retained_ctx(host, parent, h.work)
-    started = try tools.agent.run.call(
-      ctx,
-      try JSON.parse("{\"tasks\": [{\"prompt\": \"Say hi.\"}], \"wait\": false}"),
-    )
+    started = try tools.agent.run.call(ctx, try JSON.parse("{\"tasks\": [{\"prompt\": \"Say hi.\"}]}"))
 
     child = started.split("\n")[0].split(" ")[0]
     # Not retained, not listed: neither the handle nor `agent_list` names it.
@@ -195,9 +196,9 @@ end
 # handle lists, reads and resumes it.
 def test_a_stranger_is_not_found_on_a_retained_child() -> Result[Void]
   calls: Channel[Core.Call] = Channel.new(4)
-  replies = ["agent_retain.sse", "text.sse", "text.sse", "spawn.sse", "text.sse", "spawn.sse", "text.sse"]
+  replies = ["agent_retain.sse", "text.sse", "text.sse", "spawn.sse", "spawn.sse"]
 
-  setup = H.Setup(replies: replies, registry: some(with_spawn(calls)), approvals: false)
+  setup = H.Setup(replies: replies, registry: some(with_spawn(calls)), approvals: false, max_rounds: some(1))
   H.using(setup) do |h|
     parent = try H.new_session(h)
     a = try H.subscribe(h, parent)
@@ -205,6 +206,7 @@ def test_a_stranger_is_not_found_on_a_retained_child() -> Result[Void]
     a = try H.until(a, Protocol.EventKind.TurnFinished)
     H.close(a)
     child = try child_from_file(h, parent)
+    try settled(h, parent, child, 1)
     b = try H.subscribe(h, parent)
     _ = try H.send(h, parent, "Ping.")
     b = try H.until(b, Protocol.EventKind.TurnFinished)
@@ -243,7 +245,7 @@ def test_an_interrupted_retained_child_does_not_replay_its_tool() -> Result[Void
   pre_calls: Channel[Core.Call] = Channel.new(4)
   parked: Channel[Core.Call] = Channel.new(4)
   gate: Channel[Bool] = Channel.new(1)
-  replies = ["agent_retain_nowait.sse", "block.sse", "spawn.sse", "text.sse", "text.sse"]
+  replies = ["agent_retain.sse", "block.sse", "spawn.sse", "text.sse", "text.sse", "text.sse"]
   pre = H.Setup(
     replies: replies,
     registry: some(with_spawn_and_block(pre_calls, parked, gate)),
@@ -294,8 +296,10 @@ def test_an_interrupted_retained_child_does_not_replay_its_tool() -> Result[Void
       try Test.eq(cut.split("\"tool_started\"").size - 1, 1)
       try Test.eq(cut.split("\"tool_finished\"").size - 1, 0)
       resumed = try tools.send.run.call(ctx, try JSON.parse("{\"id\": \"#{child}\", \"text\": \"Again.\"}"))
-      try Test.assert(resumed.include?("end_turn"), "the resumed turn did not end: #{clipped(resumed)}")
-      try Test.assert(resumed.include?(ANSWER), "the resumed turn did not answer: #{clipped(resumed)}")
+      try Test.eq(resumed, child)
+      woke = try H.until_history(r, parent, ["[retained as #{child}]"])
+      try Test.assert(woke.include?("end_turn"), "the resumed turn did not end: #{clipped(woke)}")
+      try Test.assert(woke.include?(ANSWER), "the resumed turn did not answer: #{clipped(woke)}")
       after_resume = try tools.list.run.call(ctx, try JSON.parse("{}"))
       try Test.assert(after_resume.include?("#{child} idle "), "resumed child stayed interrupted: #{after_resume}")
       try Test.assert(not after_resume.include?("interrupted"), "resumed child still interrupted: #{after_resume}")
@@ -312,20 +316,19 @@ def test_an_interrupted_retained_child_does_not_replay_its_tool() -> Result[Void
   end
 end
 
-# Without `retain` nothing changes: a waited child is deleted with its answer, and its file is gone at once.
-def test_a_waited_child_without_retain_is_still_deleted() -> Result[Void]
+# Without `retain` the child is not retained: its answer's wake names no retained id.
+def test_a_child_without_retain_is_not_named_retained() -> Result[Void]
   calls: Channel[Core.Call] = Channel.new(4)
-  replies = ["agent_one.sse", "bash_echo.sse", "text.sse", "text.sse"]
-  H.using(H.Setup(replies: replies, registry: some(with_spawn(calls)), approvals: false)) do |h|
+  replies = ["agent_one.sse", "text.sse", "text.sse"]
+  setup = H.Setup(replies: replies, registry: some(with_spawn(calls)), approvals: false, max_rounds: some(1))
+  H.using(setup) do |h|
     parent = try H.new_session(h)
     a = try H.subscribe(h, parent)
     _ = try H.send(h, parent, "Go.")
     a = try H.until(a, Protocol.EventKind.TurnFinished)
     H.close(a)
-    child = try child_from_file(h, parent)
-    try Test.eq((try H.get(h, Protocol.session_path(child))).status, 404)
-    try Test.assert(not File.stat(H.session_file(h, child)).ok?, "the child's file stays")
-    said = (try H.session(h, parent)).history.map { |m| m.text }.join("\n")
+    said = try H.until_history(h, parent, [ANSWER])
+    _ = try H.idle(h, parent)
     Test.assert(not said.include?("[retained as"), "a plain child reads as retained")
   end
 end
@@ -408,7 +411,7 @@ end
 # onto the child before sending.
 def test_resume_confines_subdir_file_symlink_and_propagates_confine() -> Result[Void]
   calls: Channel[Core.Call] = Channel.new(4)
-  replies = ["spawn.sse", "text.sse", "text.sse", "text.sse", "text.sse", "text.sse"]
+  replies = ["spawn.sse", "text.sse", "text.sse", "text.sse", "text.sse", "text.sse", "text.sse", "text.sse"]
   setup = H.Setup(replies: replies, registry: some(with_spawn(calls)), approvals: false)
   H.using(setup) do |h|
     try Dir.mkdir("#{h.work}/sub")
@@ -427,11 +430,11 @@ def test_resume_confines_subdir_file_symlink_and_propagates_confine() -> Result[
     try Test.eq((try H.call(h, "PATCH", Protocol.session_path(parent), change, H.auth(h))).status, 200)
     # A valid subdirectory of the confined parent must resume and inherit `confine: true`.
     resumed_sub = try tools.send.run.call(ctx, try JSON.parse("{\"id\": \"#{sub_id}\", \"text\": \"In sub.\"}"))
-    try Test.assert(resumed_sub.include?(ANSWER), "confined subdir did not resume: #{resumed_sub}")
+    try Test.eq(resumed_sub, sub_id)
     try Test.eq((try host.snapshot.call(sub_id)).confine, true)
     # Same-folder child also gets `confine: true` propagated on resume.
     resumed_same = try tools.send.run.call(ctx, try JSON.parse("{\"id\": \"#{same_id}\", \"text\": \"In root.\"}"))
-    try Test.assert(resumed_same.include?(ANSWER), "confined root child did not resume: #{resumed_same}")
+    try Test.eq(resumed_same, same_id)
     try Test.eq((try host.snapshot.call(same_id)).confine, true)
     # A regular file is not a folder: refused.
     as_file = retained_rig(
@@ -463,7 +466,11 @@ end
 # `/reload`, and server restart.
 def test_retained_child_tool_ceiling_survives_patch_reload_and_restart() -> Result[Void]
   calls: Channel[Core.Call] = Channel.new(4)
-  replies = ["spawn.sse", "text.sse", "text.sse", "text.sse", "spawn.sse", "text.sse", "text.sse"]
+  replies = [
+    "spawn.sse", "text.sse", "text.sse", "text.sse", "text.sse", "text.sse", "spawn.sse", "text.sse", "text.sse",
+    "text.sse",
+  ]
+
   setup = H.Setup(replies: replies, registry: some(with_spawn(calls)), approvals: false, profiles: true)
   H.using(setup) do |h|
     dir = "#{h.base}/config/finn/profiles"
@@ -479,6 +486,9 @@ def test_retained_child_tool_ceiling_survives_patch_reload_and_restart() -> Resu
     # First turn after creation (profile with `thinking: low` ran `SessionActor.update`).
     _ = try tools.send.run.call(ctx, try JSON.parse("{\"id\": \"#{child}\", \"text\": \"Turn 1.\"}"))
     first = tool_names((try H.next_request(h)).body)
+    try settled(h, parent, child, 1)
+    # The request of the parent's wake turn.
+    _ = try H.next_request(h)
     try Test.eq([first.include?("spawn"), first.include?("write_file")], [true, false])
     # Widen parent via PATCH and run `/reload`: child's ceiling must stay enforced.
     widen = Protocol.encode_update_session(Protocol.UpdateSession(profile: some("build")))
@@ -486,6 +496,9 @@ def test_retained_child_tool_ceiling_survives_patch_reload_and_restart() -> Resu
     try Test.eq((try H.post(h, Protocol.RELOAD_PATH, "")).status, 200)
     _ = try tools.send.run.call(ctx, try JSON.parse("{\"id\": \"#{child}\", \"text\": \"Turn 2.\"}"))
     second = tool_names((try H.next_request(h)).body)
+    try settled(h, parent, child, 2)
+    # The request of the parent's wake turn.
+    _ = try H.next_request(h)
     try Test.eq([second.include?("spawn"), second.include?("write_file")], [true, false])
     # Restart server: child's ceiling must still hold.
     after_calls: Channel[Core.Call] = Channel.new(4)
@@ -498,16 +511,17 @@ def test_retained_child_tool_ceiling_survives_patch_reload_and_restart() -> Resu
       after_ctx = retained_ctx(after_host, parent, r.work)
       _ = try after_tools.send.run.call(after_ctx, try JSON.parse("{\"id\": \"#{child}\", \"text\": \"Turn 3.\"}"))
       third = tool_names((try H.next_request(r)).body)
+      try settled(r, parent, child, 3)
       Test.eq([third.include?("spawn"), third.include?("write_file")], [true, false])
     end
   end
 end
 
 # Two concurrent `agent_send` calls on an idle retained child cannot both pass `resume_allowed`: one starts the
-# held turn and the second is refused immediately with `"is running"`, before the held reply is released.
+# held turn and the other is refused with `"is running"`, before the held reply is released.
 def test_concurrent_agent_send_on_idle_retained_child_refuses_second_immediately() -> Result[Void]
   calls: Channel[Core.Call] = Channel.new(4)
-  replies = ["spawn.sse", "text.sse", "text.sse@hold"]
+  replies = ["spawn.sse", "text.sse", "text.sse@hold", "text.sse"]
   setup = H.Setup(replies: replies, registry: some(with_spawn(calls)), approvals: false)
   H.using(setup) do |h|
     parent = try H.new_session(h)
@@ -519,37 +533,48 @@ def test_concurrent_agent_send_on_idle_retained_child_refuses_second_immediately
     payload = try JSON.parse("{\"id\": \"#{child}\", \"text\": \"Go.\"}")
     t1 = Task.spawn(-> { _ = results.send(tools.send.run.call(ctx, payload), 5000) })
     t2 = Task.spawn(-> { _ = results.send(tools.send.run.call(ctx, payload), 5000) })
-    # The loser must be refused immediately while the winner is still blocked on the held model reply.
-    loser = try results.recv(3000)
-    try Test.assert(not loser.ok?, "the second concurrent send was not refused: #{loser}")
-    try Test.assert(message_of(loser).include?("is running"), "unexpected refusal: #{loser}")
-    H.release(h)
-    winner = try results.recv(5000)
+    # Both answer while the winner's turn is still held on its model reply.
+    both = [try results.recv(3000), try results.recv(3000)]
     Task.await(t1)
     Task.await(t2)
-    Test.assert(winner.unwrap_or("").include?(ANSWER), "the winning send got no answer: #{winner}")
+    refused = both.select { |r| not r.ok? }
+    try Test.eq(refused.size, 1)
+    try Test.assert(message_of(refused[0]).include?("is running"), "unexpected refusal: #{refused[0]}")
+    try Test.eq(both.select { |r| r.ok? }.map { |r| r.unwrap_or("") }, [child])
+    H.release(h)
+    _ = try H.until_history(h, parent, ["[retained as #{child}]"])
+    _ = try H.idle(h, parent)
+    ok()
   end
 end
 
-# Resuming an idle retained child enforces `FINN_SUBAGENTS_MAX` (`limits.max`): while another child holds the cap,
-# resuming the retained child is refused, and once the slot frees it succeeds.
-def test_resume_respects_subagents_max_cap() -> Result[Void]
+# Resuming an idle retained child, or sending a follow-up to an idle open one, enforces `FINN_SUBAGENTS_MAX`
+# (`limits.max`): while another child holds the cap, the follow-up is refused, and once the slot frees it succeeds.
+def test_resume_and_followup_respect_subagents_max_cap() -> Result[Void]
+  try followup_respects_subagents_max_cap(true)
+  followup_respects_subagents_max_cap(false)
+end
+
+def followup_respects_subagents_max_cap(retain: Bool) -> Result[Void]
   calls: Channel[Core.Call] = Channel.new(4)
-  replies = ["spawn.sse", "text.sse", "text.sse@hold", "text.sse", "text.sse"]
+  replies = ["spawn.sse", "text.sse", "text.sse@hold", "text.sse", "text.sse", "text.sse", "text.sse"]
   setup = H.Setup(replies: replies, registry: some(with_spawn(calls)), approvals: false, max_rounds: some(1))
   H.using(setup) do |h|
     parent = try H.new_session(h)
     host = try host_of_after(h, parent, calls)
     tools = retained_tools(some(Agents.Limits(max: 1, timeout_ms: 0)))
     ctx = retained_ctx(host, parent, h.work)
-    idle_child = try host.create.call(Core.NewChild(retain: some(true)))
+    idle_child = try host.create.call(Core.NewChild(retain: some(retain)))
     # Start one async child holding the single slot.
-    started = try tools.agent.run.call(ctx, try JSON.parse("{\"tasks\": [{\"prompt\": \"Hold.\"}], \"wait\": false}"))
+    started = try tools.agent.run.call(ctx, try JSON.parse("{\"tasks\": [{\"prompt\": \"Hold.\"}]}"))
 
     running_child = started.split("\n")[0].split(" ")[0]
     refused = tools.send.run.call(ctx, try JSON.parse("{\"id\": \"#{idle_child}\", \"text\": \"Resume.\"}"))
     try Test.assert(not refused.ok?, "capped resume succeeded: #{refused}")
     try Test.assert(message_of(refused).include?("at most 1 subagents"), "unexpected cap message: #{refused}")
+    # A follow-up that joins the running turn takes no slot.
+    joined = tools.send.run.call(ctx, try JSON.parse("{\"id\": \"#{running_child}\", \"text\": \"Also.\"}"))
+    try Test.eq(joined, ok(running_child))
     # Release the running child, wait for it to finish, then resume succeeds.
     c = try H.subscribe(h, running_child)
     p = try H.subscribe(h, parent)
@@ -559,7 +584,10 @@ def test_resume_respects_subagents_max_cap() -> Result[Void]
     p = try H.until(p, Protocol.EventKind.TurnFinished)
     H.close(p)
     resumed = try tools.send.run.call(ctx, try JSON.parse("{\"id\": \"#{idle_child}\", \"text\": \"Resume.\"}"))
-    Test.assert(resumed.include?(ANSWER), "resume after slot freed failed: #{resumed}")
+    try Test.eq(resumed, idle_child)
+    _ = try H.until_history(h, parent, ["#{idle_child} (local/"])
+    _ = try H.idle(h, parent)
+    ok()
   end
 end
 
@@ -778,7 +806,6 @@ def retained_tools(limits: Optional[Agents.Limits] = none) -> RetainedTools
     ATS.new(),
     ATS.new(),
     ATS.new(),
-    ATS.new(),
     Agents.Saving(port: none, wanted: ATS.new(), timers: ATS.new()),
   )
 
@@ -827,7 +854,6 @@ def retained_rig(
     ATS.new(),
     ATS.new(),
     ATS.new(),
-    ATS.new(),
     Agents.Saving(port: none, wanted: ATS.new(), timers: ATS.new()),
     trusted,
   )
@@ -852,10 +878,20 @@ end
 def running_session(id: String) -> Protocol.Session = idle_session(id).with(turn_id: some("turn-1"))
 
 # The child id the parent's file names besides its own: the forwarded events carry it.
+# Waits until the parent has heard `n` answers of the retained child in all, and its wake turn is over.
+def settled(h: H.Harness, parent: String, child: String, n: Int) -> Result[Void]
+  _ = try H.idle(h, child)
+  _ = try H.until_history(h, parent, ["[retained as #{child}]"], n)
+  _ = try H.idle(h, parent)
+  ok()
+end
+
 def child_from_file(h: H.Harness, parent: String) -> Result[String]
   text = try File.read_text(H.session_file(h, parent))
+  # The id leads its line of the `agent` answer, before any ` (retained)`.
   for piece in text.split("\"")
-    return ok(piece) if piece.start_with?("s") and piece.include?("-") and piece.length < 20 and piece != parent
+    word = piece.split(" ")[0]
+    return ok(word) if word.start_with?("s") and word.include?("-") and word.length < 20 and word != parent
   end
 
   error("the parent's file names no child")
@@ -1035,7 +1071,6 @@ def deterministic_distinct_resume_cap_race() -> Result[Void]
     ATS.new(),
     ATS.new(),
     ATS.new(),
-    ATS.new(),
     Agents.Saving(port: none, wanted: ATS.new(), timers: ATS.new()),
   )
 
@@ -1047,8 +1082,8 @@ def deterministic_distinct_resume_cap_race() -> Result[Void]
     session: some("parent"),
   )
 
-  p1 = try JSON.parse("{\"id\": \"c1\", \"text\": \"Go.\", \"wait\": false}")
-  p2 = try JSON.parse("{\"id\": \"c2\", \"text\": \"Go.\", \"wait\": false}")
+  p1 = try JSON.parse("{\"id\": \"c1\", \"text\": \"Go.\"}")
+  p2 = try JSON.parse("{\"id\": \"c2\", \"text\": \"Go.\"}")
   results: Channel[Result[String]] = Channel.new(2)
   t1 = Task.spawn(-> { _ = results.send(send_tool.run.call(ctx, p1), 5000) })
   t2 = Task.spawn(-> { _ = results.send(send_tool.run.call(ctx, p2), 5000) })
@@ -1069,7 +1104,7 @@ end
 def server_distinct_resume_cap_race() -> Result[Void]
   calls: Channel[Core.Call] = Channel.new(4)
   replies = ["spawn.sse", "text.sse", "text.sse@hold", "text.sse"]
-  setup = H.Setup(replies: replies, registry: some(with_spawn(calls)), approvals: false)
+  setup = H.Setup(replies: replies, registry: some(with_spawn(calls)), approvals: false, max_rounds: some(1))
   H.using(setup) do |h|
     parent = try H.new_session(h)
     host = try host_of_after(h, parent, calls)
@@ -1082,13 +1117,18 @@ def server_distinct_resume_cap_race() -> Result[Void]
     p2 = try JSON.parse("{\"id\": \"#{c2}\", \"text\": \"Second.\"}")
     t1 = Task.spawn(-> { _ = results.send(tools.send.run.call(ctx, p1), 5000) })
     t2 = Task.spawn(-> { _ = results.send(tools.send.run.call(ctx, p2), 5000) })
-    first = try results.recv(3000)
-    H.release(h)
-    second = try results.recv(5000)
+    # Both answer while the winner's turn is still held on its model reply.
+    both = [try results.recv(3000), try results.recv(3000)]
     Task.await(t1)
     Task.await(t2)
-    try Test.assert(not first.ok?, "both concurrent distinct resumes succeeded: #{first}")
-    try Test.assert(message_of(first).include?("at most 1 subagents"), "unexpected cap message: #{first}")
-    Test.assert(second.unwrap_or("").include?(ANSWER), "winning distinct resume got no answer: #{second}")
+    refused = both.select { |r| not r.ok? }
+    try Test.eq(refused.size, 1)
+    try Test.assert(message_of(refused[0]).include?("at most 1 subagents"), "unexpected cap message: #{refused[0]}")
+    winner = both.select { |r| r.ok? }.map { |r| r.unwrap_or("") }
+    try Test.assert(winner == [c1] or winner == [c2], "no winning distinct resume: #{winner}")
+    H.release(h)
+    _ = try H.until_history(h, parent, ["[retained as #{winner[0]}]"])
+    _ = try H.idle(h, parent)
+    ok()
   end
 end

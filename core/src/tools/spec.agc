@@ -23,7 +23,7 @@ end
 ## (`worktree`, never both). A worktree isolates the Git changes, not the operating system access. With `retain`,
 ## the child is a retained subagent: its conversation is kept on disk under the parent's id, so it stays
 ## discoverable after a server restart (`agent_list`) and resumes with its prior context (`agent_send`); without
-## it the child lives in memory and a waited child is deleted with its answer.
+## it the child lives in memory, open for follow-up until it is deleted or its parent goes.
 struct NewChild
   provider: Optional[String] = none
   model: Optional[String] = none
@@ -31,8 +31,7 @@ struct NewChild
   cwd: Optional[String] = none
   worktree: Optional[Worktree] = none
   ## Keep the child's conversation on disk as a retained subagent of its parent (listed by `agent_list`, resumed
-  ## by `agent_send`, removed by `agent_delete` or with its parent); without it the child lives in memory and a
-  ## waited child is deleted with its answer.
+  ## by `agent_send`, removed by `agent_delete` or with its parent); without it the child lives in memory.
   retain: Optional[Bool] = none
 end
 

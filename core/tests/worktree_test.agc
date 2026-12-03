@@ -122,34 +122,33 @@ def test_rejected_folders_and_refs_leave_no_partial_allocation() -> Result[Void]
   end
 end
 
-# The model names a worktree and a folder per task, and the answers carry their paths and branches while the parent
-# checkout stays clean.
+# The model names a worktree and a folder per task: the `agent` answer carries their paths and branches, both
+# children's answers wake the parent, and the parent checkout stays clean.
 def test_agent_tasks_name_their_worktrees_and_folders() -> Result[Void]
-  replies = ["agent_worktree.sse", "text.sse", "text.sse", "text.sse"]
-  H.using(trusted_setup(replies, none)) do |h|
+  replies = ["agent_worktree.sse", "text.sse", "text.sse", "text.sse", "text.sse"]
+  setup = trusted_setup(replies, none).with(max_rounds: some(1))
+  H.using(setup) do |h|
     try init_repo(h.work)
     try Dir.mkdir("#{h.work}/sub")
     parent = try H.new_session(h)
     a = try H.subscribe(h, parent)
     _ = try H.send(h, parent, "Go.")
-    a = try H.until(a, Protocol.EventKind.TurnFinished)
+    a = try H.until(a, Protocol.EventKind.ToolFinished)
     H.close(a)
-    _ = try H.next_request(h)
-    _ = try H.next_request(h)
-    _ = try H.next_request(h)
-    body = (try H.next_request(h)).body
-    try Test.assert(body.include?("worktree: #{h.work}/.finn/worktrees/"), "no worktree path: #{body}")
-    try Test.assert(body.include?("(branch finn/"), "no worktree branch: #{body}")
-    try Test.assert(body.include?("cwd: #{h.work}/sub"), "no explicit folder: #{body}")
-    try Test.assert(body.include?(ANSWER), "no answers: #{body}")
+    lines = (try H.tool_output(a)).split("\n")
+    try Test.eq(lines.size, 2)
+    try Test.assert(lines[0].include?(" worktree: #{h.work}/.finn/worktrees/"), "no worktree path: #{lines[0]}")
+    try Test.assert(lines[0].include?("(branch finn/"), "no worktree branch: #{lines[0]}")
+    try Test.assert(lines[1].end_with?(" cwd: #{h.work}/sub"), "no explicit folder: #{lines[1]}")
+    _ = try H.until_history(h, parent, ["build (local/"], 2)
     tracked = try git(h.work, ["status", "--porcelain", "--untracked-files=no"])
     Test.assert(tracked.strip.empty?, "the parent checkout moved: #{tracked}")
   end
 end
 
-# An async start answers with the child's id, worktree path and branch on one line; the child keeps its worktree
-# after its turn.
-def test_an_async_start_names_the_worktree_in_its_id_line() -> Result[Void]
+# A start answers with the child's id, worktree path and branch on one line; the child keeps its worktree after its
+# turn.
+def test_a_start_names_the_worktree_in_its_id_line() -> Result[Void]
   calls: Channel[Core.Call] = Channel.new(4)
   replies = ["spawn.sse", "text.sse", "text.sse"]
   setup = trusted_setup(replies, some(with_spawn(calls)))
@@ -162,7 +161,6 @@ def test_an_async_start_names_the_worktree_in_its_id_line() -> Result[Void]
     H.close(a)
     host = try host_of(calls)
     turns: ATS[String, String] = ATS.new()
-    waits: ATS[String, Address[Agents.Heard]] = ATS.new()
     wakes: ATS[String, String] = ATS.new()
     names: ATS[String, String] = ATS.new()
     locks: ATS[String, Bool] = ATS.new()
@@ -170,7 +168,6 @@ def test_an_async_start_names_the_worktree_in_its_id_line() -> Result[Void]
       -> { [] },
       Agents.Limits(max: 0, timeout_ms: 0),
       turns,
-      waits,
       wakes,
       names,
       locks,
@@ -184,10 +181,7 @@ def test_an_async_start_names_the_worktree_in_its_id_line() -> Result[Void]
       session: some(parent),
     )
 
-    line = try tools[0].run.call(
-      ctx,
-      try JSON.parse("{\"tasks\": [{\"prompt\": \"Say hi.\", \"worktree\": {}}], \"wait\": false}"),
-    )
+    line = try tools[0].run.call(ctx, try JSON.parse("{\"tasks\": [{\"prompt\": \"Say hi.\", \"worktree\": {}}]}"))
 
     try Test.assert(line.include?("worktree: #{h.work}/.finn/worktrees/"), "no worktree path: #{line}")
     try Test.assert(line.include?("(branch finn/"), "no worktree branch: #{line}")
@@ -196,7 +190,7 @@ def test_an_async_start_names_the_worktree_in_its_id_line() -> Result[Void]
     c = try H.until(c, Protocol.EventKind.TurnFinished)
     H.close(c)
     listed = try git(h.work, ["worktree", "list", "--porcelain"])
-    Test.assert(listed.include?((try host.snapshot.call(id)).cwd), "the async child kept no worktree: #{listed}")
+    Test.assert(listed.include?((try host.snapshot.call(id)).cwd), "the child kept no worktree: #{listed}")
   end
 end
 
