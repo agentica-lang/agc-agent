@@ -71,10 +71,10 @@ def laid_out(app: State.Model, counted: Bool) -> Screen.Frame
   frame.with(top: top, marks: Select.marks(app.selection, top, frame.transcript.size))
 end
 
-## Where the terminal blinks its own cursor: the prompt's cell. It runs beside every frame drawn, so the rows that
+## Where the terminal shows its own cursor: the prompt's cell. It runs beside every frame drawn, so the rows that
 ## move it are the only ones found: the prompt's, and the panel's under it, which takes rows from the prompt on a
 ## screen too short to show both.
-def cursor(app: State.Model) -> TUI.Cursor
+def cursor(app: State.Model) -> Optional[TUI.Cursor]
   prompt = Prompt.view(app.prompt, State.cursor(app), app.width, app.height)
   editor = prompt.rows.size
   asked = approval_rows(app, Screen.panel_room(app.height, editor)).size

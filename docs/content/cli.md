@@ -160,7 +160,7 @@ The command runs as the `bash` tool would, with a timeout of 10 minutes. It neve
 | Ctrl+Y, Ctrl+N | allow or deny the call that waits for an approval |
 | Tab | move to the approval panel: `y` allow, `n` deny, `a` allow the same call for the session; Tab or Esc goes back |
 
-The mouse answers the keys of a panel, opens a tool call or the thinking, and moves the cursor in the prompt. The cursor of the prompt is the terminal's own, which blinks on its cell and is hidden while a picker or a dialog takes the keyboard.
+The mouse answers the keys of a panel, opens a tool call or the thinking, and moves the cursor in the prompt. The cursor of the prompt is the terminal's own (it blinks when the terminal is set to), hidden while a picker, a dialog or the approval panel takes the keyboard.
 
 ## The side panel
 

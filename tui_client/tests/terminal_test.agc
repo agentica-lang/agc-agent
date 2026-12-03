@@ -15,6 +15,8 @@ import Selecting from "../src/selecting"
 import Tty from "../src/terminal"
 import Transcript from "../src/transcript"
 import Approvals from "../src/approvals"
+import Screen from "../src/screen"
+import Views from "../src/views"
 import Args from "../src/args"
 import Logins from "../src/logins"
 
@@ -109,14 +111,31 @@ def test_a_dialog_hides_the_terminal_cursor() -> Result[Void]
   try Test.eq(App.terminal_cursor(model).some?, true)
   try Test.eq(App.terminal_cursor(model.with(picker: some(Picker.Picker()))), none)
   try Test.eq(App.terminal_cursor(model.with(mcp: some(State.McpPanel(servers: [])))), none)
-  Test.eq(App.terminal_cursor(model.with(agents_panel: some(State.AgentsPanel()))), none)
+  try Test.eq(App.terminal_cursor(model.with(agents_panel: some(State.AgentsPanel()))), none)
+  asked = Approvals.requested(Approvals.Panel(guard_ms: 0), approval(), 0)
+  try Test.eq(App.terminal_cursor(model.with(approvals: asked)).some?, true)
+  try Test.eq(App.terminal_cursor(model.with(approvals: asked.with(focused: true))), none)
+  Test.eq(App.terminal_cursor(model.with(height: 3)), none)
 end
 
-# The terminal's own cursor blinks on the cell of the prompt's cursor, so the prompt reads where typing goes without a
-# tick redrawing the screen.
-def test_the_terminal_cursor_blinks_on_the_prompt() -> Result[Void] = within(40, 10, &blinking)
+# With a panel under a prompt of two lines, the cursor's cell is the one a click on the prompt's cursor hits.
+def test_the_terminal_cursor_sits_on_a_prompt_above_a_panel() -> Result[Void]
+  seeded = App.seed(Client.unreachable_backend(), options(), Channel.new(1), 40, 12).with(id: "s1")
+  asked = Approvals.requested(Approvals.Panel(guard_ms: 0), approval(), 0)
+  model = seeded.with(prompt: "one\ntwo", cursor: 6, approvals: asked)
+  at = App.terminal_cursor(model).unwrap!
+  Test.eq(Screen.hit(Views.framed(model), at.x, at.y), Screen.Hit.Prompt(at.x, 1))
+end
 
-def blinking(rig: Rig) -> Result[Void]
+def approval() -> Protocol.ApprovalRequested
+  Protocol.ApprovalRequested(approval_id: "a1", call_id: "c1", tool: "write_file", preview: "x.txt", detail: "")
+end
+
+# The terminal's own cursor sits on the cell of the prompt's cursor, so the prompt reads where typing goes without a
+# tick redrawing the screen.
+def test_the_terminal_cursor_sits_on_the_prompt() -> Result[Void] = within(40, 10, &on_the_prompt)
+
+def on_the_prompt(rig: Rig) -> Result[Void]
   for char in ["a", "b"]
     try press(rig, TUI.Event.Char(char, TUI.Mods()))
   end
