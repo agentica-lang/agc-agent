@@ -12,6 +12,8 @@ ANSWER = "Hello! It's a pleasure to meet you."
 
 # `agent` with two tasks answers both in input order, and the parent's next request holds the answers but not the
 # children's tool output.
+FAIL_STOP = "fail-stop"
+
 def test_agent_with_two_tasks_answers_both_in_input_order() -> Result[Void]
   replies = ["agent_two.sse", "bash_echo.sse", "text.sse", "bash_echo.sse", "text.sse", "text.sse"]
   H.using(H.Setup(replies: replies, approvals: false)) do |h|
@@ -1262,8 +1264,32 @@ def test_deleting_a_timed_child_ends_its_timer() -> Result[Void]
   Task.sleep(50)
   delete = try JSON.parse("{\"id\": \"child-1\"}")
   _ = try setup.rig.tools[4].run.call(setup.rig.ctx, delete)
+  # A timer left running fails the test through the runner's pending-task check.
   Task.sleep(100)
   Test.assert(setup.rig.turns.keys().empty?, "a turn is left behind")
+end
+
+# A finish that comes after a newer turn was recorded wakes nothing and ends its own turn's timer.
+def test_a_stale_finish_ends_its_timer() -> Result[Void]
+  setup = timing_rig(60_000)
+  try Test.eq(try setup.rig.tools[0].run.call(setup.rig.ctx, try start_input()), "child-1")
+  Task.sleep(50)
+  setup.rig.turns.put("child-1", "turn-2")
+  setup.running.put("child-1", "")
+  fire_now(setup.rig.handlers, "child-1", "turn-1")
+  # A timer left running fails the test through the runner's pending-task check.
+  Task.sleep(100)
+  Test.assert(not setup.rig.woken.recv(0).ok?, "a stale finish woke the session")
+end
+
+# A timed-out turn whose stop fails says so, and stays tracked so the cap still counts it.
+def test_a_failed_stop_keeps_the_turn_tracked() -> Result[Void]
+  setup = timing_rig(100)
+  setup.running.put(FAIL_STOP, "yes")
+  try Test.eq(try setup.rig.tools[0].run.call(setup.rig.ctx, try start_input()), "child-1")
+  woke = try setup.rig.woken.recv(5000)
+  try Test.assert(woke.text.include?("timed out after 100 ms; the stop failed"), "no stop failure: #{woke.text}")
+  Test.eq(setup.rig.turns.get("child-1").unwrap_or(""), "turn-1")
 end
 
 # A turn whose finish never comes still wakes once at its deadline, as `ended`, with nothing to stop.
@@ -1280,10 +1306,10 @@ end
 # A waited `agent_send` queued into a timed background turn takes it over: the waiter alone answers, at its own
 # deadline, and the background timer neither stops the turn nor wakes the session.
 def test_a_waited_send_takes_a_timed_background_turn_over() -> Result[Void]
-  setup = timing_rig(300)
+  setup = timing_rig(1000)
   try Test.eq(try setup.rig.tools[0].run.call(setup.rig.ctx, try start_input()), "child-1")
-  # Half the timeout in: the background deadline then falls inside the waited call, before its own.
-  Task.sleep(150)
+  # Half the timeout in: the background deadline then falls inside the waited call, well before its own.
+  Task.sleep(500)
   send = setup.rig.tools[1]
   ctx = setup.rig.ctx
   waited = try send_input(true)
@@ -1291,7 +1317,7 @@ def test_a_waited_send_takes_a_timed_background_turn_over() -> Result[Void]
   try Test.eq(try setup.stops.recv(5000), "any turn-1")
   fire_now(setup.rig.handlers, "child-1", "turn-1")
   answer = try Task.await(call)
-  try Test.assert(answer.include?("timed out after 300 ms"), "the waiter did not answer at its deadline: #{answer}")
+  try Test.assert(answer.include?("timed out after 1000 ms"), "the waiter did not answer at its deadline: #{answer}")
   try Test.assert(not setup.stops.recv(0).ok?, "the turn was stopped twice")
   Test.assert(not setup.rig.woken.recv(300).ok?, "a background wake delivered the waited turn too")
 end
@@ -1313,7 +1339,8 @@ end
 
 # A child whose turns run until a test finishes them or a stop ends them: a send to an idle child starts the next
 # turn (`turn-1`, `turn-2`, ...) and one to a busy child queues into its running turn, as a session does; a stop
-# records the turn it stopped, and a stop of a turn ends only that turn (a stop of whatever runs records `any`).
+# records the turn it stopped, and a stop of a turn ends only that turn (a stop of whatever runs records `any`). A
+# `FAIL_STOP` entry in `running` makes every stop fail.
 def timing_host(
   handlers: Channel[Fn[Spec.Seen, Void]],
   woken: Channel[Woke],
@@ -1322,6 +1349,8 @@ def timing_host(
 ) -> Spec.Host
   sent: ATS[String, Int] = ATS.new()
   stop = ->(id: String, turn: String) {
+    return error("the stop failed") if running.get(FAIL_STOP).ok?
+
     now = running.get(id).unwrap_or("")
     return ok(false) if now.empty? or (not turn.empty? and now != turn)
 
