@@ -377,8 +377,9 @@ def run_send(
     try claim_resume_slot(host, args.id, limits, turns, wakes, locks, saving, resuming)
   end
 
+  held = retained or try claim_followup_slot(host, args.id, limits, turns, wakes, locks, saving, resuming)
   store = gated(ctx, saving)
-  send_async(host, own, args, limits, turns, wakes, names, locks, store, retained, resuming)
+  send_async(host, own, args, limits, turns, wakes, names, locks, store, held, resuming)
 end
 
 # `wait` is gone: every subagent runs in the background, so a call that still sends it is refused before any child
@@ -968,7 +969,7 @@ def send_async(
   names: ATS[String, String],
   locks: ATS[String, Bool],
   saving: Saving,
-  retained: Bool,
+  held: Bool,
   resuming: ATS[String, Bool],
 ) -> Result[String]
   id = args.id
@@ -976,7 +977,7 @@ def send_async(
   prior = claim_wake(id, own, wakes)
   case ensure_watch(host, id, turns, wakes, names, locks, saving)
     error(e) ->
-      if retained
+      if held
         resuming.delete(id)
       end
 
@@ -989,7 +990,7 @@ def send_async(
   sent = send_turn(host, id, args.text)
   case sent
     error(e) ->
-      if retained
+      if held
         resuming.delete(id)
       end
 
@@ -999,7 +1000,7 @@ def send_async(
     ok(accepted) ->
       want(saving, id, args.deliverable)
       reconciled = reconcile_async(host, id, own, accepted, prior, turns, wakes, names, locks, saving)
-      if retained
+      if held
         resuming.delete(id)
       end
 
@@ -1146,7 +1147,7 @@ def dispatch(
     ok(_) ->
       for own in option_list(take_wake(locks, child, turn, turns, wakes))
         end_timer(saving, child, turn)
-        wake_parent(host, own, child, names, saving, seen, reason)
+        wake_now(host, own, child, names, saving, reason)
       end
 
     error(_) ->
@@ -1158,24 +1159,10 @@ def dispatch(
   end
 end
 
-# The wake of an async answer: one event wakes once, and a child gone since is no wake. The wake comes from the
-# extension, since only a child's own handle wakes as the child.
-def wake_parent(
-  host: Spec.Host,
-  own: String,
-  child: String,
-  names: ATS[String, String],
-  saving: Saving,
-  seen: Spec.Seen,
-  reason: String,
-) -> Void
-  wake_now(host, own, child, names, saving, reason)
-end
-
-# The same wake without the event at hand: the answer the child's snapshot holds now, under the same headed line.
-# A send that reconciles an already-ended turn wakes this way, with `ended` for the reason the deferred finish
-# carried. The flag is consumed up front: `take_wake` claimed this
-# turn, so no newer flag for this child can exist at this point.
+# The wake of an answer: the answer the child's snapshot holds now, under its headed line; a child gone since is no
+# wake. The wake comes from the extension, since only a child's own handle wakes as the child. A send that
+# reconciles an already-ended turn wakes with `ended` for the reason the deferred finish carried. The deliverable
+# flag is consumed up front: `take_wake` claimed this turn, so no newer flag for this child can exist at this point.
 def wake_now(
   host: Spec.Host,
   own: String,
@@ -1274,6 +1261,35 @@ def claim_resume_slot(
   return ok() if allowed
 
   error(capped(limits.max))
+end
+
+# The cap slot of a follow-up that starts a turn on an open child that is not retained, as a resume takes one: a
+# child whose turn runs takes the text into that turn and needs none, and a child that is not this session's fails
+# at the send. `true` when the slot is held in `resuming`, which the send gives back once its turn is tracked.
+def claim_followup_slot(
+  host: Spec.Host,
+  id: String,
+  limits: Limits,
+  turns: ATS[String, String],
+  wakes: ATS[String, String],
+  locks: ATS[String, Bool],
+  saving: Saving,
+  resuming: ATS[String, Bool],
+) -> Result[Bool]
+  return ok(false) if limits.max == 0
+
+  idle = case host.snapshot.call(id)
+    ok(child) -> child.turn_id.none?
+    error(_) -> false
+  end
+
+  return ok(false) if not idle
+  if not resuming.put_new(id, false)
+    return error("subagent #{id} is starting a turn; wait for its answer or stop it with agent_stop")
+  end
+
+  try claim_resume_slot(host, id, limits, turns, wakes, locks, saving, resuming)
+  ok(true)
 end
 
 # Atomically reserve `count` cap slots for newly started children under `CAP_LOCK`, returning their keys in `resuming`.

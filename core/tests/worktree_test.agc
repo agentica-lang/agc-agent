@@ -140,7 +140,7 @@ def test_agent_tasks_name_their_worktrees_and_folders() -> Result[Void]
     try Test.assert(lines[0].include?(" worktree: #{h.work}/.finn/worktrees/"), "no worktree path: #{lines[0]}")
     try Test.assert(lines[0].include?("(branch finn/"), "no worktree branch: #{lines[0]}")
     try Test.assert(lines[1].end_with?(" cwd: #{h.work}/sub"), "no explicit folder: #{lines[1]}")
-    try until_heads(h, parent, 2)
+    _ = try H.until_history(h, parent, ["build (local/"], 2)
     tracked = try git(h.work, ["status", "--porcelain", "--untracked-files=no"])
     Test.assert(tracked.strip.empty?, "the parent checkout moved: #{tracked}")
   end
@@ -363,19 +363,6 @@ private
 # A server setup whose work folder counts as trusted, so managed worktrees may start there.
 def trusted_setup(replies: List[String], registry: Optional[Core.Registry]) -> H.Setup
   H.Setup(replies: replies, registry: registry, approvals: false, skills: true, trust: some(["work"]))
-end
-
-# Waits until `count` answers woke the parent, each under its headed line with the child's answer.
-def until_heads(h: H.Harness, parent: String, count: Int) -> Result[Void]
-  for _i in 1..200
-    # Wakes that land together join one message, so the heads are counted in the whole text.
-    text = H.said((try H.session(h, parent)).history).map { |m| m.text }.join("\n")
-    return ok() if text.split("build (local/").size - 1 >= count
-
-    Task.sleep(50)
-  end
-
-  error("fewer than #{count} answers woke the parent")
 end
 
 def with_spawn(calls: Channel[Core.Call]) -> Core.Registry = Core.registry() |> Core.add_tool(spawn_tool(calls))

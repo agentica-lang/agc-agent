@@ -548,9 +548,14 @@ def test_concurrent_agent_send_on_idle_retained_child_refuses_second_immediately
   end
 end
 
-# Resuming an idle retained child enforces `FINN_SUBAGENTS_MAX` (`limits.max`): while another child holds the cap,
-# resuming the retained child is refused, and once the slot frees it succeeds.
-def test_resume_respects_subagents_max_cap() -> Result[Void]
+# Resuming an idle retained child, or sending a follow-up to an idle open one, enforces `FINN_SUBAGENTS_MAX`
+# (`limits.max`): while another child holds the cap, the follow-up is refused, and once the slot frees it succeeds.
+def test_resume_and_followup_respect_subagents_max_cap() -> Result[Void]
+  try followup_respects_subagents_max_cap(true)
+  followup_respects_subagents_max_cap(false)
+end
+
+def followup_respects_subagents_max_cap(retain: Bool) -> Result[Void]
   calls: Channel[Core.Call] = Channel.new(4)
   replies = ["spawn.sse", "text.sse", "text.sse@hold", "text.sse", "text.sse"]
   setup = H.Setup(replies: replies, registry: some(with_spawn(calls)), approvals: false, max_rounds: some(1))
@@ -559,7 +564,7 @@ def test_resume_respects_subagents_max_cap() -> Result[Void]
     host = try host_of_after(h, parent, calls)
     tools = retained_tools(some(Agents.Limits(max: 1, timeout_ms: 0)))
     ctx = retained_ctx(host, parent, h.work)
-    idle_child = try host.create.call(Core.NewChild(retain: some(true)))
+    idle_child = try host.create.call(Core.NewChild(retain: some(retain)))
     # Start one async child holding the single slot.
     started = try tools.agent.run.call(ctx, try JSON.parse("{\"tasks\": [{\"prompt\": \"Hold.\"}]}"))
 
@@ -577,7 +582,7 @@ def test_resume_respects_subagents_max_cap() -> Result[Void]
     H.close(p)
     resumed = try tools.send.run.call(ctx, try JSON.parse("{\"id\": \"#{idle_child}\", \"text\": \"Resume.\"}"))
     try Test.eq(resumed, idle_child)
-    _ = try H.until_history(h, parent, ["[retained as #{idle_child}]"])
+    _ = try H.until_history(h, parent, ["#{idle_child} (local/"])
     _ = try H.idle(h, parent)
     ok()
   end
@@ -873,18 +878,9 @@ def running_session(id: String) -> Protocol.Session = idle_session(id).with(turn
 # Waits until the parent has heard `n` answers of the retained child in all, and its wake turn is over.
 def settled(h: H.Harness, parent: String, child: String, n: Int) -> Result[Void]
   _ = try H.idle(h, child)
-  tag = "[retained as #{child}]"
-  for _i in 1..200
-    heard = (try H.session(h, parent)).history.select { |m| m.text.include?(tag) }.size
-    if heard >= n
-      _ = try H.idle(h, parent)
-      return ok()
-    end
-
-    Task.sleep(50)
-  end
-
-  error("the parent never heard answer #{n} of #{child}")
+  _ = try H.until_history(h, parent, ["[retained as #{child}]"], n)
+  _ = try H.idle(h, parent)
+  ok()
 end
 
 def child_from_file(h: H.Harness, parent: String) -> Result[String]

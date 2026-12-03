@@ -657,13 +657,14 @@ def idle(h: Harness, id: String) -> Result[Protocol.Session]
   error("the turn did not end")
 end
 
-## Waits until the history of the session holds every text of `needles` (a wake lands as a turn of its own), and gives
-## the history's text.
-def until_history(h: Harness, id: String, needles: List[String]) -> Result[String]
+## Waits until the history of the session holds every text of `needles` at least `times` times, and gives the
+## history's text. A wake lands as a message the session saves when its turn takes it, and wakes that land together
+## join one message, so the texts are counted in the whole history; no event says that a wake was saved.
+def until_history(h: Harness, id: String, needles: List[String], times: Int = 1) -> Result[String]
   text = ""
   for _i in 1..200
     text = (try session(h, id)).history.map { |m| m.text }.join("\n")
-    return ok(text) if needles.all? { |needle| text.include?(needle) }
+    return ok(text) if needles.all? { |needle| text.split(needle).size - 1 >= times }
 
     Task.sleep(50)
   end
