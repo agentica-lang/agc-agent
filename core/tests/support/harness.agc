@@ -671,11 +671,12 @@ def until_history(h: Harness, id: String, needles: List[String]) -> Result[Strin
   error("the history never held #{needles.inspect}: #{text}")
 end
 
-## The output of the session's own first finished call (a child's calls name their session).
+## The output of the session's own first finished call, or its summary when the output is the summary (a child's
+## calls name their session).
 def tool_output(sub: Sub) -> Result[String]
   for seen in sub.seen
     case seen.event
-      Protocol.Event.ToolFinished(done) if done.session.none? -> return ok(done.output.unwrap_or(""))
+      Protocol.Event.ToolFinished(done) if done.session.none? -> return ok(done.output.unwrap_or(done.summary))
       _ -> nil
     end
   end

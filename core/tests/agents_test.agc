@@ -97,6 +97,36 @@ def test_agent_answers_with_the_ids_and_the_answer_wakes_the_parent() -> Result[
   end
 end
 
+# A stop of the parent's running turn stops its background child's turn too, and the child stays open. Both the
+# parent's request after its call and the child's are held, so both turns still run when the stop lands.
+def test_a_stop_of_the_running_parent_turn_stops_the_children() -> Result[Void]
+  replies = ["agent_one.sse", "text.sse@hold", "text.sse@hold"]
+  H.using(H.Setup(replies: replies, approvals: false)) do |h|
+    parent = try H.new_session(h)
+    a = try H.subscribe(h, parent)
+    _ = try H.send(h, parent, "Go.")
+    a = try H.until(a, Protocol.EventKind.ToolFinished)
+    child = (try H.tool_output(a)).strip()
+    for _i in 1..3
+      _ = try H.next_request(h)
+    end
+
+    try Test.assert((try H.session(h, child)).turn_id.some?, "the child's turn is not running")
+    c = try H.subscribe(h, child)
+    try Test.eq((try H.post(h, Protocol.stop_path(parent), "{}")).status, 200)
+    a = try H.until(a, Protocol.EventKind.TurnFinished)
+    H.close(a)
+    try Test.eq(H.stop_reason(a), "cancelled")
+    c = try H.until(c, Protocol.EventKind.TurnFinished)
+    H.close(c)
+    try Test.eq(H.stop_reason(c), "cancelled")
+    try Test.eq((try H.get(h, Protocol.session_path(child))).status, 200)
+    H.release(h)
+    H.release(h)
+    ok()
+  end
+end
+
 # A timed-out child stops its turn, and its wake holds the part of the answer there is. The child's reply is
 # delayed past the timeout, so no test waits for anything.
 def test_a_timeout_stops_the_child_turn_and_keeps_a_partial_answer() -> Result[Void]

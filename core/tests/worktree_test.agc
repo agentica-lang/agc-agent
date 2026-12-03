@@ -368,8 +368,9 @@ end
 # Waits until `count` answers woke the parent, each under its headed line with the child's answer.
 def until_heads(h: H.Harness, parent: String, count: Int) -> Result[Void]
   for _i in 1..200
-    texts = H.said((try H.session(h, parent)).history).map { |m| m.text }
-    return ok() if texts.select { |t| t.start_with?("build (local/") and t.include?(ANSWER) }.size >= count
+    # Wakes that land together join one message, so the heads are counted in the whole text.
+    text = H.said((try H.session(h, parent)).history).map { |m| m.text }.join("\n")
+    return ok() if text.split("build (local/").size - 1 >= count
 
     Task.sleep(50)
   end

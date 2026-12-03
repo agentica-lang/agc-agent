@@ -248,6 +248,7 @@ def agent_description(roster: Fn[List[Profile]]) -> String
     "a message of its own, under `NAME (provider/model): reason` and cut at 8000 characters; do not wait or poll " +
     "for it. A task with `retain: true` keeps its child as a retained subagent: `agent_list` lists it, " +
     "`agent_send` resumes it with its prior context (also after a server restart), and `agent_delete` removes it. " +
+    "Every child stays open for `agent_send` after its answer: delete one you no longer need with `agent_delete`. " +
     "A task " +
     "with `deliverable: true` also saves its whole answer as a Markdown deliverable in this session: the result " +
     "carries a `[deliverable: ID]` reference with the first 8000 characters, and `read_tool_output` reads the " +
@@ -606,7 +607,7 @@ def claim_wake(child: String, own: String, wakes: ATS[String, String]) -> Option
 end
 
 # Take back what the claim added when the send never ran: only the owed wake (restoring any earlier entry, which
-# names the same session anyway), never another generation's turn or waiter.
+# names the same session anyway), never another generation's turn.
 def abandon_wake(wakes: ATS[String, String], child: String, prior: Optional[String]) -> Void
   case prior
     some(owed) -> wakes.put(child, owed)
@@ -615,7 +616,7 @@ def abandon_wake(wakes: ATS[String, String], child: String, prior: Optional[Stri
 end
 
 # Forget what this call's send recorded when the child is gone since: the turn only while it is still the accepted
-# one, and the owed wake. A live turn or waiter belongs to another generation and is left alone.
+# one, and the owed wake. A live turn of another generation is left alone.
 def forget_own(
   turns: ATS[String, String],
   wakes: ATS[String, String],
