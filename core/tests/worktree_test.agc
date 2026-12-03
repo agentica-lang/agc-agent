@@ -174,7 +174,7 @@ def test_an_async_start_names_the_worktree_in_its_id_line() -> Result[Void]
       wakes,
       names,
       locks,
-      Agents.Saving(port: none, wanted: ATS.new()),
+      Agents.Saving(port: none, wanted: ATS.new(), timers: ATS.new()),
     )
 
     ctx = Spec.Context(

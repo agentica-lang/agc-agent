@@ -12,6 +12,8 @@ ANSWER = "Hello! It's a pleasure to meet you."
 
 # `agent` with two tasks answers both in input order, and the parent's next request holds the answers but not the
 # children's tool output.
+FAIL_STOP = "fail-stop"
+
 def test_agent_with_two_tasks_answers_both_in_input_order() -> Result[Void]
   replies = ["agent_two.sse", "bash_echo.sse", "text.sse", "bash_echo.sse", "text.sse", "text.sse"]
   H.using(H.Setup(replies: replies, approvals: false)) do |h|
@@ -207,7 +209,7 @@ def test_async_then_two_waited_followups_each_get_an_answer() -> Result[Void]
       wakes,
       names,
       locks,
-      Agents.Saving(port: none, wanted: ATS.new()),
+      Agents.Saving(port: none, wanted: ATS.new(), timers: ATS.new()),
     )
 
     ctx = Spec.Context(
@@ -260,7 +262,7 @@ def test_async_batch_over_cap_starts_nothing() -> Result[Void]
       wakes,
       names,
       locks,
-      Agents.Saving(port: none, wanted: ATS.new()),
+      Agents.Saving(port: none, wanted: ATS.new(), timers: ATS.new()),
     )
 
     ctx = Spec.Context(
@@ -308,7 +310,7 @@ def test_empty_profile_means_the_sessions_own() -> Result[Void]
       wakes,
       names,
       locks,
-      Agents.Saving(port: none, wanted: ATS.new()),
+      Agents.Saving(port: none, wanted: ATS.new(), timers: ATS.new()),
     )
 
     ctx = Spec.Context(
@@ -381,6 +383,13 @@ def test_child_request_hides_subagent_tools() -> Result[Void]
       try Test.assert(offered.include?("agent_delete"), "the parent request hides agent_delete")
     end
 
+    # The system prompt teaches the native tools, in the background, over an external agent program.
+    messages = try JSON.get(try JSON.parse(parents[0].body), "messages")
+    system = try JSON.string(try JSON.get(try JSON.at(messages, 0), "content"))
+    for taught in ["never an external agent program", "ask before you use a different model", "in the background"]
+      try Test.assert(system.include?(taught), "the system prompt does not say #{taught.inspect}")
+    end
+
     child_tools = tool_names(children[0].body)
     try Test.assert(not child_tools.include?("agent"), "the child request offers agent: #{child_tools.join(", ")}")
     try Test.assert(not child_tools.include?("agent_send"), "the child request offers agent_send")
@@ -419,7 +428,7 @@ def test_waited_child_kept_open_then_sent_async_wakes_parent_once() -> Result[Vo
       wakes,
       names,
       locks,
-      Agents.Saving(port: none, wanted: ATS.new()),
+      Agents.Saving(port: none, wanted: ATS.new(), timers: ATS.new()),
     )
 
     ctx = Spec.Context(
@@ -464,7 +473,7 @@ def test_an_idle_child_with_an_expected_turn_frees_its_cap_slot() -> Result[Void
     wakes,
     names,
     locks,
-    Agents.Saving(port: none, wanted: ATS.new()),
+    Agents.Saving(port: none, wanted: ATS.new(), timers: ATS.new()),
   )
 
   ctx = Spec.Context(
@@ -557,6 +566,12 @@ struct Immediate
   locks: ATS[String, Bool]
   tools: List[Spec.Tool]
   ctx: Spec.Context
+end
+
+struct TimingRig
+  rig: Immediate
+  stops: Channel[String]
+  running: ATS[String, String]
 end
 
 # The child whose tool call the events name.
@@ -759,7 +774,7 @@ def immediate() -> Immediate
     wakes,
     names,
     locks,
-    Agents.Saving(port: none, wanted: ATS.new()),
+    Agents.Saving(port: none, wanted: ATS.new(), timers: ATS.new()),
   )
 
   ctx = Spec.Context(
@@ -784,7 +799,12 @@ def immediate() -> Immediate
 end
 
 # Everything a scripted run needs: the same tables, tools and context as `immediate`, on the given handle.
-def rig_on(handlers: Channel[Fn[Spec.Seen, Void]], woken: Channel[Woke], host: Spec.Host) -> Immediate
+def rig_on(
+  handlers: Channel[Fn[Spec.Seen, Void]],
+  woken: Channel[Woke],
+  host: Spec.Host,
+  timeout_ms: Int = 0,
+) -> Immediate
   turns: ATS[String, String] = ATS.new()
   waits: ATS[String, Address[Agents.Heard]] = ATS.new()
   wakes: ATS[String, String] = ATS.new()
@@ -792,13 +812,13 @@ def rig_on(handlers: Channel[Fn[Spec.Seen, Void]], woken: Channel[Woke], host: S
   names: ATS[String, String] = ATS.new()
   tools = Agents.tools(
     -> { [] },
-    Agents.Limits(max: 0, timeout_ms: 0),
+    Agents.Limits(max: 0, timeout_ms: timeout_ms),
     turns,
     waits,
     wakes,
     names,
     locks,
-    Agents.Saving(port: none, wanted: ATS.new()),
+    Agents.Saving(port: none, wanted: ATS.new(), timers: ATS.new()),
   )
 
   ctx = Spec.Context(
@@ -1188,6 +1208,199 @@ def check_immediate_wake(setup: Immediate) -> Result[Void]
   Test.assert(setup.wakes.keys().empty?, "a wake is left behind")
 end
 
+# `FINN_SUBAGENT_TIMEOUT_MS` stops a background child's turn: the one its send started, never a later one. A turn
+# that ends in time wakes once with its answer; the next turn, still running at its own deadline, is stopped (that
+# turn only) and wakes once with the part of the answer there is, and its cancelled finish wakes nothing.
+def test_a_background_turn_times_out_and_only_that_turn() -> Result[Void]
+  setup = timing_rig(300)
+  try Test.eq(try setup.rig.tools[0].run.call(setup.rig.ctx, try start_input()), "child-1")
+  setup.running.put("child-1", "")
+  fire_now(setup.rig.handlers, "child-1", "turn-1")
+  first = try setup.rig.woken.recv(5000)
+  try Test.assert(first.text.include?("build (local/m): end_turn"), "the first turn did not wake: #{first.text}")
+  try Test.eq(try setup.rig.tools[1].run.call(setup.rig.ctx, try send_input(false)), "child-1")
+  try Test.eq(try setup.stops.recv(5000), "turn-2")
+  timed = try setup.rig.woken.recv(5000)
+  try Test.eq(timed.id, "parent")
+  try Test.assert(timed.text.include?("build (local/m): timed out after 300 ms"), "no timeout wake: #{timed.text}")
+  try Test.assert(timed.text.include?(ANSWER), "the wake has no partial answer: #{timed.text}")
+  fire_now(setup.rig.handlers, "child-1", "turn-2")
+  try Test.assert(not setup.rig.woken.recv(200).ok?, "the stopped turn woke again")
+  try Test.assert(setup.rig.turns.keys().empty?, "a turn is left behind")
+  Test.assert(setup.rig.wakes.keys().empty?, "a wake is left behind")
+end
+
+# A background start's own turn times out the same way: it is stopped and wakes once.
+def test_a_background_start_times_out() -> Result[Void]
+  setup = timing_rig(100)
+  try Test.eq(try setup.rig.tools[0].run.call(setup.rig.ctx, try start_input()), "child-1")
+  try Test.eq(try setup.stops.recv(5000), "turn-1")
+  timed = try setup.rig.woken.recv(5000)
+  try Test.assert(timed.text.include?("timed out after 100 ms"), "no timeout wake: #{timed.text}")
+  fire_now(setup.rig.handlers, "child-1", "turn-1")
+  Test.assert(not setup.rig.woken.recv(200).ok?, "the stopped turn woke again")
+end
+
+# A turn that ends before its deadline leaves no timer running, also when a follow-up was queued into it: the test
+# runner fails a test whose tasks still run when it returns, and the timeout here is far past the test.
+def test_a_turn_that_ends_in_time_leaves_no_timer() -> Result[Void]
+  setup = timing_rig(60_000)
+  try Test.eq(try setup.rig.tools[0].run.call(setup.rig.ctx, try start_input()), "child-1")
+  try Test.eq(try setup.rig.tools[1].run.call(setup.rig.ctx, try send_input(false)), "child-1")
+  setup.running.put("child-1", "")
+  fire_now(setup.rig.handlers, "child-1", "turn-1")
+  woke = try setup.rig.woken.recv(5000)
+  try Test.assert(woke.text.include?("end_turn"), "the turn did not wake: #{woke.text}")
+  # The ended timer exits on its next run, which the wake can come before.
+  Task.sleep(100)
+  Test.assert(setup.rig.wakes.keys().empty?, "a wake is left behind")
+end
+
+# Deleting a child with a running timed turn ends its timer: the timeout is far past the test.
+def test_deleting_a_timed_child_ends_its_timer() -> Result[Void]
+  setup = timing_rig(60_000)
+  try Test.eq(try setup.rig.tools[0].run.call(setup.rig.ctx, try start_input()), "child-1")
+  # The timer registers first, so only the delete can end it.
+  Task.sleep(50)
+  delete = try JSON.parse("{\"id\": \"child-1\"}")
+  _ = try setup.rig.tools[4].run.call(setup.rig.ctx, delete)
+  # A timer left running fails the test through the runner's pending-task check.
+  Task.sleep(100)
+  Test.assert(setup.rig.turns.keys().empty?, "a turn is left behind")
+end
+
+# A finish that comes after a newer turn was recorded wakes nothing and ends its own turn's timer.
+def test_a_stale_finish_ends_its_timer() -> Result[Void]
+  setup = timing_rig(60_000)
+  try Test.eq(try setup.rig.tools[0].run.call(setup.rig.ctx, try start_input()), "child-1")
+  Task.sleep(50)
+  setup.rig.turns.put("child-1", "turn-2")
+  setup.running.put("child-1", "")
+  fire_now(setup.rig.handlers, "child-1", "turn-1")
+  # A timer left running fails the test through the runner's pending-task check.
+  Task.sleep(100)
+  Test.assert(not setup.rig.woken.recv(0).ok?, "a stale finish woke the session")
+end
+
+# A timed-out turn whose stop fails says so, and stays tracked so the cap still counts it.
+def test_a_failed_stop_keeps_the_turn_tracked() -> Result[Void]
+  setup = timing_rig(100)
+  setup.running.put(FAIL_STOP, "yes")
+  try Test.eq(try setup.rig.tools[0].run.call(setup.rig.ctx, try start_input()), "child-1")
+  woke = try setup.rig.woken.recv(5000)
+  try Test.assert(woke.text.include?("timed out after 100 ms; the stop failed"), "no stop failure: #{woke.text}")
+  Test.eq(setup.rig.turns.get("child-1").unwrap_or(""), "turn-1")
+end
+
+# A turn whose finish never comes still wakes once at its deadline, as `ended`, with nothing to stop.
+def test_a_lost_finish_wakes_at_the_deadline() -> Result[Void]
+  setup = timing_rig(100)
+  try Test.eq(try setup.rig.tools[0].run.call(setup.rig.ctx, try start_input()), "child-1")
+  setup.running.put("child-1", "")
+  woke = try setup.rig.woken.recv(5000)
+  try Test.assert(woke.text.include?("build (local/m): ended"), "the lost finish did not wake: #{woke.text}")
+  try Test.assert(not setup.stops.recv(0).ok?, "an ended turn was stopped")
+  Test.assert(not setup.rig.woken.recv(200).ok?, "it woke twice")
+end
+
+# A waited `agent_send` queued into a timed background turn takes it over: the waiter alone answers, at its own
+# deadline, and the background timer neither stops the turn nor wakes the session.
+def test_a_waited_send_takes_a_timed_background_turn_over() -> Result[Void]
+  setup = timing_rig(1000)
+  try Test.eq(try setup.rig.tools[0].run.call(setup.rig.ctx, try start_input()), "child-1")
+  # Half the timeout in: the background deadline then falls inside the waited call, well before its own.
+  Task.sleep(500)
+  send = setup.rig.tools[1]
+  ctx = setup.rig.ctx
+  waited = try send_input(true)
+  call = Task.spawn do send.run.call(ctx, waited) end
+  try Test.eq(try setup.stops.recv(5000), "any turn-1")
+  fire_now(setup.rig.handlers, "child-1", "turn-1")
+  answer = try Task.await(call)
+  try Test.assert(answer.include?("timed out after 1000 ms"), "the waiter did not answer at its deadline: #{answer}")
+  try Test.assert(not setup.stops.recv(0).ok?, "the turn was stopped twice")
+  Test.assert(not setup.rig.woken.recv(300).ok?, "a background wake delivered the waited turn too")
+end
+
+def timing_rig(timeout_ms: Int) -> TimingRig
+  handlers: Channel[Fn[Spec.Seen, Void]] = Channel.new(1)
+  woken: Channel[Woke] = Channel.new(4)
+  stops: Channel[String] = Channel.new(4)
+  running: ATS[String, String] = ATS.new()
+  rig = rig_on(handlers, woken, timing_host(handlers, woken, stops, running), timeout_ms)
+  TimingRig(rig: rig, stops: stops, running: running)
+end
+
+def start_input() -> Result[JSON.Value] = JSON.parse("{\"tasks\": [{\"prompt\": \"Say hi.\"}], \"wait\": false}")
+
+def send_input(wait: Bool) -> Result[JSON.Value]
+  JSON.parse("{\"id\": \"child-1\", \"text\": \"Again.\", \"wait\": #{wait}}")
+end
+
+# A child whose turns run until a test finishes them or a stop ends them: a send to an idle child starts the next
+# turn (`turn-1`, `turn-2`, ...) and one to a busy child queues into its running turn, as a session does; a stop
+# records the turn it stopped, and a stop of a turn ends only that turn (a stop of whatever runs records `any`). A
+# `FAIL_STOP` entry in `running` makes every stop fail.
+def timing_host(
+  handlers: Channel[Fn[Spec.Seen, Void]],
+  woken: Channel[Woke],
+  stops: Channel[String],
+  running: ATS[String, String],
+) -> Spec.Host
+  sent: ATS[String, Int] = ATS.new()
+  stop = ->(id: String, turn: String) {
+    return error("the stop failed") if running.get(FAIL_STOP).ok?
+
+    now = running.get(id).unwrap_or("")
+    return ok(false) if now.empty? or (not turn.empty? and now != turn)
+
+    running.put(id, "")
+    stopped = now
+    if turn.empty?
+      stopped = "any #{now}"
+    end
+
+    _ = stops.send(stopped, 1000)
+    ok(true)
+  }
+
+  Spec.Host(
+    create: ->(_child: Spec.NewChild) { ok("child-1") },
+    send: ->(id: String, text: String) {
+      if id == "child-1"
+        busy = running.get(id).unwrap_or("")
+        return ok(Protocol.MessageAccepted(turn_id: busy)) if not busy.empty?
+
+        count = sent.get(id).unwrap_or(0) + 1
+        sent.put(id, count)
+        running.put(id, "turn-#{count}")
+        return ok(Protocol.MessageAccepted(turn_id: "turn-#{count}"))
+      end
+
+      _ = woken.send(Woke(id: id, text: text), 1000)
+      ok(Protocol.MessageAccepted(turn_id: "wake-turn"))
+    },
+    stop: ->(id: String) { stop.call(id, "") },
+    stop_turn: some(stop),
+    delete: ->(_id: String) { ok() },
+    snapshot: ->(id: String) {
+      if id == "child-1"
+        turn = running.get(id).unwrap_or("")
+        return ok(running_child(id, turn)) if not turn.empty?
+
+        return ok(running_child(id, "").with(turn_id: none))
+      end
+
+      ok(immediate_parent(id))
+    },
+    watch: ->(_id: String, _names: List[String], handler: Fn[Spec.Seen, Void]) {
+      _ = handlers.send(handler, 0)
+      ok()
+    },
+    retained: -> { ok([]) },
+  )
+end
+
 # A stale finish that lands between an async `agent_send`'s wake registration and its send answer wakes nothing:
 # the send reconciles it from its snapshot, and only the live turn's finish wakes, exactly once.
 def test_async_send_with_stale_finish_before_send_returns_wakes_once() -> Result[Void]
@@ -1285,7 +1498,7 @@ def test_async_send_records_its_turn_despite_a_missing_wake() -> Result[Void]
     wakes,
     names,
     locks,
-    Agents.Saving(port: none, wanted: ATS.new()),
+    Agents.Saving(port: none, wanted: ATS.new(), timers: ATS.new()),
   )
 
   ctx = Spec.Context(
@@ -1353,7 +1566,7 @@ def test_async_send_queued_into_a_waited_turn_wakes_nothing() -> Result[Void]
     wakes,
     names,
     locks,
-    Agents.Saving(port: none, wanted: ATS.new()),
+    Agents.Saving(port: none, wanted: ATS.new(), timers: ATS.new()),
   )
 
   ctx = Spec.Context(

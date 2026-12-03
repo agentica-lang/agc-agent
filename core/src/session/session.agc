@@ -850,6 +850,7 @@ def open_session(
   locks: ATS[String, Bool] = ATS.new()
   resuming: ATS[String, Bool] = ATS.new()
   wanted: ATS[String, Bool] = ATS.new()
+  timers: ATS[String, Address[Bool]] = ATS.new()
 
   header = Store.Header(
     id: new_id(registry.sessions.size),
@@ -874,9 +875,9 @@ def open_session(
   end
 
   file = try Store.create(port, folder(options), header)
-  saving = Agents.Saving(port: none, wanted: wanted)
+  saving = Agents.Saving(port: none, wanted: wanted, timers: timers)
   if parent.none?
-    saving = Agents.Saving(port: some(Store.artifacts(file)), wanted: wanted)
+    saving = Agents.Saving(port: some(Store.artifacts(file)), wanted: wanted, timers: timers)
   end
 
   context = context.with(
@@ -962,9 +963,10 @@ def read(options: Config.Options, listed: Entry, at: Address[Msg]) -> Result[Loa
   locks: ATS[String, Bool] = ATS.new()
   resuming: ATS[String, Bool] = ATS.new()
   wanted: ATS[String, Bool] = ATS.new()
-  saving = Agents.Saving(port: none, wanted: wanted)
+  timers: ATS[String, Address[Bool]] = ATS.new()
+  saving = Agents.Saving(port: none, wanted: wanted, timers: timers)
   if saved.header.parent.none?
-    saving = Agents.Saving(port: some(Store.artifacts(listed.file)), wanted: wanted)
+    saving = Agents.Saving(port: some(Store.artifacts(listed.file)), wanted: wanted, timers: timers)
   end
 
   context = base.with(
@@ -1703,7 +1705,8 @@ def host_of(at: Address[Msg], options: Config.Options, header: Store.Header) -> 
   Extensions.Host(
     create: ->(child: Extensions.NewChild) { child_created(at, options, header, child) },
     send: ->(id: String, text: String) { host_send(reach, id, text) },
-    stop: ->(id: String) { host_stop(reach, id) },
+    stop: ->(id: String) { host_stop(reach, id, none) },
+    stop_turn: some(->(id: String, turn: String) { host_stop(reach, id, some(turn)) }),
     delete: ->(id: String) { host_delete(reach, id) },
     snapshot: ->(id: String) { host_snapshot(reach, id) },
     watch: ->(id: String, names: List[String], handler: Fn[Extensions.Seen, Void]) {
@@ -1820,7 +1823,9 @@ def host_send(reach: Reach, id: String, text: String) -> Result[Protocol.Message
   SessionActor.send(child, text)
 end
 
-def host_stop(reach: Reach, id: String) -> Result[Bool] = SessionActor.stop(try child_at(reach, id), none)
+def host_stop(reach: Reach, id: String, turn: Optional[String]) -> Result[Bool]
+  SessionActor.stop(try child_at(reach, id), turn)
+end
 
 # A child's turn stops first: a session with a running turn is not deleted. An unloaded child is deleted directly
 # without loading its actor, so a retained child whose folder is gone can still be removed.
