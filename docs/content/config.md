@@ -56,7 +56,7 @@ A `status_line` that is not an object, or whose `left` or `right` is not a list 
 
 ## The project file
 
-`.finn/config.json` in the folder of a session holds `permission` rules for that project, which come after yours. Its `deny` rules always count. Your `deny` rules come again after its rules, so none of them lifts one. Its `allow` and `ask` rules count only when the folder is trusted (by default every folder is: [Trusted folders](#trusted-folders)), since an `ask` after your `deny` would win over it. A file with the old `allow` and `deny` keys is ignored there with a warning that names the rules to write. A project file cannot turn the approvals on or off.
+`.finn/config.json` in the folder of a session holds `permission` rules for that project. Its `deny` rules always count, after yours, so they can only refuse more. Its `allow` and `ask` rules count only when the folder is trusted (by default every folder is: [Trusted folders](#trusted-folders)), and they come before Finn's denies of its own key files and before your rules, so they never win over either. A file with the old `allow` and `deny` keys is ignored there with a warning that names the rules to write. A project file cannot turn the approvals on or off.
 
 ## Trusted folders
 
@@ -70,7 +70,7 @@ By default every folder is trusted. A session reads what anyone who can write it
 
 A subagent's [managed worktree](tools.md#sub-agents) also starts only in a trusted repository.
 
-So a repository you clone and open runs its own MCP servers and loads its own instructions without asking. To stop that, set `"require_trust": true` in your config file, or `FINN_REQUIRE_TRUST=1` for the server (`0` turns it off over the file), and list the folders you trust in `FINN_TRUSTED_DIRS`, separated by `:`. Then only a session in one of them, or below, reads the list above, and a worktree starts only there. Restart the server after a change. `FINN_TRUSTED_DIRS` alone limits nothing: when trust is not required, the server warns at start that it ignores the list.
+So a repository you clone and open runs its own MCP servers and loads its own instructions without asking. To stop that, set `"require_trust": true` in your config file, or `FINN_REQUIRE_TRUST=1` for the server (`0` turns it off over the file), and list the folders you trust in `FINN_TRUSTED_DIRS`, separated by `:`. Then only a session in one of them, or below, reads the list above, and a worktree starts only there. Restart the server after a change. `FINN_TRUSTED_DIRS` alone limits nothing: when trust is not required, the server warns at start that it ignores the list (in its log and the banner of `finn`).
 
 The deny rules of a project count everywhere.
 

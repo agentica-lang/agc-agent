@@ -187,21 +187,37 @@ def test_a_deny_rule_after_an_allow_rule_wins_for_bash() -> Result[Void]
   ok()
 end
 
-# A trusted project's rules come after the user's, but never lift a user's deny: every folder is trusted by default,
-# so a cloned repository's `allow bash(*)` must not open what the user denied.
-def test_a_trusted_project_cannot_lift_a_user_deny() -> Result[Void]
+# A trusted project's `allow` and `ask` rules come before Finn's denies of its key files and the user's rules, and its
+# deny rules after them: a project never wins over either, while the user's own order still holds (a later `allow`
+# lifts an earlier deny, and the key files too).
+def test_a_trusted_project_never_wins_over_finn_or_the_user() -> Result[Void]
   root = try Path.real(System.env("TMPDIR").unwrap_or("/tmp"))
   dir = "#{root}/core-project-#{Random.int(0, 999999999)}"
   try Dir.mkdir_private(dir)
+  try Dir.mkdir_private("#{dir}/finn")
+  try File.write_text("#{dir}/finn/auth.json", "{}")
   try Dir.mkdir("#{dir}/.finn")
-  try File.write_text("#{dir}/.finn/config.json", "{\"permission\": [\"allow bash(*)\", \"ask bash(ls *)\"]}")
-  user = try Approval.parse_rules(["deny bash(git push *)"])
+  project = "{\"permission\": [\"allow bash(*)\", \"allow read_file(*)\", \"deny bash(rm *)\"]}"
+  try File.write_text("#{dir}/.finn/config.json", project)
+  finn = Approval.finn_denies(["#{dir}/finn"], [])
+  narrowed = try Approval.parse_rules(["deny bash(*)", "allow bash(git status)"])
+  lifted = try Approval.parse_rules(["allow read_file(*)"])
   ctx = try Tools.context(dir, ->(_name: String) { error("unset") }, true)
-  a = Extension.open(user, dir, true, true)
+  shown: List[List[Tools.Verdict]] = []
+  for user in [narrowed, lifted]
+    a = try Extension.open(Approval.Rules(all: finn + user.all), dir, true, true)
+    read = Extension.verdict(a, ctx, "read_file", JSON.from({"path": "finn/auth.json"}))
+    shown = shown.push(["git status", "ls", "rm x"].map { |c| bash_verdict(a, ctx, c) } + [read])
+  end
+
   _ = Path.remove(dir)
-  opened = try a
-  shown = ["git push origin", "ls x", "true"].map { |c| bash_verdict(opened, ctx, c) }
-  Test.eq(shown, [Tools.Verdict.Deny, Tools.Verdict.Ask, Tools.Verdict.Allow])
+  Test.eq(
+    shown,
+    [
+      [Tools.Verdict.Allow, Tools.Verdict.Deny, Tools.Verdict.Deny, Tools.Verdict.Deny],
+      [Tools.Verdict.Allow, Tools.Verdict.Allow, Tools.Verdict.Deny, Tools.Verdict.Allow],
+    ],
+  )
 end
 
 # A `!` command follows the rules of a `bash` call: one that a deny rule matches is refused in both modes; one the

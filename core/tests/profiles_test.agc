@@ -303,6 +303,15 @@ def test_what_a_profile_model_gives_way_to() -> Result[Void]
   end
 end
 
+# By default trust is not required: a session takes its project's own profile with no trusted folder.
+def test_a_project_profile_loads_when_trust_is_not_required() -> Result[Void]
+  H.using(H.Setup(replies: [], profiles: true, trust_all: true)) do |h|
+    try write("#{h.work}/.finn/profiles/proj.md", "---\nthinking: high\n---\n")
+    project = try H.session(h, try H.new_session_in(h, h.work, profile: some("proj")))
+    Test.eq(project.profile.map { |p| p.name }, some("proj"))
+  end
+end
+
 def bare_setup() -> Result[SessionActor.Setup]
   nothing: List[LLM.Model] = []
   provider = LLM.Provider(name: "none", stream: ->(_r: LLM.Request) { error("no model") }, models: -> { ok(nothing) })
