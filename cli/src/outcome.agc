@@ -1,5 +1,5 @@
 ## What `-p --json` writes on stdout, one JSON object per line: `session` once the session is open, `result` when the
-## run ends. Pure.
+## run ends, also when it fails before the session opens.
 
 import Protocol from "pkg/protocol/protocol"
 
@@ -30,7 +30,7 @@ def session_line(session: String) -> String = JSON.encode(SessionLine(session: s
 ## `stop_reason` is none when the turn did not end while the client watched it (a failed send, a second Ctrl+C).
 def result_line(session: String, outcome: Outcome, exit: Int) -> String
   line = ResultLine(
-    session: session,
+    session: named(session),
     turn_id: outcome.turn_id,
     stop_reason: outcome.stop_reason,
     answer: outcome.answer,
@@ -40,6 +40,19 @@ def result_line(session: String, outcome: Outcome, exit: Int) -> String
   )
 
   JSON.encode(line)
+end
+
+## `result`, after its failure writes the result line of a run that has no session yet when `json` is on.
+def reported[T](result: Result[T], json: Bool) -> Result[T]
+  case result
+    ok(_) -> result
+    error(e) if json ->
+      failure = Protocol.Failure(kind: e.kind, message: e.message)
+      puts(result_line("", empty().with(error: some(failure)), 1))
+      IO.flush()
+      result
+    error(_) -> result
+  end
 end
 
 ## The outcome after `event`; a turn that starts begins a new one.
@@ -65,13 +78,19 @@ end
 
 struct ResultLine
   type: String = "result"
-  session: String
+  session: Optional[String]
   turn_id: Optional[String]
   stop_reason: Optional[String]
   answer: String
   usage: Usage
   error: Optional[Protocol.Failure]
   exit: Int
+end
+
+def named(session: String) -> Optional[String]
+  return none if session.empty?
+
+  some(session)
 end
 
 def added(sum: Usage, call: Protocol.Usage) -> Usage

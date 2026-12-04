@@ -46,11 +46,11 @@ def run(server: Client.Server, options: Args.Options, style: Render.Style) -> Re
 
     if task.strip == ""
       IO.warn("finn: the task is empty")
-      return ok(EXIT_FAILED)
+      return ok(left(failed(chat.with(once: true), "cli.usage", "the task is empty"), EXIT_FAILED))
     end
 
     _ = Task.spawn(&watch_signals, inbox)
-    opened = try open(chat.with(eof: true, once: true), options)
+    opened = try Outcome.reported(open(chat.with(eof: true, once: true), options), options.json)
     if options.json
       puts(Outcome.session_line(opened.id))
       IO.flush()
@@ -274,9 +274,10 @@ def loop(chat: Chat) -> Result[Int]
           ok(step) ->
             state = step.chat
             return ok(left(state, step.exit.unwrap!)) if step.exit.some?
-          error(e) ->
+          error(e) if state.once ->
             _ = left(failed(state, e.kind, e.message), EXIT_FAILED)
             return error(e)
+          error(e) -> return error(e)
         end
 
       error(_) -> next
@@ -920,7 +921,13 @@ def show(chat: Chat, out: Optional[Render.Out]) -> Chat
     none -> chat
     some(piece) if chat.options.json and piece.flow == Render.Flow.Text -> chat
     some(piece) ->
-      written = Render.put(chat.flow, piece)
+      # With `--json` no line of stdout is open, so nothing has to be closed there.
+      flow = chat.flow
+      if chat.options.json
+        flow = Render.Flow.Idle
+      end
+
+      written = Render.put(flow, piece)
       if not chat.once or piece.flow == Render.Flow.Text
         print(written.text)
       else

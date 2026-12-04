@@ -1,13 +1,15 @@
 import Client from "pkg/client/client"
 import Args from "args"
 import Chat from "chat"
+import Outcome from "outcome"
 import Render from "render"
 
 ## Connects to the server of the state folder (starting it when none runs) and runs one session. Gives the exit code.
 def run(options: Args.Options) -> Result[Int]
   launch = Args.launch(options)
-  dir = try Client.state_dir(launch)
-  server = try Client.connect_or_restart(launch, dir, options.prompt.none?)
+  json = options.json
+  dir = try Outcome.reported(Client.state_dir(launch), json)
+  server = try Outcome.reported(Client.connect_or_restart(launch, dir, options.prompt.none?), json)
   for note in [Client.code_mode_note(server, options.code_mode), Client.version_note(server, dir)]
     if not note.empty?
       IO.warn(note)

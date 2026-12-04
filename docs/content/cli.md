@@ -51,13 +51,13 @@ These work for `finn` and `finn chat`:
 - `130`: the turn was cancelled;
 - `1`: anything else, such as a failed send, a busy session or an empty task.
 
-For a program that drives Finn, `--json` turns stdout into JSON lines, and everything else, the text included, goes to stderr, each message whole. The first line comes as soon as the session opens, so the caller can resume or steer it while the turn runs: `{"type":"session","session":"ID"}`. The last comes when the client exits, after a failed send too:
+For a program that drives Finn, `--json` turns stdout into JSON lines, and everything else, the text included, goes to stderr, each message whole. The first line comes as soon as the session opens, so the caller can resume or steer it while the turn runs: `{"type":"session","session":"ID"}`. The last comes when the client exits, also after a failed send, or a failure before the session opens (with `"session":null`):
 
 ```json
 {"type":"result","session":"ID","turn_id":"T","stop_reason":"end_turn","answer":"...","usage":{"input":15605,"output":122,"cache_read":15360,"cache_write":0,"context":15510,"cost":0.0025},"error":null,"exit":0}
 ```
 
-`answer` is the text after the turn's last tool call. `stop_reason` is `end_turn`, `cancelled`, `max_tokens`, `max_rounds`, `loop_guard`, `refusal` or `error`, and `null` when the turn did not end while the client watched it. `usage` sums the turn's own calls: `context` is the last call's, and `cost` is the turn's in USD (`null` without prices). `error` is the last `{"kind","message"}` the turn or the send failed with, and `exit` is the exit status.
+`answer` is the text after the turn's last tool call. `stop_reason` is `end_turn`, `cancelled`, `max_tokens`, `max_rounds`, `loop_guard`, `refusal`, `error` or another reason the provider gave, and `null` when the turn did not end while the client watched it. `usage` sums the turn's own calls: `context` is the last call's, and `cost` is the turn's in USD (`null` without prices). `error` is the last `{"kind","message"}` the turn or the send failed with, and `exit` is the exit status.
 
 ### The server
 
