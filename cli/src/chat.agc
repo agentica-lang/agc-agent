@@ -6,6 +6,7 @@ import Yolo from "pkg/client/yolo"
 import Protocol from "pkg/protocol/protocol"
 import Args from "args"
 import Inbox from "inbox"
+import Outcome from "outcome"
 import Render from "render"
 
 INBOX_CAPACITY = 256
@@ -27,7 +28,16 @@ def run(server: Client.Server, options: Args.Options, style: Render.Style) -> Re
   end
 
   inbox: Channel[Inbox.Input] = Channel.new(INBOX_CAPACITY)
-  chat = Chat(server: server, id: "", style: style, inbox: inbox, options: options, yolo: Yolo.Yolo(on: options.yolo))
+  chat = Chat(
+    server: server,
+    id: "",
+    style: style,
+    inbox: inbox,
+    options: options,
+    yolo: Yolo.Yolo(on: options.yolo),
+    outcome: Outcome.empty(),
+  )
+
   for prompt in option_list(options.prompt)
     task = prompt
     if prompt == "-"
@@ -40,8 +50,14 @@ def run(server: Client.Server, options: Args.Options, style: Render.Style) -> Re
     end
 
     _ = Task.spawn(&watch_signals, inbox)
-    sent = try send(try open(chat.with(eof: true, once: true), options), task)
-    return ok(sent.exit.unwrap!) if sent.exit.some?
+    opened = try open(chat.with(eof: true, once: true), options)
+    if options.json
+      puts(Outcome.session_line(opened.id))
+      IO.flush()
+    end
+
+    sent = try send(opened, task)
+    return ok(left(sent.chat, sent.exit.unwrap!)) if sent.exit.some?
 
     return loop(sent.chat)
   end
@@ -94,6 +110,8 @@ struct Chat
   ## One task from the command line: the exit code is the status of its turn.
   once: Bool = false
   status: Int = 0
+  ## What `-p --json` reports when it ends.
+  outcome: Outcome.Outcome
 end
 
 struct Step
@@ -252,9 +270,14 @@ def loop(chat: Chat) -> Result[Int]
   while true
     case state.inbox.recv(WAIT_MS)
       ok(input) ->
-        step = try handle(state, input)
-        state = step.chat
-        return ok(left(state, step.exit.unwrap!)) if step.exit.some?
+        case handle(state, input)
+          ok(step) ->
+            state = step.chat
+            return ok(left(state, step.exit.unwrap!)) if step.exit.some?
+          error(e) ->
+            _ = left(failed(state, e.kind, e.message), EXIT_FAILED)
+            return error(e)
+        end
 
       error(_) -> next
     end
@@ -310,8 +333,8 @@ def on_event(chat: Chat, id: Optional[Int], event: Protocol.Event) -> Result[Ste
   repeated = id.some? and seen <= chat.shown_id
   shown = chat.with(last_event_id: seen, shown_id: [chat.shown_id, seen].max.unwrap!)
   if not repeated
-    shown = show(shown, out(shown, event))
-    shown = tracked(shown, event)
+    shown = show(answer_shown(shown, event), out(shown, event))
+    shown = tracked(shown, event).with(outcome: Outcome.seen(shown.outcome, event))
   end
 
   changed = case event
@@ -380,9 +403,10 @@ def send(chat: Chat, text: String) -> Result[Step]
   case Client.send_message(chat.server, chat.id, text)
     ok(accepted) -> ok(Step(chat: chat.with(turn: true, yolo: Yolo.accepted(chat.yolo, accepted))))
     error(e) if e.kind == Protocol.KIND_SESSION_BUSY and chat.once ->
-      ok(Step(chat: note(chat, "[error] #{e.message}"), exit: some(EXIT_FAILED)))
+      ok(Step(chat: note(failed(chat, e.kind, e.message), "[error] #{e.message}"), exit: some(EXIT_FAILED)))
     error(e) if e.kind == Protocol.KIND_SESSION_BUSY -> ok(Step(chat: note(chat, "[not sent] #{e.message}")))
-    error(e) if chat.once -> ok(Step(chat: note(chat, "[error] #{e.message}"), exit: some(EXIT_FAILED)))
+    error(e) if chat.once ->
+      ok(Step(chat: note(failed(chat, e.kind, e.message), "[error] #{e.message}"), exit: some(EXIT_FAILED)))
     error(e) -> ok(Step(chat: note(chat, "[error] #{e.message}")))
   end
 end
@@ -618,6 +642,7 @@ def fresh(chat: Chat) -> Chat
     yolo: Yolo.Yolo(on: chat.yolo.on),
     stream: chat.stream,
     generation: chat.generation,
+    outcome: Outcome.empty(),
   )
 end
 
@@ -704,8 +729,14 @@ def settled(chat: Chat) -> Result[Step]
   ok(Step(chat: chat))
 end
 
-# Leaving a session of the line chat says how to come back to it, unless it has nothing in it yet.
+# Leaving a session of the line chat says how to come back to it, unless it has nothing in it yet. A one-shot run with
+# `--json` writes its result line.
 def left(chat: Chat, code: Int) -> Int
+  if chat.once and chat.options.json
+    puts(Outcome.result_line(chat.id, chat.outcome, code))
+    IO.flush()
+  end
+
   return code if chat.once
 
   for hint in option_list(Client.resume_hint("finn chat", chat.id, not chat.used))
@@ -722,6 +753,23 @@ def left(chat: Chat, code: Int) -> Int
   end
 
   code
+end
+
+def failed(chat: Chat, kind: String, message: String) -> Chat
+  chat.with(outcome: chat.outcome.with(error: some(Protocol.Failure(kind: kind, message: message))))
+end
+
+# With `--json` the text is not streamed: each message of the session's own goes to stderr whole, when its tool call or
+# the end of the turn comes.
+def answer_shown(chat: Chat, event: Protocol.Event) -> Chat
+  return chat if not chat.options.json or chat.outcome.answer.empty?
+
+  message = "assistant: #{chat.outcome.answer.strip}"
+  case event
+    Protocol.Event.ToolStarted(tool) if tool.session.none? -> note(chat, message)
+    Protocol.Event.TurnFinished(_) -> note(chat, message)
+    _ -> chat
+  end
 end
 
 def exit_status(reason: Protocol.StopReason) -> Int
@@ -865,10 +913,12 @@ def profile_notes(chat: Chat, profile: Optional[Protocol.Profile]) -> Chat
   shown
 end
 
-# A one-shot run prints only the answer on stdout; its other lines go to stderr, and so does its thinking.
+# A one-shot run prints only the answer on stdout (with `--json`, nothing: see `answer_shown`); its other lines go to
+# stderr, and so does its thinking.
 def show(chat: Chat, out: Optional[Render.Out]) -> Chat
   case out
     none -> chat
+    some(piece) if chat.options.json and piece.flow == Render.Flow.Text -> chat
     some(piece) ->
       written = Render.put(chat.flow, piece)
       if not chat.once or piece.flow == Render.Flow.Text

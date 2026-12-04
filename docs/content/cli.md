@@ -51,6 +51,14 @@ These work for `finn` and `finn chat`:
 - `130`: the turn was cancelled;
 - `1`: anything else, such as a failed send, a busy session or an empty task.
 
+For a program that drives Finn, `--json` turns stdout into JSON lines, and everything else, the text included, goes to stderr, each message whole. The first line comes as soon as the session opens, so the caller can resume or steer it while the turn runs: `{"type":"session","session":"ID"}`. The last comes when the client exits, after a failed send too:
+
+```json
+{"type":"result","session":"ID","turn_id":"T","stop_reason":"end_turn","answer":"...","usage":{"input":15605,"output":122,"cache_read":15360,"cache_write":0,"context":15510,"cost":0.0025},"error":null,"exit":0}
+```
+
+`answer` is the text after the turn's last tool call. `stop_reason` is `end_turn`, `cancelled`, `max_tokens`, `max_rounds`, `loop_guard`, `refusal` or `error`, and `null` when the turn did not end while the client watched it. `usage` sums the turn's own calls: `context` is the last call's, and `cost` is the turn's in USD (`null` without prices). `error` is the last `{"kind","message"}` the turn or the send failed with, and `exit` is the exit status.
+
 ### The server
 
 `finn server stop` waits for the running turns to end (`FINN_DRAIN_MS`, a minute by default), and `--now` cancels them. A server that does not take the request (one of another version, or one that does not answer) is stopped by the pid of its `server.json`, which stops its running turns, and with `--now` it is forced; when it is still there after 30 s, the error names `finn server stop --now`. The pid is used only when that process proves to be the folder's server: a server holds the folder's lock, and the process is Agentica, started before `server.json` was written, with that state folder. The sessions are kept. `finn server logs` prints the end of the server's log, and `-f` follows it.
