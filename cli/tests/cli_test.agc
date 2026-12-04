@@ -699,9 +699,40 @@ def test_one_shot_json_writes_the_session_and_the_result() -> Result[Void]
     Test.assert(empty.lines[0].include?("\"kind\":\"cli.usage\""), empty.lines[0])
   end
 
-  case Args.parse(PLAIN + ["--json"])
-    ok(_) -> error("--json without -p is refused")
-    error(e) -> Test.eq(e.message, "--json goes with -p")
+  for flag in ["--json", "--detach"]
+    case Args.parse(PLAIN + [flag])
+      ok(_) -> return error("#{flag} without -p is refused")
+      error(e) -> try Test.eq(e.message, "#{flag} goes with -p")
+    end
+  end
+
+  ok()
+end
+
+# `--detach` exits once the server took the task, without waiting for the turn: queued into the running turn of a
+# resumed session, or the first turn of a new one.
+def test_one_shot_detach_leaves_the_turn_to_the_server() -> Result[Void]
+  queued = Fake.Reply(status: 202, body: "{\"turn_id\": \"t1\", \"message_id\": \"t1.1\"}")
+  routes = [
+    Routes.session([Fake.Reply(session: "session_running.json")]),
+    Routes.held_events(),
+    Fake.Route(method: "POST", path: Protocol.messages_path("s1"), replies: [queued]),
+  ]
+
+  try Driver.within(routes) do |rig|
+    done = try Driver.exited(try Driver.start(rig.dir, ["--session", "s1", "--detach", "--json", "-p", "also this"]))
+    accepted = "{\"type\":\"accepted\",\"session\":\"s1\",\"turn_id\":\"t1\",\"message_id\":\"t1.1\"}"
+    try Test.eq(done.lines, ["{\"type\":\"session\",\"session\":\"s1\"}", accepted])
+    try Test.assert(done.errors.include?("[queued into turn t1 as t1.1]"), "stderr: #{done.errors}")
+    Test.eq(done.code, 0)
+  end
+
+  Driver.within([Routes.created(), Routes.held_events(), Routes.accepting(["turn.sse"])]) do |rig|
+    done = try Driver.exited(try Driver.start(rig.dir, PLAIN + ["--detach", "-p", "hello"]))
+    try Test.eq(done.lines, [])
+    try Test.assert(done.errors.include?("[turn t1 started]"), "stderr: #{done.errors}")
+    try Test.assert(not done.errors.include?("[turn finished]"), "stderr: #{done.errors}")
+    Test.eq(done.code, 0)
   end
 end
 

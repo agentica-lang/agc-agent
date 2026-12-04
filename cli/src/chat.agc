@@ -56,6 +56,8 @@ def run(server: Client.Server, options: Args.Options, style: Render.Style) -> Re
       IO.flush()
     end
 
+    return detach(opened, task) if options.detach
+
     sent = try send(opened, task)
     return ok(left(sent.chat, sent.exit.unwrap!)) if sent.exit.some?
 
@@ -762,6 +764,28 @@ end
 
 # With `--json` the text is not streamed: each message of the session's own goes to stderr whole, when its tool call or
 # the end of the turn comes.
+# Sends the task and leaves the turn to the server: queued into the running one (`message_id`), or a new one.
+def detach(chat: Chat, text: String) -> Result[Int]
+  case Client.send_message(chat.server, chat.id, text)
+    ok(accepted) ->
+      _ = note(chat, accepted_note(accepted))
+      if chat.options.json
+        puts(Outcome.accepted_line(chat.id, accepted))
+        IO.flush()
+      end
+
+      ok(0)
+    error(e) -> ok(left(note(failed(chat, e.kind, e.message), "[error] #{e.message}"), EXIT_FAILED))
+  end
+end
+
+def accepted_note(accepted: Protocol.MessageAccepted) -> String
+  case accepted.message_id
+    some(id) -> "[queued into turn #{accepted.turn_id} as #{id}]"
+    none -> "[turn #{accepted.turn_id} started]"
+  end
+end
+
 def answer_shown(chat: Chat, event: Protocol.Event) -> Chat
   return chat if not chat.options.json or chat.outcome.answer.empty?
 
