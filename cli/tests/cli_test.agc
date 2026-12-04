@@ -699,9 +699,51 @@ def test_one_shot_json_writes_the_session_and_the_result() -> Result[Void]
     Test.assert(empty.lines[0].include?("\"kind\":\"cli.usage\""), empty.lines[0])
   end
 
-  case Args.parse(PLAIN + ["--json"])
-    ok(_) -> error("--json without -p is refused")
-    error(e) -> Test.eq(e.message, "--json goes with -p")
+  for flag in ["--json", "--detach"]
+    case Args.parse(PLAIN + [flag])
+      ok(_) -> return error("#{flag} without -p is refused")
+      error(e) -> try Test.eq(e.message, "#{flag} goes with -p")
+    end
+  end
+
+  case Args.parse(PLAIN + ["--detach", "--yolo", "-p", "x"])
+    ok(_) -> return error("--yolo with --detach is refused")
+    error(e) -> try Test.eq(e.message, "--yolo does not go with --detach")
+  end
+
+  ok()
+end
+
+# `--detach` exits once the server took the task, without reading the session or waiting for the turn: queued into the
+# running turn of a resumed session, or the first turn of a new one. A send that fails ends with the result line.
+def test_one_shot_detach_leaves_the_turn_to_the_server() -> Result[Void]
+  queued = Fake.Reply(status: 202, body: "{\"turn_id\": \"t1\", \"message_id\": \"t1.1\"}")
+  missing = Protocol.Failure(kind: "session.not_found", message: "no session s1")
+  routes = [
+    Fake.Route(
+      method: "POST",
+      path: Protocol.messages_path("s1"),
+      replies: [queued, Fake.Reply(status: 404, body: Protocol.encode_failure(missing))],
+    ),
+  ]
+
+  try Driver.within(routes) do |rig|
+    done = try Driver.exited(try Driver.start(rig.dir, ["--session", "s1", "--detach", "--json", "-p", "also this"]))
+    accepted = "{\"type\":\"accepted\",\"session\":\"s1\",\"turn_id\":\"t1\",\"message_id\":\"t1.1\"}"
+    try Test.eq(done.lines, ["{\"type\":\"session\",\"session\":\"s1\"}", accepted])
+    try Test.assert(done.errors.include?("[queued into turn t1 as t1.1]"), "stderr: #{done.errors}")
+    try Test.eq(done.code, 0)
+    lost = try Driver.exited(try Driver.start(rig.dir, ["--session", "s1", "--detach", "--json", "-p", "again"]))
+    try Test.eq([lost.lines.size, lost.code], [2, 1])
+    Test.assert(lost.lines[1].end_with?("\"message\":\"no session s1\"},\"exit\":1}"), lost.lines[1])
+  end
+
+  Driver.within([Routes.created(), Routes.accepting([])]) do |rig|
+    done = try Driver.exited(try Driver.start(rig.dir, PLAIN + ["--detach", "-p", "hello"]))
+    try Test.eq(done.lines, [])
+    try Test.assert(done.errors.include?("[turn t1 started]"), "stderr: #{done.errors}")
+    try Test.assert(not done.errors.include?("[turn finished]"), "stderr: #{done.errors}")
+    Test.eq(done.code, 0)
   end
 end
 

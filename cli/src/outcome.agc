@@ -1,5 +1,6 @@
 ## What `-p --json` writes on stdout, one JSON object per line: `session` once the session is open, `result` when the
-## run ends, also when it fails before the session opens (`reported`, the one part that writes).
+## run ends, also when it fails before the session opens (`reported`, the one part that writes); `accepted`
+## instead of `result` when `--detach` sent the task (a failed send still ends with `result`).
 
 import Protocol from "pkg/protocol/protocol"
 
@@ -55,6 +56,12 @@ def reported[T](result: Result[T], json: Bool) -> Result[T]
   end
 end
 
+## The answer of `--detach`: the turn that took the task, and the id of the message when it was queued into a running
+## turn.
+def accepted_line(session: String, accepted: Protocol.MessageAccepted) -> String
+  JSON.encode(AcceptedLine(session: session, turn_id: accepted.turn_id, message_id: accepted.message_id))
+end
+
 ## The outcome after `event`; a turn that starts begins a new one.
 def seen(outcome: Outcome, event: Protocol.Event) -> Outcome
   case event
@@ -74,6 +81,13 @@ private
 struct SessionLine
   type: String = "session"
   session: String
+end
+
+struct AcceptedLine
+  type: String = "accepted"
+  session: String
+  turn_id: String
+  message_id: Optional[String]
 end
 
 struct ResultLine
