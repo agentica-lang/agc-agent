@@ -51,7 +51,7 @@ These work for `finn` and `finn chat`:
 - `130`: the turn was cancelled;
 - `1`: anything else, such as a failed send, a busy session or an empty task.
 
-For a program that drives Finn, `--json` turns stdout into JSON lines, and everything else, the text included, goes to stderr, each message whole. The first line comes as soon as the session opens, so the caller can resume or steer it while the turn runs: `{"type":"session","session":"ID"}`. The last comes when the client exits, also after a failed send, or a failure before the session opens (with `"session":null`):
+For a program that drives Finn, `--json` turns stdout into JSON lines, and everything else, the text included, goes to stderr, each message whole. The first line comes as soon as the session opens, so the caller can resume or steer it while the turn runs: `{"type":"session","session":"ID"}`. The last comes when the client exits, also after a failed send, or a failure before the session opens (with `"session":null`); only a wrong option (exit 2) writes none:
 
 ```json
 {"type":"result","session":"ID","turn_id":"T","stop_reason":"end_turn","answer":"...","usage":{"input":15605,"output":122,"cache_read":15360,"cache_write":0,"context":15510,"cost":0.0025},"error":null,"exit":0}

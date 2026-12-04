@@ -930,6 +930,8 @@ def show(chat: Chat, out: Optional[Render.Out]) -> Chat
       written = Render.put(flow, piece)
       if not chat.once or piece.flow == Render.Flow.Text
         print(written.text)
+      elsif chat.options.json
+        IO.warn(without_newline(written.text))
       else
         aside(written.text)
       end
@@ -947,11 +949,13 @@ def aside(text: String) -> Void
     rest = rest.slice(1, rest.length - 1)
   end
 
-  if rest.end_with?("\n")
-    rest = rest.slice(0, rest.length - 1)
-  end
+  IO.warn(without_newline(rest))
+end
 
-  IO.warn(rest)
+def without_newline(text: String) -> String
+  return text.slice(0, text.length - 1) if text.end_with?("\n")
+
+  text
 end
 
 def option_list[T](value: Optional[T]) -> List[T]

@@ -655,7 +655,7 @@ end
 # Each message goes to stderr whole, and the thinking too, with no empty line on stdout. A task that is not sent, or
 # a run with no session, still ends with a result line, with its error.
 def test_one_shot_json_writes_the_session_and_the_result() -> Result[Void]
-  try Driver.within([Routes.created(), Routes.held_events(), Routes.accepting(["turn.sse"])]) do |rig|
+  try Driver.within([Routes.created(), Routes.held_events(), Routes.accepting(["turn_thinking.sse"])]) do |rig|
     done = try Driver.exited(try Driver.start(rig.dir, PLAIN + ["--json", "--thinking", "-p", "hello"]))
     usage = "{\"input\":1200,\"output\":0,\"cache_read\":1000,\"cache_write\":0,\"context\":1285,\"cost\":null}"
     result = (
@@ -689,11 +689,14 @@ def test_one_shot_json_writes_the_session_and_the_result() -> Result[Void]
   try Driver.within([Routes.created()]) do |rig|
     cli = try Driver.start(rig.dir, PLAIN + ["--json", "-p", "-"])
     try Driver.say(cli, "")
-    done = try Driver.finish(cli)
-    try Test.eq(done.lines.size, 1)
-    try Test.assert(done.lines[0].start_with?("{\"type\":\"result\",\"session\":null,"), done.lines[0])
-    try Test.assert(done.lines[0].include?("\"kind\":\"cli.usage\""), done.lines[0])
-    Test.eq(done.code, 1)
+    empty = try Driver.finish(cli)
+    unknown = try Driver.exited(try Driver.start(rig.dir, ["--json", "--session", "nope", "-p", "hi"]))
+    for done in [empty, unknown]
+      try Test.eq([done.lines.size, done.code], [1, 1])
+      try Test.assert(done.lines[0].start_with?("{\"type\":\"result\",\"session\":null,"), done.lines[0])
+    end
+
+    Test.assert(empty.lines[0].include?("\"kind\":\"cli.usage\""), empty.lines[0])
   end
 
   case Args.parse(PLAIN + ["--json"])
