@@ -24,6 +24,8 @@ struct Options
   thinking: Bool
   ## One-shot: the task to send; the client prints the turn and exits with its status.
   prompt: Optional[String] = none
+  ## One-shot: stdout carries JSON lines instead of the answer (see `Outcome`).
+  json: Bool = false
   ## Every approval is allowed without asking.
   yolo: Bool = false
   ## The code mode asked for: off with `--no-codemode`, else as `FINN_CODE_MODE` says; none when neither says.
@@ -101,6 +103,14 @@ def parse(args: List[String]) -> Result[Command]
         name: "prompt",
         short: "p",
         help: "run this one task (- reads it from stdin) and exit: 0 end_turn, 130 cancelled, 1 otherwise",
+      ),
+      Opt(
+        name: "json",
+        kind: Kind.Flag,
+        help: (
+          "with -p: stdout gets JSON lines, a session line once the session opens and a result line at the end " +
+          "(the final answer, the stop reason, the usage); the text goes to stderr"
+        ),
       ),
       Opt(
         name: "yolo",
@@ -257,10 +267,13 @@ def command(parsed: Parsed) -> Result[Command]
     profile: OP.optional_string(parsed, "profile"),
     thinking: OP.flag(parsed, "thinking"),
     prompt: OP.optional_string(parsed, "prompt"),
+    json: OP.flag(parsed, "json"),
     yolo: OP.flag(parsed, "yolo"),
     code_mode: Client.code_mode_asked(OP.flag(parsed, "no-codemode")),
     restart: OP.flag(parsed, "restart"),
   )
+
+  return error("--json goes with -p", kind: "cli.usage") if options.json and options.prompt.none?
 
   for id in option_list(OP.optional_string(parsed, "delete"))
     return ok(Command.Delete(options, id))

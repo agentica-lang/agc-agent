@@ -1,6 +1,7 @@
 # The line client as a child process on pipes, against a fake protocol server that streams recorded events.
 
 import Protocol from "pkg/protocol/protocol"
+import Args from "../src/args"
 import Driver from "support/driver"
 import Fake from "support/fake_server"
 import Routes from "support/routes"
@@ -647,6 +648,60 @@ def test_one_shot_prints_the_answer_on_stdout_and_the_rest_on_stderr() -> Result
     try Test.assert(done.errors.include?("[session s1]\n[tool] read_file README.md\n"), "stderr: #{done.errors}")
     try Test.assert(done.errors.include?("[turn finished] end_turn"), "stderr: #{done.errors}")
     Test.eq(done.code, 0)
+  end
+end
+
+# `-p --json` writes the session line, then the result line: the last message, the stop reason and the turn's usage.
+# Each message goes to stderr whole, and the thinking too, with no empty line on stdout. A task that is not sent, or
+# a run with no session, still ends with a result line, with its error.
+def test_one_shot_json_writes_the_session_and_the_result() -> Result[Void]
+  try Driver.within([Routes.created(), Routes.held_events(), Routes.accepting(["turn_thinking.sse"])]) do |rig|
+    done = try Driver.exited(try Driver.start(rig.dir, PLAIN + ["--json", "--thinking", "-p", "hello"]))
+    usage = "{\"input\":1200,\"output\":85,\"cache_read\":1000,\"cache_write\":0,\"context\":1285,\"cost\":null}"
+    result = (
+      "{\"type\":\"result\",\"session\":\"s1\",\"turn_id\":\"t1\",\"stop_reason\":\"end_turn\"," +
+      "\"answer\":\"It says \\\"agc-agent\\\".\",\"usage\":#{usage},\"error\":null,\"exit\":0}"
+    )
+
+    try Test.eq(done.lines, ["{\"type\":\"session\",\"session\":\"s1\"}", result])
+    shown = "assistant: I'll read the file.\n[tool] read_file README.md"
+    try Test.assert(done.errors.include?(shown), "stderr: #{done.errors}")
+    try Test.assert(done.errors.include?("assistant: It says \"agc-agent\".\n"), "stderr: #{done.errors}")
+    Test.eq(done.code, 0)
+  end
+
+  failure = Protocol.Failure(kind: Protocol.KIND_SESSION_BUSY, message: "a turn runs")
+  sending = Fake.Route(
+    method: "POST",
+    path: Protocol.messages_path("s1"),
+    replies: [Fake.Reply(status: 409, body: Protocol.encode_failure(failure))],
+  )
+
+  try Driver.within([Routes.created(), Routes.held_events(), sending]) do |rig|
+    done = try Driver.exited(try Driver.start(rig.dir, PLAIN + ["--json", "-p", "hello"]))
+    busy = "{\"kind\":\"session.busy\",\"message\":\"a turn runs\"}"
+    try Test.eq(done.lines.size, 2)
+    try Test.assert(done.lines[1].include?("\"stop_reason\":null,\"answer\":\"\""), done.lines[1])
+    try Test.assert(done.lines[1].end_with?("\"error\":#{busy},\"exit\":1}"), done.lines[1])
+    Test.eq(done.code, 1)
+  end
+
+  try Driver.within([Routes.created()]) do |rig|
+    cli = try Driver.start(rig.dir, PLAIN + ["--json", "-p", "-"])
+    try Driver.say(cli, "")
+    empty = try Driver.finish(cli)
+    unknown = try Driver.exited(try Driver.start(rig.dir, ["--json", "--session", "nope", "-p", "hi"]))
+    for done in [empty, unknown]
+      try Test.eq([done.lines.size, done.code], [1, 1])
+      try Test.assert(done.lines[0].start_with?("{\"type\":\"result\",\"session\":null,"), done.lines[0])
+    end
+
+    Test.assert(empty.lines[0].include?("\"kind\":\"cli.usage\""), empty.lines[0])
+  end
+
+  case Args.parse(PLAIN + ["--json"])
+    ok(_) -> error("--json without -p is refused")
+    error(e) -> Test.eq(e.message, "--json goes with -p")
   end
 end
 
