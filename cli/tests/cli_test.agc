@@ -657,7 +657,7 @@ end
 def test_one_shot_json_writes_the_session_and_the_result() -> Result[Void]
   try Driver.within([Routes.created(), Routes.held_events(), Routes.accepting(["turn_thinking.sse"])]) do |rig|
     done = try Driver.exited(try Driver.start(rig.dir, PLAIN + ["--json", "--thinking", "-p", "hello"]))
-    usage = "{\"input\":1200,\"output\":0,\"cache_read\":1000,\"cache_write\":0,\"context\":1285,\"cost\":null}"
+    usage = "{\"input\":1200,\"output\":85,\"cache_read\":1000,\"cache_write\":0,\"context\":1285,\"cost\":null}"
     result = (
       "{\"type\":\"result\",\"session\":\"s1\",\"turn_id\":\"t1\",\"stop_reason\":\"end_turn\"," +
       "\"answer\":\"It says \\\"agc-agent\\\".\",\"usage\":#{usage},\"error\":null,\"exit\":0}"

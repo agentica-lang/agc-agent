@@ -1,5 +1,5 @@
 ## What `-p --json` writes on stdout, one JSON object per line: `session` once the session is open, `result` when the
-## run ends, also when it fails before the session opens.
+## run ends, also when it fails before the session opens (`reported`, the one part that writes).
 
 import Protocol from "pkg/protocol/protocol"
 

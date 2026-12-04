@@ -28,7 +28,7 @@ data: {"text":"It says \"agc-agent\"."}
 
 id: 8
 event: usage
-data: {"input":1200,"output":85,"cache_read":1000,"cache_write":0,"context":1285}
+data: {"input":1200,"output":85,"cache_read":1000,"cache_write":0,"context":1285,"call_output":85}
 
 id: 9
 event: turn_finished
