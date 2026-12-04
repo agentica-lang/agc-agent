@@ -50,7 +50,7 @@ def run(server: Client.Server, options: Args.Options, style: Render.Style) -> Re
     end
 
     _ = Task.spawn(&watch_signals, inbox)
-    opened = try Outcome.reported(open(chat.with(eof: true, once: true), options), options.json)
+    opened = try Outcome.reported(opened_for(chat.with(eof: true, once: true), options), options.json)
     if options.json
       puts(Outcome.session_line(opened.id))
       IO.flush()
@@ -194,19 +194,30 @@ def logs_command(chat: Chat, count: Int) -> Result[Step]
 end
 
 def create(chat: Chat, options: Args.Options) -> Result[Chat]
-  # A one-shot run (`-p`) in a script does not change the choice of the next sessions.
-  request = try Client.new_session(
-    options.cwd,
-    options.model,
-    options.api,
-    options.provider,
-    options.profile,
-    options.prompt.none?,
-  )
-
-  created = try Client.create_session(chat.server, request)
+  created = try Client.create_session(chat.server, try new_request(options))
   id = created.id
   ok(subscribe(profile_notes(note(chat, "[session #{id}]"), created.profile).with(id: id), 0))
+end
+
+# A one-shot run (`-p`) in a script does not change the choice of the next sessions.
+def new_request(options: Args.Options) -> Result[Protocol.NewSession]
+  Client.new_session(options.cwd, options.model, options.api, options.provider, options.profile, options.prompt.none?)
+end
+
+def opened_for(chat: Chat, options: Args.Options) -> Result[Chat]
+  return target(chat, options) if options.detach
+
+  open(chat, options)
+end
+
+# `--detach` reads no event: the session of `--session` as it is named (a send to no session fails), or a new one.
+def target(chat: Chat, options: Args.Options) -> Result[Chat]
+  case options.session
+    some(id) -> ok(chat.with(id: id))
+    none ->
+      created = try Client.create_session(chat.server, try new_request(options))
+      ok(note(chat, "[session #{created.id}]").with(id: created.id))
+  end
 end
 
 def resume(chat: Chat, id: String) -> Result[Chat]
@@ -762,8 +773,6 @@ def failed(chat: Chat, kind: String, message: String) -> Chat
   chat.with(outcome: chat.outcome.with(error: some(Protocol.Failure(kind: kind, message: message))))
 end
 
-# With `--json` the text is not streamed: each message of the session's own goes to stderr whole, when its tool call or
-# the end of the turn comes.
 # Sends the task and leaves the turn to the server: queued into the running one (`message_id`), or a new one.
 def detach(chat: Chat, text: String) -> Result[Int]
   case Client.send_message(chat.server, chat.id, text)
@@ -786,6 +795,8 @@ def accepted_note(accepted: Protocol.MessageAccepted) -> String
   end
 end
 
+# With `--json` the text is not streamed: each message of the session's own goes to stderr whole, when its tool call or
+# the end of the turn comes.
 def answer_shown(chat: Chat, event: Protocol.Event) -> Chat
   return chat if not chat.options.json or chat.outcome.answer.empty?
 

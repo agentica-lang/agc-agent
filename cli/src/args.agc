@@ -286,6 +286,7 @@ def command(parsed: Parsed) -> Result[Command]
 
   return error("--json goes with -p", kind: "cli.usage") if options.json and options.prompt.none?
   return error("--detach goes with -p", kind: "cli.usage") if options.detach and options.prompt.none?
+  return error("--yolo does not go with --detach", kind: "cli.usage") if options.detach and options.yolo
 
   for id in option_list(OP.optional_string(parsed, "delete"))
     return ok(Command.Delete(options, id))
