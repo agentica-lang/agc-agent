@@ -1,6 +1,6 @@
 ## What `-p --json` writes on stdout, one JSON object per line: `session` once the session is open, `result` when the
 ## run ends, also when it fails before the session opens (`reported`, the one part that writes); `accepted`
-## instead of `result` with `--detach`.
+## instead of `result` when `--detach` sent the task (a failed send still ends with `result`).
 
 import Protocol from "pkg/protocol/protocol"
 
