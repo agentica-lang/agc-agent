@@ -187,7 +187,7 @@ def popup(
 ) -> TUI.Node
   box_width = Side.popup_width(width)
   inner = [box_width - 2, 1].max.unwrap!
-  side = Side.fitted(Side.of(title, lines, true), inner)
+  side = Side.fitted(Side.of(title, lines).with(markdown: true), inner)
   room = [[side.wrapped.size, height - 5].min.unwrap!, 1].max.unwrap!
   body = Side.body(side, inner, room).map { |row| panel_row(row, theme.panel) }
   box = Components.modal(" #{title} · Esc or q closes", body, box_width, theme)
@@ -301,7 +301,9 @@ def style(kind: Transcript.Kind, look: Markdown.Look, colors: Theme.TranscriptCo
 end
 
 def panel_row(row: Layout.Row, colors: Theme.PanelColors) -> TUI.Node
-  if row.look == Layout.Look.Rich
+  return rich_row(row.text, colors) if row.look == Layout.Look.Rich
+
+  if row.look == Layout.Look.Markdown
     return TUI.line(row.spans.map { |span| TUI.span(span.text, markdown_style(span.look, colors)) })
   end
 
@@ -431,9 +433,24 @@ def panel_style(look: Layout.Look, colors: Theme.PanelColors) -> TUI.Style
     Layout.Look.Selected -> colors.selected
     Layout.Look.Removed -> colors.removed
     Layout.Look.Added -> colors.added
-    # Rich rows never reach here: `panel_row` draws their spans.
-    Layout.Look.Rich -> colors.text
+    # Rich and markdown rows never reach here: `panel_row` draws their spans.
+    Layout.Look.Rich, Layout.Look.Markdown -> colors.text
   end
+end
+
+## A panel line with `**bold**` segments in the head style, the rest in the text style, through the markdown helper
+## so `**` never draws itself; an unclosed `**` makes the rest bold.
+def rich_row(text: String, colors: Theme.PanelColors) -> TUI.Node
+  spans = Markdown.inline(text, Markdown.Look.Plain).map { |span|
+    style = colors.text
+    if span.look == Markdown.Look.Bold
+      style = colors.head
+    end
+
+    TUI.span(span.text, style)
+  }
+
+  TUI.line(spans)
 end
 
 # The markdown of a panel: bold and headings in the head style, the rest in the text style.

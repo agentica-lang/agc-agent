@@ -16,13 +16,15 @@ MAX_COLUMNS = 80
 struct Side
   title: String
   lines: List[String]
-  ## The lines are markdown, drawn as the transcript draws it; off, every line is plain text.
+  ## Lines carry `**bold**` segments in the head style; off, every line is plain text.
   rich: Bool = false
+  ## The lines are markdown, drawn as the transcript draws it (spaces and indentation are not kept).
+  markdown: Bool = false
   ## A plain line longer than the panel is cut, not wrapped: one row per line.
   cut: Bool = false
   ## The lines cut to the width the panel has (`wrapped_at`), so that a draw cuts nothing.
   wrapped: List[String] = []
-  ## The spans of each row of `wrapped` when the panel is rich.
+  ## The spans of each row of `wrapped` when the panel is markdown.
   drawn: List[List[Markdown.Span]] = []
   wrapped_at: Int = 0
   ## The first row shown while the panel does not follow the end.
@@ -97,7 +99,7 @@ def fitted(side: Side, width: Int) -> Side
     noted = noted.push(side.note)
   end
 
-  if side.rich
+  if side.markdown
     rows = Markdown.rows(noted.join("\n"), width)
     return side.with(wrapped: rows.map { |row| Markdown.plain(row) }, drawn: rows, wrapped_at: width)
   end
@@ -120,8 +122,19 @@ def retitled(
   lines: List[String],
   rich: Bool = false,
   cut: Bool = false,
+  markdown: Bool = false,
 ) -> Side
-  shown = side.with(title: title, keys: keys, lines: lines, rich: rich, cut: cut, note: "", wrapped_at: 0)
+  shown = side.with(
+    title: title,
+    keys: keys,
+    lines: lines,
+    rich: rich,
+    cut: cut,
+    markdown: markdown,
+    note: "",
+    wrapped_at: 0,
+  )
+
   fitted(shown, side.wrapped_at)
 end
 
@@ -188,13 +201,17 @@ def body(side: Side, width: Int, room: Int) -> List[Layout.Row]
     body_look = Layout.Look.Rich
   end
 
+  if side.markdown
+    body_look = Layout.Look.Markdown
+  end
+
   lines = (0...shown.size).to_a.map { |i| row_of(side, shown[i], shown_spans, i, width, body_look) }
   lines + (shown.size...room).to_a.map { |_| Layout.Row(text: " " * width) }
 end
 
 private
 
-# One row of the body: a rich row takes the spans of the markdown, padded.
+# One row of the body: a markdown row takes the spans of the markdown, padded.
 def row_of(
   side: Side,
   text: String,
@@ -203,7 +220,7 @@ def row_of(
   width: Int,
   look: Layout.Look,
 ) -> Layout.Row
-  return Layout.Row(text: padded(text, width), look: look) if not side.rich
+  return Layout.Row(text: padded(text, width), look: look) if not side.markdown
 
   pad = [width - Width.text(text), 0].max.unwrap!
   Layout.Row(

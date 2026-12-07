@@ -244,7 +244,10 @@ def drawn(app: State.Model) -> State.Model
   for panel in State.option_list(app.mcp)
     for side in State.option_list(app.side)
       lines = lines_of(panel)
-      shown = app.with(side: some(Side.retitled(side, title_of(panel), KEYS, lines, panel.detail, listing?(panel))))
+      shown = app.with(
+        side: some(Side.retitled(side, title_of(panel), KEYS, lines, false, listing?(panel), panel.detail)),
+      )
+
       return Sides.revealed(shown, tool_at(panel)) if listing?(panel)
       return shown if panel.view != "" or panel.servers.empty?
 
