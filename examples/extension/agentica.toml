@@ -6,4 +6,4 @@ agentica = "0.40.0"
 blank_line_after_end = true
 
 [dependencies]
-core = { git = "https://github.com/agentica-lang/agc-agent", subdir = "core", tag = "finn-20261118093950" }
+core = { git = "https://github.com/agentica-lang/agc-agent", subdir = "core", tag = "finn-20261204100157" }

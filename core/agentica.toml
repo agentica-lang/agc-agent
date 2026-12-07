@@ -6,11 +6,11 @@ agentica = "0.40.0"
 blank_line_after_end = true
 
 [dependencies]
-bash = { git = "https://github.com/agentica-lang/agc-agent", subdir = "bash", tag = "finn-20261118093950" }
+bash = { git = "https://github.com/agentica-lang/agc-agent", subdir = "bash", tag = "finn-20261204100157" }
 bond = { git = "https://github.com/agentica-lang/bond", tag = "0.16.0" }
-llm = { git = "https://github.com/agentica-lang/agc-agent", subdir = "llm", tag = "finn-20261118093950" }
-mcp = { git = "https://github.com/agentica-lang/agc-agent", subdir = "mcp", tag = "finn-20261118093950" }
-monty = { git = "https://github.com/agentica-lang/agc-agent", subdir = "monty", tag = "finn-20261118093950" }
-protocol = { git = "https://github.com/agentica-lang/agc-agent", subdir = "protocol", tag = "finn-20261118093950" }
-sse = { git = "https://github.com/agentica-lang/agc-agent", subdir = "sse", tag = "finn-20261118093950" }
+llm = { git = "https://github.com/agentica-lang/agc-agent", subdir = "llm", tag = "finn-20261204100157" }
+mcp = { git = "https://github.com/agentica-lang/agc-agent", subdir = "mcp", tag = "finn-20261204100157" }
+monty = { git = "https://github.com/agentica-lang/agc-agent", subdir = "monty", tag = "finn-20261204100157" }
+protocol = { git = "https://github.com/agentica-lang/agc-agent", subdir = "protocol", tag = "finn-20261204100157" }
+sse = { git = "https://github.com/agentica-lang/agc-agent", subdir = "sse", tag = "finn-20261204100157" }
 web-fetch = { git = "https://github.com/agentica-lang/packages", subdir = "web-fetch", tag = "web-fetch-0.2.0" }

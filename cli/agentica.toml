@@ -6,6 +6,6 @@ agentica = "0.40.0"
 blank_line_after_end = true
 
 [dependencies]
-client = { git = "https://github.com/agentica-lang/agc-agent", subdir = "client", tag = "finn-20261118093950" }
-protocol = { git = "https://github.com/agentica-lang/agc-agent", subdir = "protocol", tag = "finn-20261118093950" }
-sse = { git = "https://github.com/agentica-lang/agc-agent", subdir = "sse", tag = "finn-20261118093950" }
+client = { git = "https://github.com/agentica-lang/agc-agent", subdir = "client", tag = "finn-20261204100157" }
+protocol = { git = "https://github.com/agentica-lang/agc-agent", subdir = "protocol", tag = "finn-20261204100157" }
+sse = { git = "https://github.com/agentica-lang/agc-agent", subdir = "sse", tag = "finn-20261204100157" }
