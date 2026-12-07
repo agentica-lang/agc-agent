@@ -7,7 +7,7 @@ blank_line_after_end = true
 
 [dependencies]
 grammy = { git = "https://github.com/agentica-lang/agc-grammy", tag = "0.2.0" }
-client = { git = "https://github.com/agentica-lang/agc-agent", subdir = "client", tag = "finn-20261118093950" }
-protocol = { git = "https://github.com/agentica-lang/agc-agent", subdir = "protocol", tag = "finn-20261118093950" }
-sse = { git = "https://github.com/agentica-lang/agc-agent", subdir = "sse", tag = "finn-20261118093950" }
+client = { git = "https://github.com/agentica-lang/agc-agent", subdir = "client", tag = "finn-20261204100157" }
+protocol = { git = "https://github.com/agentica-lang/agc-agent", subdir = "protocol", tag = "finn-20261204100157" }
+sse = { git = "https://github.com/agentica-lang/agc-agent", subdir = "sse", tag = "finn-20261204100157" }
 tui = { git = "https://github.com/agentica-lang/agentica-tui", tag = "0.2.0" }

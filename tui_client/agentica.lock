@@ -4,7 +4,7 @@ version = 1
 name = "client"
 git = "https://github.com/agentica-lang/agc-agent"
 subdir = "client"
-tag = "finn-20261118093950"
+tag = "finn-20261204100157"
 workspace = true
 
 [[package]]
@@ -18,14 +18,14 @@ hash = "sha256:c5315b485ad3bde11bb9cdc0537ec86db90c1a8fe41edf77f2373230c2b9eaf1"
 name = "protocol"
 git = "https://github.com/agentica-lang/agc-agent"
 subdir = "protocol"
-tag = "finn-20261118093950"
+tag = "finn-20261204100157"
 workspace = true
 
 [[package]]
 name = "sse"
 git = "https://github.com/agentica-lang/agc-agent"
 subdir = "sse"
-tag = "finn-20261118093950"
+tag = "finn-20261204100157"
 workspace = true
 
 [[package]]

@@ -5,11 +5,11 @@ override AGENTICA := $(if $(findstring /,$(AGENTICA)),$(abspath $(AGENTICA)),$(A
 export AGENTICA
 
 # The members of the workspace (agentica.toml): one folder per package, each with its own agentica.toml.
-PACKAGES = sse llm mcp protocol monty bash client core cli tui_client examples/extension
+PACKAGES = sse llm protocol monty bash client core cli tui_client examples/extension
 # How many files, packages or checks run at once.
 JOBS ?= 4
 # Packages that never depend on the server or a client, so they can move to a repo of their own.
-LEAVES = llm mcp sse protocol monty bash
+LEAVES = llm sse protocol monty bash
 SERVER_AND_CLIENTS = core|client|cli|tui_client|web_client
 # A client, and `client` (the code every client shares), reach the server only through the protocol: they never
 # depend on these (or on another client).

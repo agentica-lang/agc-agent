@@ -28,5 +28,5 @@ hash = "sha256:8bf56df7b7757c7084ae6a3deed4af1e0ba766c6cf748be287298a0ce09b62d3"
 name = "sse"
 git = "https://github.com/agentica-lang/agc-agent"
 subdir = "sse"
-tag = "finn-20261118093950"
+tag = "finn-20261204100157"
 workspace = true

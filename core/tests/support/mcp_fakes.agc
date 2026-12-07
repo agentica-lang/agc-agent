@@ -1,7 +1,7 @@
-## What the tests of the MCP servers share: a folder of their own, the config that names the fake server of the `mcp`
-## package, and the paths to find it from the package or from the repository.
+## What the tests of the MCP servers share: a folder of their own, the config that names the fake stdio server, and the
+## paths to find it from the package or from the repository.
 
-FAKES = ["../mcp/tests/support/fake_server.agc", "mcp/tests/support/fake_server.agc"]
+FAKES = ["tests/support/mcp_fake_server.agc", "core/tests/support/mcp_fake_server.agc"]
 
 def within_dir(body: Fn[String, Result[Void]]) -> Result[Void]
   tmp = System.env("TMPDIR").unwrap_or("/tmp")
