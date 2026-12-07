@@ -1,13 +1,14 @@
 # The `/mcp` panel with a cursor: Up, Down, j and k move it; while the panel has the keys, `r` starts the server
 # under it
-# again, `t` or Enter shows its tools, `l` its log, and Esc goes back; and a letter typed in the prompt never does any
-# of that.
+# again, `t` or Enter shows its tools by name (Enter on a tool, its description), `l` its log, `?` a popup with the
+# keys, and Esc goes back; and a letter typed in the prompt never does any of that.
 
 import Client from "pkg/client/client"
 import Protocol from "pkg/protocol/protocol"
 import TUI from "pkg/tui/tui"
 import App from "../src/app"
 import Args from "../src/args"
+import Side from "../src/side"
 
 # The cursor starts on the first server, moves with the arrows and with j and k, and stops at the ends.
 def test_the_cursor_moves_over_the_servers() -> Result[Void]
@@ -57,15 +58,14 @@ end
 def test_tools_and_log_open_and_go_back() -> Result[Void]
   opened = ran(model_of(Channel.new(4)), "/mcp")
   tools = App.update(opened, char("t"))
-  try Test.eq(tools.model.side.unwrap!.title, "MCP fs tools")
-  try Test.eq(tools.model.side.unwrap!.lines, ["- **read**"])
+  try Test.eq(tools.model.side.unwrap!.title, "MCP fs tools · 3")
 
   try Test.eq(tools.cmds.size > 0, true)
   back = App.update(tools.model, key(TUI.Key.Escape)).model
   try Test.eq(back.side.unwrap!.title, "MCP servers")
   try Test.eq(back.side.some?, true)
   entered = App.update(App.update(back, char("j")).model, key(TUI.Key.Enter)).model
-  try Test.eq(entered.side.unwrap!.title, "MCP web tools")
+  try Test.eq(entered.side.unwrap!.title, "MCP web tools · 0")
   logged = App.update(App.update(entered, key(TUI.Key.Backspace)).model, char("l"))
   try Test.eq(logged.model.side.unwrap!.title, "MCP web log")
   read = logged.cmds.flat_map { |cmd| run_one(cmd) }
@@ -89,6 +89,88 @@ def test_the_modal_has_a_border_and_keeps_focus_until_escape() -> Result[Void]
   closed = App.update(typed, key(TUI.Key.Escape)).model
   try Test.eq(closed.mcp.none?, true)
   Test.eq(App.update(closed, char("x")).model.prompt, "x")
+end
+
+# The tools view has one row per tool with a cursor and no description; a name longer than the panel is cut, never
+# wrapped; Enter on a tool shows its description as markdown, and Esc goes back to the list with the cursor where it
+# was.
+def test_the_tools_view_lists_names_and_enter_shows_a_description() -> Result[Void]
+  opened = ran(model_of(Channel.new(4), 40, 20), "/mcp")
+  tools = App.update(opened, char("t")).model
+  try Test.eq(tools.side.unwrap!.lines, ["> read", "  write", "  " + "x" * 60])
+  try Test.eq(tools.side.unwrap!.wrapped, ["> read", "  write", "  " + "x" * 24])
+  try Test.assert(not screen(tools).include?("Reads"), "the list shows no description")
+  moved = App.update(App.update(tools, char("j")).model, key(TUI.Key.Down)).model
+  try Test.eq(moved.side.unwrap!.lines[2].slice(0, 2), "> ")
+  second = App.update(App.update(tools, char("j")).model, key(TUI.Key.Enter)).model
+  try Test.eq(second.side.unwrap!.title, "MCP fs write")
+  try Test.eq(second.side.unwrap!.wrapped.take(5), ["write", "", "Writes a file", "• one", "• two"])
+  try Test.assert(not screen(second).include?("**"), "the markdown is drawn, not shown")
+  back = App.update(second, key(TUI.Key.Escape)).model
+  try Test.eq(back.side.unwrap!.title, "MCP fs tools · 3")
+  try Test.eq(back.side.unwrap!.lines[1], "> write")
+  Test.eq(App.update(back, key(TUI.Key.Escape)).model.side.unwrap!.title, "MCP servers")
+end
+
+# `?` opens a popup with the keys of the panel; while it is open every key is held, and Esc or `q` closes it with the
+# panel as it was.
+def test_the_question_mark_opens_a_popup_that_holds_the_keys() -> Result[Void]
+  opened = App.update(ran(model_of(Channel.new(4)), "/mcp"), char("j")).model
+  popup = App.update(opened, char("?")).model
+  try Test.eq(popup.popup.unwrap!.title, "MCP keys")
+  try Test.assert(screen(popup).include?("MCP keys"), "the popup shows over the panel")
+  held = popup
+  for step in [
+    char("j"),
+    char("r"),
+    char("x"),
+    key(TUI.Key.Enter),
+    key(TUI.Key.PageDown),
+    key(TUI.Key.F(6)),
+    wheel(TUI.Mouse.WheelDown),
+  ]
+    held = App.update(held, step).model
+  end
+
+  try Test.eq(held.popup.some?, true)
+  try Test.eq(held.prompt, "")
+  try Test.eq(held.mcp.unwrap!.cursor, 1)
+  try Test.eq(held.side.unwrap!.top, popup.side.unwrap!.top)
+  try Test.eq(App.update(held, char("r")).cmds.empty?, true)
+  quit = App.update(held, App.Msg.Key(TUI.Event.Key(TUI.Key.Ctrl("c"), TUI.Mods())))
+  try Test.eq(quit.model.exit, some(0))
+  closed = App.update(held, key(TUI.Key.Escape)).model
+  try Test.eq(closed.popup.none?, true)
+  try Test.eq(marked(closed), ["  fs", "> web", "  db"])
+  again = App.update(App.update(closed, char("?")).model, char("q")).model
+  try Test.eq(again.popup.none?, true)
+  Test.eq(again.mcp.some?, true)
+end
+
+# The popup is a framed box inside the screen, wrapped to its width: 36 columns on a screen of 40, and the whole
+# width under 40.
+def test_the_popup_fits_a_narrow_screen() -> Result[Void]
+  for width in [40, 30]
+    popup = App.update(ran(model_of(Channel.new(4), width, 24), "/mcp"), char("?")).model
+    cells = TUI.layout(App.view(popup), width, 24)
+    box = Side.popup_width(width)
+    corner = cells.select { |c| c.char == "┐" and c.y > 0 }
+    try Test.eq(corner.size, 1)
+    try Test.eq(corner[0].x, (width - box) / 2 + box - 1)
+    rows = (0...24).to_a.map { |y| cells.select { |c| c.y == y }.map { |c| c.char }.join("") }
+    try Test.assert(rows.any? { |row| row.include?("MCP keys") }, "the popup has a title at #{width}")
+    try Test.assert(rows.any? { |row| row.include?("Enter") and row.include?("description") }, "keys at #{width}")
+  end
+
+  ok()
+end
+
+# A screen too short for every row of the popup ends it with a `…` row.
+def test_the_popup_ends_with_an_ellipsis_when_rows_are_cut() -> Result[Void]
+  popup = App.update(ran(model_of(Channel.new(4), 60, 12), "/mcp"), char("?")).model
+  cells = TUI.layout(App.view(popup), 60, 12)
+  rows = (0...12).to_a.map { |y| cells.select { |c| c.y == y }.map { |c| c.char }.join("") }
+  Test.assert(rows.any? { |row| row.include?("…") }, "no ellipsis in #{rows}")
 end
 
 # The panel scrolls with the cursor: with more servers than rows, and with rows that wrap, the marked row stays on the
@@ -118,7 +200,7 @@ def test_the_views_switch_with_t_and_l_and_r_reads_the_log_again() -> Result[Voi
   logged = App.update(tools, char("l"))
   try Test.eq(logged.model.side.unwrap!.title, "MCP fs log")
   back = App.update(logged.model, char("t")).model
-  try Test.eq(back.side.unwrap!.title, "MCP fs tools")
+  try Test.eq(back.side.unwrap!.title, "MCP fs tools · 3")
   inlog = App.update(back, char("l")).model
   step = App.update(inlog, char("r"))
   results = step.cmds.flat_map { |cmd| run_one(cmd) }
@@ -165,7 +247,15 @@ end
 def status() -> Protocol.McpStatus
   Protocol.McpStatus(
     servers: [
-      server("fs", "connected", [Protocol.McpTool(name: "read", description: "Reads a file")]),
+      server(
+        "fs",
+        "connected",
+        [
+          Protocol.McpTool(name: "read", description: "Reads a file"),
+          Protocol.McpTool(name: "write", description: "Writes **a** file\n- one\n- two"),
+          Protocol.McpTool(name: "x" * 60, description: ""),
+        ],
+      ),
       server("web", "failed", []),
       server("db", "connected", []),
     ],
@@ -221,6 +311,8 @@ def drain(channel: Channel[String]) -> List[String]
 
   out
 end
+
+def wheel(button: TUI.Mouse) -> App.Msg = App.Msg.Key(TUI.Event.Mouse(button, 10, 5, TUI.Mods()))
 
 def key(k: TUI.Key) -> App.Msg = App.Msg.Key(TUI.Event.Key(k, TUI.Mods()))
 

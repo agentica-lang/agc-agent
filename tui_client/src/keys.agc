@@ -13,6 +13,7 @@ import Keymap from "keymap"
 import Level from "level"
 import Logins from "logins"
 import McpPanel from "mcp_panel"
+import Popup from "popup"
 import Prompt from "prompt"
 import Screen from "screen"
 import Select from "select"
@@ -24,6 +25,7 @@ import Turn from "turn"
 import Views from "views"
 
 def on_key(model: State.Model, event: TUI.Event) -> State.Model
+  return Popup.on_key(model, event) if model.popup.some? and not State.ctrl_c?(event)
   return McpPanel.on_key(model, event) if model.mcp.some? and not State.ctrl_c?(event)
   return AgentsPanel.on_key(model, event) if model.agents_panel.some? and not State.ctrl_c?(event)
   return unmarked(model, event) if clears_selection?(model, event)

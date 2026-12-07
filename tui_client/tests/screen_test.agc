@@ -4,6 +4,7 @@ import Components from "../src/components"
 import Footer from "../src/footer"
 import HtmlTheme from "../src/html_theme"
 import Layout from "../src/panel"
+import Markdown from "../src/markdown"
 import Prompt from "../src/prompt"
 import Screen from "../src/screen"
 import Theme from "../src/theme"
@@ -145,6 +146,16 @@ def test_a_rich_panel_line_bolds_its_marked_segments() -> Result[Void]
   cells = TUI.layout(node, 12, 1)
   try Test.eq(cells.select { |cell| cell.x < 4 }.map { |cell| cell.char }.join(""), "run ")
   try Test.eq(cells.select { |cell| cell.x >= 4 and cell.x < 8 }.map { |cell| cell.char }.join(""), "/mcp")
+  try Test.eq((try cells.find { |cell| cell.x == 4 }).style, theme.panel.head)
+  Test.eq((try cells.find { |cell| cell.x == 0 }).style, theme.panel.text)
+end
+
+# A markdown panel row draws its bold spans in the head style, the rest in the text style.
+def test_a_markdown_panel_row_bolds_its_bold_spans() -> Result[Void]
+  theme = Theme.basic()
+  spans = Markdown.rows("run **/mcp** now", 12)[0]
+  node = Screen.panel_row(Layout.Row(text: "run /mcp now", look: Layout.Look.Markdown, spans: spans), theme.panel)
+  cells = TUI.layout(node, 12, 1)
   try Test.eq((try cells.find { |cell| cell.x == 4 }).style, theme.panel.head)
   Test.eq((try cells.find { |cell| cell.x == 0 }).style, theme.panel.text)
 end

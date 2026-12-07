@@ -244,6 +244,19 @@ def test_a_drag_from_the_transcript_over_the_panel_copies() -> Result[Void]
   Test.eq(App.update(opened, mouse_at(TUI.Mouse.Left, 100, y)).model.pressed.none?, true)
 end
 
+# The help and the shortcuts draw their label column aligned: the text of an entry starts 27 columns after its label.
+def test_help_and_shortcuts_keep_their_label_column() -> Result[Void]
+  start = model_of(120, 30)
+  for want in [["/help", "/new", "a new session"], ["/shortcuts", "Enter", "send the message"]]
+    rows = screen(ran(start, want[0]))
+    row = try rows.find { |text| text.include?(want[2]) }
+    try Test.eq(row.index_of(want[2]).unwrap_or(0) - row.index_of(want[1]).unwrap_or(0), 27)
+    try Test.assert(not row.include?("**"), "the bold marks are not drawn")
+  end
+
+  ok()
+end
+
 # `/shortcuts` lists the keys, and the footer with the panel closed names Ctrl+P.
 def test_shortcuts_lists_the_keys_and_the_closed_footer_names_the_panel() -> Result[Void]
   start = model_of(120, 20)

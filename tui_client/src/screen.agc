@@ -172,7 +172,36 @@ def modal(
   inner = [box_width - 2, 1].max.unwrap!
   rows = Side.rows(side, inner, [box_height - 2, 1].max.unwrap!, false, keys)
   body = rows.drop(1).map { |row| panel_row(row, theme.panel) }
-  box = Components.modal(rows[0].text.strip, body, box_width, theme)
+  overlaid(behind, Components.modal(rows[0].text.strip, body, box_width, theme), box_width, box_height, width, height)
+end
+
+## A short notice centered over `behind`, whatever it shows: a border, the `title` and markdown `lines`, ended by a
+## `…` row when the screen has no room for all of them. It takes no input; the app holds the keys while it shows.
+def popup(
+  behind: TUI.Node,
+  title: String,
+  lines: List[String],
+  width: Int,
+  height: Int,
+  theme: Theme.Theme,
+) -> TUI.Node
+  box_width = Side.popup_width(width)
+  inner = [box_width - 2, 1].max.unwrap!
+  side = Side.fitted(Side.of(title, lines).with(markdown: true), inner)
+  room = [[side.wrapped.size, height - 5].min.unwrap!, 1].max.unwrap!
+  rows = Side.body(side, inner, room)
+  if side.wrapped.size > room
+    more = Layout.Row(text: "…" + " " * (inner - 1))
+    rows = rows.take(room - 1).push(more)
+  end
+
+  body = rows.map { |row| panel_row(row, theme.panel) }
+  box = Components.modal(" #{title} · Esc or q closes", body, box_width, theme)
+  overlaid(behind, box, box_width, room + 3, width, height)
+end
+
+## `box` in the middle of `behind`, which shows around it.
+def overlaid(behind: TUI.Node, box: TUI.Node, box_width: Int, box_height: Int, width: Int, height: Int) -> TUI.Node
   return box if box_width == width and box_height == height
 
   left = (width - box_width) / 2
@@ -280,22 +309,11 @@ end
 def panel_row(row: Layout.Row, colors: Theme.PanelColors) -> TUI.Node
   return rich_row(row.text, colors) if row.look == Layout.Look.Rich
 
+  if row.look == Layout.Look.Markdown
+    return TUI.line(row.spans.map { |span| TUI.span(span.text, markdown_style(span.look, colors)) })
+  end
+
   TUI.line([TUI.span(row.text, panel_style(row.look, colors))])
-end
-
-## A panel line with `**bold**` segments in the head style, the rest in the text style, through the markdown helper
-## so `**` never draws itself; an unclosed `**` makes the rest bold.
-def rich_row(text: String, colors: Theme.PanelColors) -> TUI.Node
-  spans = Markdown.inline(text, Markdown.Look.Plain).map { |span|
-    style = colors.text
-    if span.look == Markdown.Look.Bold
-      style = colors.head
-    end
-
-    TUI.span(span.text, style)
-  }
-
-  TUI.line(spans)
 end
 
 private
@@ -421,8 +439,33 @@ def panel_style(look: Layout.Look, colors: Theme.PanelColors) -> TUI.Style
     Layout.Look.Selected -> colors.selected
     Layout.Look.Removed -> colors.removed
     Layout.Look.Added -> colors.added
-    # Rich lines never reach here: `panel_row` splits them into spans first.
-    Layout.Look.Rich -> colors.text
+    # Rich and markdown rows never reach here: `panel_row` draws their spans.
+    Layout.Look.Rich, Layout.Look.Markdown -> colors.text
+  end
+end
+
+## A panel line with `**bold**` segments in the head style, the rest in the text style, through the markdown helper
+## so `**` never draws itself; an unclosed `**` makes the rest bold.
+def rich_row(text: String, colors: Theme.PanelColors) -> TUI.Node
+  spans = Markdown.inline(text, Markdown.Look.Plain).map { |span|
+    style = colors.text
+    if span.look == Markdown.Look.Bold
+      style = colors.head
+    end
+
+    TUI.span(span.text, style)
+  }
+
+  TUI.line(spans)
+end
+
+# The markdown of a panel: bold and headings in the head style, the rest in the text style.
+def markdown_style(look: Markdown.Look, colors: Theme.PanelColors) -> TUI.Style
+  case look
+    Markdown.Look.Bold, Markdown.Look.Heading -> colors.head
+    Markdown.Look.Removed -> colors.removed
+    Markdown.Look.Added -> colors.added
+    _ -> colors.text
   end
 end
 

@@ -148,7 +148,7 @@ end
 
 def terminal_cursor(model: State.Model) -> Optional[TUI.Cursor]
   return none if model.picker.some? or model.key_for.some? or model.device.some?
-  return none if model.mcp.some? or model.agents_panel.some?
+  return none if model.mcp.some? or model.agents_panel.some? or model.popup.some?
   return none if model.approvals.focused and not model.approvals.pending.empty?
 
   Views.cursor(model)
@@ -263,6 +263,15 @@ def update(model: State.Model, msg: State.Msg) -> TUI.Step[State.Model, State.Ms
 end
 
 def view(model: State.Model) -> TUI.Node
+  under = screen(model)
+  case model.popup
+    some(popup) -> Screen.popup(under, popup.title, popup.lines, model.screen_width, model.height, model.theme)
+    none -> under
+  end
+end
+
+## The screen without the popup.
+def screen(model: State.Model) -> TUI.Node
   if (model.mcp.some? or model.agents_panel.some?) and model.side.some?
     behind = Screen.view(Views.framed(model.with(side: none, mcp: none, agents_panel: none)), model.theme)
     return Screen.modal(behind, model.side.unwrap!, model.screen_width, model.height, model.keys, model.theme)

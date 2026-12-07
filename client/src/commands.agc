@@ -214,10 +214,11 @@ def key_lines(bindings: Keys.Bindings) -> List[String]
     row(key.call("edit_prompt"), "edit the prompt in $VISUAL or $EDITOR"),
     row("Up / Down", "earlier messages you sent (Up on an empty prompt)"),
     row("mouse", "drag selects and copies, a double click selects a word; Shift+drag is the terminal's own"),
-    row("/mcp: Up / Down, j / k", "move the cursor over the servers"),
+    row("/mcp: Up / Down, j / k", "move the cursor over the servers, or over the tools of one"),
     row("/mcp: r", "start the server under the cursor again"),
-    row("/mcp: t / Enter", "list the tools of that server"),
+    row("/mcp: t / Enter", "list the tools of that server; Enter on a tool shows its description"),
     row("/mcp: l", "show the end of its log"),
+    row("/mcp: ?", "a popup with the keys of the panel"),
     row("/mcp: Esc / Backspace", "back to the list; Esc on the list closes the panel"),
     "all keys: finn docs cli",
   ]

@@ -1,18 +1,19 @@
 ## `/mcp` as a panel with a cursor: the servers in the side panel, Up and Down (or j and k) move it, and while the panel
-## has the keys `r` starts the server under the cursor again, `t` or Enter shows its tools, `l` the end of its log, and
-## Esc or Backspace goes back to the list. The prompt keeps its keys whenever the panel does not have the focus.
+## has the keys `r` starts the server under the cursor again, `t` or Enter shows its tools by name (Enter on a tool
+## shows its description), `l` the end of its log, `?` the keys in a popup, and Esc or Backspace goes back. The prompt
+## keeps its keys whenever the panel does not have the focus.
 
 import Client from "pkg/client/client"
 import Protocol from "pkg/protocol/protocol"
 import TUI from "pkg/tui/tui"
 import Keymap from "keymap"
+import Popup from "popup"
 import Side from "side"
 import Sides from "sides"
 import State from "state"
 
 TITLE = "MCP servers"
-LIST_KEYS = "j/k r t l"
-DETAIL_KEYS = "r t l Esc back"
+KEYS = "? keys"
 LOG_LINES = 200
 
 ## The panel open on the servers of `status`, with the keys.
@@ -34,14 +35,15 @@ def on_key(app: State.Model, raw: TUI.Event) -> State.Model
     TUI.Event.Char("r", mods) if plain?(mods) -> reconnect(app, panel)
     TUI.Event.Char("t", mods) if plain?(mods) -> tools(app, panel)
     TUI.Event.Key(TUI.Key.Enter, mods) if not mods.alt and panel.view == "" -> tools(app, panel)
+    TUI.Event.Key(TUI.Key.Enter, mods) if not mods.alt and listing?(panel) -> described(app, panel)
     TUI.Event.Char("l", mods) if plain?(mods) -> log(app, panel)
+    TUI.Event.Char("?", mods) if plain?(mods) -> Popup.shown(app, "MCP keys", key_lines(app))
     TUI.Event.Key(TUI.Key.PageUp, _) -> Sides.paged(app, -1)
     TUI.Event.Key(TUI.Key.PageDown, _) -> Sides.paged(app, 1)
     TUI.Event.Mouse(TUI.Mouse.WheelUp, _, _, _) -> Sides.moved(app, -3)
     TUI.Event.Mouse(TUI.Mouse.WheelDown, _, _, _) -> Sides.moved(app, 3)
     TUI.Event.Key(TUI.Key.Escape, _) if panel.view == "" -> Sides.closed(app)
-    TUI.Event.Key(TUI.Key.Escape, _), TUI.Event.Key(TUI.Key.Backspace, _) if panel.view != "" ->
-      drawn(app.with(mcp: some(panel.with(view: ""))))
+    TUI.Event.Key(TUI.Key.Escape, _), TUI.Event.Key(TUI.Key.Backspace, _) if panel.view != "" -> back(app, panel)
     _ -> app
   end
 end
@@ -102,10 +104,7 @@ def log_read(app: State.Model, serial: Int, name: String, result: Result[Protoco
   app
 end
 
-## The tool names of the server `panel` shows: only names, one per line with a blank line between them, the name
-## in bold. They draw in the panel text and head styles, so CSS `.panel-text` and `.panel-head` style them.
-def tool_lines(panel: State.McpPanel) -> List[String] = names_of(panel.servers, panel.name)
-
+## The tool names of the server `name`, for `/mcp NAME`: one bold entry per line with a blank line between them.
 def names_of(servers: List[Protocol.McpServer], name: String) -> List[String]
   case servers.find { |server| server.name == name }
     ok(server) ->
@@ -150,10 +149,44 @@ def selected_name(panel: State.McpPanel) -> String
 end
 
 def step(app: State.Model, panel: State.McpPanel, by: Int) -> State.Model
-  return Sides.moved(app, by) if panel.view != ""
+  return Sides.moved(app, by) if panel.view != "" and not listing?(panel)
+
+  if listing?(panel)
+    last = [tools_of(panel).size - 1, 0].max.unwrap!
+    return drawn(app.with(mcp: some(panel.with(tool: clamped(panel.tool + by, last)))))
+  end
 
   last = [panel.servers.size - 1, 0].max.unwrap!
-  drawn(app.with(mcp: some(panel.with(cursor: [[panel.cursor + by, 0].max.unwrap!, last].min.unwrap!))))
+  drawn(app.with(mcp: some(panel.with(cursor: clamped(panel.cursor + by, last)))))
+end
+
+def clamped(at: Int, last: Int) -> Int = [[at, 0].max.unwrap!, last].min.unwrap!
+
+# The tools view with its cursor, and not the description of one tool.
+def listing?(panel: State.McpPanel) -> Bool = panel.view == "tools" and not panel.detail
+
+def tools_of(panel: State.McpPanel) -> List[Protocol.McpTool]
+  case panel.servers.find { |server| server.name == panel.name }
+    ok(server) -> server.tools
+    error(_) -> []
+  end
+end
+
+# The row of the tool under the cursor, kept on a tool that is there.
+def tool_at(panel: State.McpPanel) -> Int = clamped(panel.tool, [tools_of(panel).size - 1, 0].max.unwrap!)
+
+# Esc or Backspace: the description goes back to the tools, any other view to the list.
+def back(app: State.Model, panel: State.McpPanel) -> State.Model
+  return drawn(top(app.with(mcp: some(panel.with(detail: false))))) if panel.detail
+
+  drawn(app.with(mcp: some(panel.with(view: ""))))
+end
+
+# Enter on a tool: its description.
+def described(app: State.Model, panel: State.McpPanel) -> State.Model
+  return app if tools_of(panel).empty?
+
+  drawn(top(app.with(mcp: some(panel.with(detail: true, tool: tool_at(panel))))))
 end
 
 def reconnect(app: State.Model, panel: State.McpPanel) -> State.Model
@@ -173,7 +206,12 @@ def tools(app: State.Model, panel: State.McpPanel) -> State.Model
   name = selected_name(panel)
   return app if name == ""
 
-  refresh(top(drawn(app.with(mcp: some(panel.with(view: "tools", name: name))))))
+  tool = 0
+  if panel.view != ""
+    tool = panel.tool
+  end
+
+  refresh(top(drawn(app.with(mcp: some(panel.with(view: "tools", name: name, tool: tool, detail: false))))))
 end
 
 def log(app: State.Model, panel: State.McpPanel) -> State.Model
@@ -183,7 +221,10 @@ def log(app: State.Model, panel: State.McpPanel) -> State.Model
   backend = app.backend
   id = app.id
   serial = app.side_serial
-  shown = top(drawn(app.with(mcp: some(panel.with(view: "log", name: name, log: ["reading the log..."])))))
+  shown = top(
+    drawn(app.with(mcp: some(panel.with(view: "log", name: name, detail: false, log: ["reading the log..."])))),
+  )
+
   State.effect(
     shown,
     TUI.Cmd.Run(-> { State.Msg.McpLogRead(serial, name, backend.mcp_log.call(id, name, LOG_LINES)) }),
@@ -202,8 +243,12 @@ end
 def drawn(app: State.Model) -> State.Model
   for panel in State.option_list(app.mcp)
     for side in State.option_list(app.side)
-      rich = panel.view == "tools"
-      shown = app.with(side: some(Side.retitled(side, title_of(panel), keys_of(panel), lines_of(panel), rich)))
+      lines = lines_of(panel)
+      shown = app.with(
+        side: some(Side.retitled(side, title_of(panel), KEYS, lines, false, listing?(panel), panel.detail)),
+      )
+
+      return Sides.revealed(shown, tool_at(panel)) if listing?(panel)
       return shown if panel.view != "" or panel.servers.empty?
 
       return Sides.revealed(shown, panel.cursor)
@@ -215,23 +260,64 @@ end
 
 def title_of(panel: State.McpPanel) -> String
   return TITLE if panel.view == ""
+  return "MCP #{Client.printable(panel.name)} tools · #{tools_of(panel).size}" if listing?(panel)
+  if panel.detail
+    return "MCP #{Client.printable(panel.name)} #{Client.printable(tools_of(panel)[tool_at(panel)].name)}"
+  end
 
   "MCP #{Client.printable(panel.name)} #{panel.view}"
 end
 
-def keys_of(panel: State.McpPanel) -> String
-  return LIST_KEYS if panel.view == ""
-
-  DETAIL_KEYS
-end
-
 def lines_of(panel: State.McpPanel) -> List[String]
   case panel.view
-    "tools" -> tool_lines(panel)
+    "tools" -> tool_view(panel)
     "log" -> panel.log
     _ -> listed(panel)
   end
 end
+
+# The tool names one row each with the cursor, or the description of the tool under it.
+def tool_view(panel: State.McpPanel) -> List[String]
+  tools = tools_of(panel)
+  return ["no tools on #{Client.printable(panel.name)}"] if tools.empty?
+
+  at = tool_at(panel)
+  return description(tools[at]) if panel.detail
+
+  (0...tools.size).to_a.map { |i| marked(Client.printable(tools[i].name), i == at) }
+end
+
+def description(tool: Protocol.McpTool) -> List[String]
+  text = tool.description.split("\n").map { |line| Client.printable(line) }
+  return ["**#{Client.printable(tool.name)}**", "", "no description"] if text.join("").strip.empty?
+
+  ["**#{Client.printable(tool.name)}**", ""] + text
+end
+
+# What the keys of the panel do, for the popup of `?`.
+def key_lines(app: State.Model) -> List[String]
+  scroll = "#{label(app, "page_up")} / #{label(app, "page_down")}"
+  [
+    "**Servers**",
+    "- **Up Down / j k** move",
+    "- **r** start the server again",
+    "- **t / Enter** its tools",
+    "- **l** the end of its log",
+    "**Tools**",
+    "- **Up Down / j k** move",
+    "- **Enter** the description of a tool",
+    "- **r** reconnect, **l** log",
+    "**Log**",
+    "- **Up Down / j k** scroll",
+    "- **r** read it again, **t** tools",
+    "**Any view**",
+    "- **Esc / Backspace** back, Esc on the servers closes",
+    "- **#{scroll}** scroll",
+    "- **?** this popup",
+  ]
+end
+
+def label(app: State.Model, action: String) -> String = Client.label(Client.key_of(app.keys, action))
 
 def listed(panel: State.McpPanel) -> List[String]
   rows = Client.mcp_listing(Protocol.McpStatus(servers: panel.servers))
