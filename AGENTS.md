@@ -9,8 +9,6 @@ and its phases are issue #1 and its sub-issues.
 agentica.toml        the workspace: its members are the packages below
 sse/                 Server-Sent Events: parser and writer, pure; src/sse.agc is its public module
 llm/                 client for LLM APIs; src/llm.agc is its public module
-mcp/                 client for MCP servers on stdio or streamable HTTP; src/mcp.agc is its public module;
-                     tests/fixtures/http_peer.py the HTTP server it is tested against (Python standard library)
 protocol/            commands, replies and events between server and clients, with JSON codecs, pure;
                      src/protocol.agc is its public module
 monty/               Python scripts in pydantic's Monty sandbox: the pinned `monty subprocess` worker (fetched
@@ -32,6 +30,8 @@ core/src/            one folder per domain: config/ (settings, CLI, the extensio
                      loop, compaction), providers/ (the presets and the user's providers, what a server offers, the
                      stored keys and logins, the model catalog), tools/ (the tools and their sandbox), ext/ (MCP,
                      skills), approval/ (the approval extension: rules, session allows); core/tests stay flat
+core/tests/mcp_*     the MCP client is the `mcp` package of agentica-lang/packages; tests/fixtures/mcp_http_peer.py is
+                     the HTTP server that mcp_test.agc runs against (Python standard library)
 client/              what every client shares: finding or starting the server, the HTTP calls and `Backend` (them
                      as a record of functions; a test fills its own), the event reader, the session rules of
                      both clients; src/client.agc is its public module
@@ -141,7 +141,7 @@ A package is added by the phase that needs it, never as an empty folder.
   - A package depends on another with a normal entry: `git` is this repo,
     `subdir` the folder, `tag` the current `finn-<ts>` tag (there are no member
     tags; `make coupling` checks it). The workspace reads it in place.
-  - Keep them loosely coupled, so one can move to its own repo: `llm`, `mcp`,
+  - Keep them loosely coupled, so one can move to its own repo: `llm`,
     `sse` and `protocol` never depend on `core` or a client, and a package imports
     another only through its public module (`pkg/llm/llm`), never its `src/`.
     `make coupling` checks both. A client (`cli`, `tui_client`) reaches
@@ -161,8 +161,8 @@ A package is added by the phase that needs it, never as an empty folder.
   - There are no member tags, only `finn-<ts>` (below). A member's pin of a
     sibling names a `finn-<ts>` tag; inside the workspace it is read in place,
     so the pin only matters outside the repository. The `VERSION` constant of
-    a package is informational (`finn --version` shows llm's, `mcp` sends its
-    own to MCP servers), and no tag follows it.
+    a package is informational (`finn --version` shows llm's), and no tag
+    follows it.
   - The version of Finn itself is the UTC time of the commit
     (`YYYYMMDDhhmmss`): `bin/finn` exports it as `FINN_VERSION` (from git, or
     from `bin/commit-time` in an archive), and the core and the clients report

@@ -20,6 +20,8 @@ import Xdg from "../xdg"
 
 CONFIG_ENV = "FINN_MCP_CONFIG"
 PROJECT_FILE = ".finn/mcp.json"
+## The name Finn gives the servers in `initialize`.
+OPTIONS = Mcp.Options(client_name: "finn")
 NAME = /\A[A-Za-z0-9_-]{1,64}\z/
 ENV_NAME = /\A[A-Za-z_][A-Za-z0-9_]*\z/
 HEADER_NAME = /\A[A-Za-z0-9!#$%&'*+.^_`|~-]{1,128}\z/
@@ -131,12 +133,12 @@ end
 ## Starts each server and lists its tools in a task of its own; `warn` gets each warning as it comes. The tools are
 ## always in the order of the servers, so of two with the same name the one of the first server stays, whichever
 ## answers first.
-def background(servers: List[Mcp.Server], warn: Fn[String, Void], options: Mcp.Options = Mcp.Options()) -> Board
+def background(servers: List[Mcp.Server], warn: Fn[String, Void]) -> Board
   init = -> { Listed(started: Started(clients: [], tools: [], warnings: []), warn: warn) }
   actor = Actor.start(Actor.Behaviour(init: init, handle: &handle))
   address = actor.address
-  tasks = (0...servers.size).to_a.map { |i| Task.spawn { list(address, i, servers[i], options) } }
-  Board(actor: actor, tasks: tasks, servers: servers, options: options)
+  tasks = (0...servers.size).to_a.map { |i| Task.spawn { list(address, i, servers[i], OPTIONS) } }
+  Board(actor: actor, tasks: tasks, servers: servers, options: OPTIONS)
 end
 
 ## The state of each server of the board, in the order of the file; an error when the board does not answer or ended.
@@ -218,9 +220,7 @@ def wait(board: Board) -> Started
 end
 
 ## Starts each server and lists the tools of all of them at once.
-def start(servers: List[Mcp.Server], options: Mcp.Options = Mcp.Options()) -> Started
-  wait(background(servers, &ignore, options))
-end
+def start(servers: List[Mcp.Server]) -> Started = wait(background(servers, &ignore))
 
 def stop(started: Started) -> Void
   for client in started.clients

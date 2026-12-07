@@ -3,4 +3,4 @@
 # Its tag (a finn-<ts> tag, the only tags there are) only matters outside the repository.
 [workspace]
 repository = "https://github.com/agentica-lang/agc-agent"
-members = ["sse", "llm", "mcp", "protocol", "monty", "bash", "client", "core", "cli", "tui_client", "examples/extension"]
+members = ["sse", "llm", "protocol", "monty", "bash", "client", "core", "cli", "tui_client", "examples/extension"]

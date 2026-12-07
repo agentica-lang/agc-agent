@@ -1,6 +1,6 @@
 """An MCP server on streamable HTTP (revision 2025-06-18) for the tests, standard library only.
 
-Usage: python3 http_peer.py LOG. It listens on 127.0.0.1, port 0, prints its port and serves until its stdin
+Usage: python3 mcp_http_peer.py LOG. It listens on 127.0.0.1, port 0, prints its port and serves until its stdin
 closes. Each request goes to LOG as a JSON line. With PEER_TOKEN set, a request without `Authorization: Bearer
 TOKEN` gets 401.
 

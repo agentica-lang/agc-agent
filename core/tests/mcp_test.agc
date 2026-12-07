@@ -7,7 +7,7 @@ import Fake from "support/fake_llm"
 import S from "support/mcp_fakes"
 import H from "support/harness"
 
-PEERS = ["../mcp/tests/fixtures/http_peer.py", "mcp/tests/fixtures/http_peer.py"]
+PEERS = ["tests/fixtures/mcp_http_peer.py", "core/tests/fixtures/mcp_http_peer.py"]
 TOKEN = "peer-secret-token"
 
 # The model sees `mcp__fake__echo`, the call asks with its JSON input, and the result goes back to the model.
@@ -151,6 +151,22 @@ def test_slow_servers_list_their_tools_in_the_background() -> Result[Void]
   end
 end
 
+# A server on the older revision 2024-11-05 is taken; one on a revision the client does not speak is left out with a
+# warning.
+def test_a_server_on_2024_11_05_is_taken_and_an_unknown_version_is_left_out() -> Result[Void]
+  S.within_dir do |dir|
+    old = JSON.object({"FAKE_MCP_VERSION": JSON.from("2024-11-05")})
+    unknown = JSON.object({"FAKE_MCP_VERSION": JSON.from("2023-01-01")})
+    try S.write_config(dir, {"old": try S.fake_server(old), "unknown": try S.fake_server(unknown)})
+    started = McpTools.start(try McpTools.servers(->(n) { S.config_env(dir, n) }, dir))
+    McpTools.stop(started)
+    try Test.eq(started.tools.size, 10)
+    try Test.assert(started.tools.all? { |t| t.name.start_with?("mcp__old__") }, "only the old server is listed")
+    try Test.eq(started.warnings.size, 1)
+    Test.assert(started.warnings[0].start_with?("mcp unknown left out"), started.warnings[0])
+  end
+end
+
 # A server on streamable HTTP takes its token from the environment; its tools follow the rules as those on stdio, and
 # a server that refuses the token is left out with a warning that does not show it.
 def test_an_http_server_takes_its_token_from_the_environment() -> Result[Void]
@@ -214,6 +230,15 @@ end
 
 private
 
+# A line of the peer's log: the `initialize` request, with `clientInfo.name` Finn.
+def names_finn?(line: String) -> Bool = client_name(line).unwrap_or("") == "finn"
+
+def client_name(line: String) -> Result[String]
+  entry = try JSON.parse(line)
+  params = try JSON.get(try JSON.get(entry, "body"), "params")
+  JSON.string(try JSON.get(try JSON.get(params, "clientInfo"), "name"))
+end
+
 def with_peer(dir: String, process: Process) -> Result[Void]
   url = "http://127.0.0.1:#{(try Process.read_line(process, 10_000)).strip}/mcp"
   bearer = JSON.object({"Authorization": JSON.from("Bearer ${PEER_TEST_TOKEN}")})
@@ -246,6 +271,11 @@ def with_peer(dir: String, process: Process) -> Result[Void]
 
   try Test.eq(verdicts, [Tools.Verdict.Allow, Tools.Verdict.Ask])
   try Test.eq(echo, Tools.Output(text: "hi", is_error: false))
+  try Test.assert(
+    (try File.read_text("#{dir}/requests.jsonl")).split("\n").any? { |line| names_finn?(line) },
+    "initialize does not name Finn",
+  )
+
   try Test.eq(started.warnings.size, 1)
   try Test.assert(
     started.warnings[0].start_with?("mcp denied left out") and started.warnings[0].include?("401"),

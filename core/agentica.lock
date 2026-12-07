@@ -39,10 +39,11 @@ workspace = true
 
 [[package]]
 name = "mcp"
-git = "https://github.com/agentica-lang/agc-agent"
+git = "https://github.com/agentica-lang/packages"
 subdir = "mcp"
-tag = "finn-20261204100157"
-workspace = true
+tag = "mcp-0.4.1"
+commit = "d85cc096293498405da3fe0c3b690536fe373816"
+hash = "sha256:bcd151f563dd779c2384bba5e35124c0f503c4ab3a2c0c2e93a1b59bb6754a47"
 
 [[package]]
 name = "monty"
