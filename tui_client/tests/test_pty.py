@@ -40,6 +40,10 @@ STATUS_REQUEST = b"\x1b[5n"
 STATUS_REPLY = b"\x1b[0n"
 ROWS, COLS = 24, 80
 ANSWER = "Hello! It's a pleasure to meet you."
+MORE = "↓ new messages"
+PAGE_UP = "\x1b[5~"
+HOME = "\x1b[H"
+END = "\x1b[F"
 
 ENTER_SCREEN = b"\x1b[?1049h"
 LEAVE_SCREEN = b"\x1b[?1049l"
@@ -467,6 +471,11 @@ def text_of(rows: list[str]) -> str:
     return "\n".join(rows)
 
 
+def shown_rows(rows: list[str]) -> list[int]:
+    """The numbers of the `row NN` lines of the answer that the screen shows, top to bottom."""
+    return [int(number) for row in rows for number in re.findall(r"\brow (\d\d)\b", row)]
+
+
 class PtyTest(unittest.TestCase):
     def folder(self) -> Path:
         base = Path(tempfile.mkdtemp(prefix="agc-tui-"))
@@ -668,6 +677,65 @@ class PtyTest(unittest.TestCase):
         self.assertIn("  hello there", rows)
         request = self.fake.requests.get(timeout=1)
         self.assertEqual(request["messages"][-1]["content"], "hello there")
+        term.type("\x03")
+        self.assertEqual(term.finish(), 0)
+
+    def long_stream(self) -> tuple[Terminal, Reply]:
+        """A turn that has streamed rows 01 to 40 and waits; releasing the reply streams 41 to 60."""
+        reply = Reply("long.sse", hold=41)
+        term = self.start([reply])
+        term.type("go")
+        term.wait_for(" go")
+        term.type("\r")
+        term.wait_for("row 40")
+        return term, reply
+
+    def scrolled_up(self, term: Terminal) -> list[str]:
+        term.type(PAGE_UP)
+        return term.wait_until(lambda rows: MORE in text_of(rows) and "row 40" not in text_of(rows), "the button")
+
+    def turn_over(self, term: Terminal) -> list[str]:
+        return term.wait_until(lambda rows: "ready" in rows[-1] and "Working" not in text_of(rows), "the end of the turn")
+
+    def test_scrolling_up_keeps_the_view_still_while_the_answer_streams(self) -> None:
+        term, reply = self.long_stream()
+        before = shown_rows(self.scrolled_up(term))
+        self.assertTrue(before and before[-1] < 40, before)
+        reply.release.set()
+        after = self.turn_over(term)
+        self.assertEqual(shown_rows(after), before)
+        self.assertIn(MORE, text_of(after))
+        term.type(HOME)
+        rows = term.wait_for("row 01")
+        self.assertIn(MORE, text_of(rows))
+        term.type(END)
+        rows = term.wait_until(lambda rows: "row 60" in text_of(rows) and MORE not in text_of(rows), "the end")
+        self.assertNotIn("row 01", text_of(rows))
+        term.type("\x03")
+        self.assertEqual(term.finish(), 0)
+
+    def test_end_brings_the_view_back_and_it_follows_the_stream_again(self) -> None:
+        term, reply = self.long_stream()
+        self.scrolled_up(term)
+        term.type(END)
+        rows = term.wait_until(lambda rows: "row 40" in text_of(rows) and MORE not in text_of(rows), "the end")
+        reply.release.set()
+        term.wait_for("row 60")
+        rows = self.turn_over(term)
+        self.assertNotIn(MORE, text_of(rows))
+        self.assertIn("row 60", text_of(rows))
+        term.type("\x03")
+        self.assertEqual(term.finish(), 0)
+
+    def test_the_button_jumps_to_the_end_and_the_stream_is_followed_again(self) -> None:
+        term, reply = self.long_stream()
+        self.scrolled_up(term)
+        row, col = term.find(MORE)
+        term.click(row, col + 2)
+        term.wait_until(lambda rows: "row 40" in text_of(rows) and MORE not in text_of(rows), "the end")
+        reply.release.set()
+        rows = term.wait_for("row 60")
+        self.assertNotIn(MORE, text_of(rows))
         term.type("\x03")
         self.assertEqual(term.finish(), 0)
 

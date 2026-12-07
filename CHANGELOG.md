@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- In `finn` (TUI), the transcript no longer jumps to the end while the answer streams if you scrolled up: the view stays on its rows and follows the stream only at the end. A `↓ new messages` button shows over the last row while the view is above the end, and a click on it, or End on an empty prompt, goes back to the end and follows again; Home goes to the first row. The wheel and PgUp no longer scroll past the first row.
 - In `finn`, the `/mcp` tools view lists tool names only, one row each with a cursor (the title counts them), and Enter on a tool shows its description; `?` in `/mcp` opens a popup with the panel's keys, and the title and footer show only `? keys`. The popup is centered, holds every key and closes with Esc or `q`; a tool's description and the popup are drawn as Markdown, as the transcript draws it.
 - The MCP client is the `mcp` package of agentica-lang/packages (`mcp-0.4.1`) and the `mcp/` folder is gone. It speaks MCP 2025-11-25, 2025-06-18 and 2025-03-26, and also accepts 2024-11-05, on stdio and over streamable HTTP (HTTP used to take only 2025-06-18); a server on another version is left out with a warning. The old HTTP+SSE transport is not spoken, as before. Finn still names itself `finn` to the servers.
 - The packages pin `sse` and each other at a tag with the Agentica 0.40 layout (`src/`), so a program that depends on `llm` imports `sse` with no override.

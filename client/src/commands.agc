@@ -208,6 +208,7 @@ def key_lines(bindings: Keys.Bindings) -> List[String]
     row(key.call("show_tools"), "show or fold the tool output"),
     row(key.call("page_up"), "scroll up the transcript, or the side panel when it has the focus"),
     row(key.call("page_down"), "scroll down the transcript, or the side panel when it has the focus"),
+    row("Home / End", "the first or last row of the transcript (an empty prompt); else of the prompt"),
     row(key.call("logs"), "open the side panel on the server log, or close it"),
     row(key.call("side_focus"), "move the focus between the side panel and the transcript (wide screens)"),
     row("Ctrl+Y / Ctrl+N", "allow or deny the call that waits for an approval"),

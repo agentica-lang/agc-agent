@@ -165,10 +165,13 @@ The command runs as the `bash` tool would, with a timeout of 10 minutes. It neve
 | Ctrl+U, Ctrl+K | delete to the start or the end of the line |
 | Delete, Ctrl+D | delete the character after the cursor |
 | PgUp, PgDn | scroll the transcript, or the side panel when it has the focus |
+| Home, End | on an empty prompt, the first or the last row of the transcript; else the start or the end of the prompt |
 | Ctrl+P | open the side panel on the server log, or close it (the footer says `^P logs` while it is closed) |
 | F6 | with the side panel open on a wide screen, move the focus between it and the transcript (named in the panel's title row) |
 | Ctrl+Y, Ctrl+N | allow or deny the call that waits for an approval |
 | Tab | move to the approval panel: `y` allow, `n` deny, `a` allow the same call for the session; Tab or Esc goes back |
+
+While the answer streams, the transcript follows it only when its end is on the screen. Scroll up (PgUp or the wheel) and the view stays on its rows while new text arrives, with a `↓ new messages` button at the right of its last row; click it, or press End on an empty prompt, to go back to the end and follow again. PgDn or the wheel down to the end follows again too.
 
 The mouse answers the keys of a panel, opens a tool call or the thinking, and moves the cursor in the prompt. The cursor of the prompt is the terminal's own (it blinks when the terminal is set to), hidden while a picker, a dialog or the approval panel takes the keyboard.
 

@@ -16,6 +16,7 @@ import McpPanel from "mcp_panel"
 import Popup from "popup"
 import Prompt from "prompt"
 import Screen from "screen"
+import Scroll from "scroll"
 import Select from "select"
 import Selecting from "selecting"
 import Sides from "sides"
@@ -144,6 +145,8 @@ def on_prompt_key(app: State.Model, event: TUI.Event) -> State.Model
       app.with(cursor: Prompt.word_right(app.prompt, State.cursor(app)))
     TUI.Event.Key(TUI.Key.Left, _) -> app.with(cursor: Prompt.previous_char(app.prompt, State.cursor(app)))
     TUI.Event.Key(TUI.Key.Right, _) -> app.with(cursor: Prompt.next_char(app.prompt, State.cursor(app)))
+    TUI.Event.Key(TUI.Key.Home, _) if scrolls_view?(app) -> Scroll.top(app)
+    TUI.Event.Key(TUI.Key.End, _) if scrolls_view?(app) -> Scroll.bottom(app)
     TUI.Event.Key(TUI.Key.Home, _) -> app.with(cursor: 0)
     TUI.Event.Key(TUI.Key.End, _) -> app.with(cursor: app.prompt.length)
     TUI.Event.Mouse(TUI.Mouse.WheelUp, x, _, _) if Sides.over?(app, x) -> Sides.moved(app, -SCROLL_STEP)
@@ -166,15 +169,18 @@ def on_prompt_key(app: State.Model, event: TUI.Event) -> State.Model
     TUI.Event.Key(TUI.Key.PageDown, _) if Sides.active?(app) -> Sides.paged(app, 1)
     TUI.Event.Key(TUI.Key.Ctrl("p"), _) -> Sides.toggled(app)
     TUI.Event.Key(TUI.Key.F(6), _) -> Sides.toggled_focus(app)
-    TUI.Event.Key(TUI.Key.PageUp, _) -> State.scrolled(app, State.page(app))
-    TUI.Event.Key(TUI.Key.PageDown, _) -> State.scrolled(app, -State.page(app))
-    TUI.Event.Mouse(TUI.Mouse.WheelUp, _, _, _) -> State.scrolled(app, SCROLL_STEP)
-    TUI.Event.Mouse(TUI.Mouse.WheelDown, _, _, _) -> State.scrolled(app, -SCROLL_STEP)
+    TUI.Event.Key(TUI.Key.PageUp, _) -> Scroll.by(app, State.page(app))
+    TUI.Event.Key(TUI.Key.PageDown, _) -> Scroll.by(app, -State.page(app))
+    TUI.Event.Mouse(TUI.Mouse.WheelUp, _, _, _) -> Scroll.by(app, SCROLL_STEP)
+    TUI.Event.Mouse(TUI.Mouse.WheelDown, _, _, _) -> Scroll.by(app, -SCROLL_STEP)
     TUI.Event.Char(char, mods) if not mods.alt -> typed(app, char)
     TUI.Event.Paste(text) -> pasted(app, Prompt.pasted(text))
     _ -> app
   end
 end
+
+# Home and End move the view of the transcript while the prompt has no text for them to move in.
+def scrolls_view?(app: State.Model) -> Bool = app.prompt == "" and not Sides.active?(app)
 
 # Esc closes the banner of warnings when it has nothing else to do: an empty prompt and nothing running.
 def closes_banner?(app: State.Model) -> Bool = not app.banner.empty? and app.prompt == "" and not State.busy?(app)
@@ -346,6 +352,7 @@ def clicked_on(app: State.Model, frame: Screen.Frame, x: Int, y: Int) -> State.M
     Screen.Hit.Entry(index) -> app.with(entries: Transcript.toggle(app.entries, index, State.folds(app)))
     Screen.Hit.Key(event) -> on_key(app, event)
     Screen.Hit.Banner -> app.with(banner: [])
+    Screen.Hit.Bottom -> Scroll.bottom(app)
     Screen.Hit.Prompt(column, row) ->
       app.with(cursor: Prompt.index_at(app.prompt, State.cursor(app), frame.width, frame.height, column, row))
     Screen.Hit.Nothing -> app

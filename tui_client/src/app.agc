@@ -15,6 +15,7 @@ import Approvals from "approvals"
 import Args from "args"
 import Clipboard from "clipboard"
 import Screen from "screen"
+import Scroll from "scroll"
 import Selecting from "selecting"
 import Theme from "theme"
 import Transcript from "transcript"
@@ -235,7 +236,8 @@ def opened(model: State.Model) -> Result[State.Model]
 end
 
 def update(model: State.Model, msg: State.Msg) -> TUI.Step[State.Model, State.Msg]
-  app = Sides.fit(handled(model.with(now: Time.monotonic_ms, clock_s: Time.now_ms / 1000), msg))
+  moved = handled(model.with(now: Time.monotonic_ms, clock_s: Time.now_ms / 1000), msg)
+  app = Scroll.followed(model, Sides.fit(moved))
   if app.serving != model.serving or app.opened != model.opened
     app = Status.tick(app.with(status_segments: [], reading_status: false, status_gone: false))
   end

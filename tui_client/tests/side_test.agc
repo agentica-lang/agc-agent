@@ -160,7 +160,8 @@ end
 # The wheel goes to the side it is over.
 def test_the_keys_and_the_wheel_go_to_the_side_that_has_them() -> Result[Void]
   long = (0...60).to_a.map { |n| "line #{n}" }
-  opened = ran(model_of(120, 12, long), "/logs 60")
+  said = long.map { |text| Protocol.Message(role: Protocol.Role.User, text: text) }
+  opened = ran(model_of(120, 12, long).with(entries: Transcript.from_history(said)), "/logs 60")
   paged = App.update(opened, key(TUI.Key.PageUp)).model
   try Test.eq(paged.side.unwrap!.follow, false)
   try Test.eq(paged.scroll, 0)
