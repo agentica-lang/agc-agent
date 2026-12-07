@@ -30,8 +30,8 @@ core/src/            one folder per domain: config/ (settings, CLI, the extensio
                      loop, compaction), providers/ (the presets and the user's providers, what a server offers, the
                      stored keys and logins, the model catalog), tools/ (the tools and their sandbox), ext/ (MCP,
                      skills), approval/ (the approval extension: rules, session allows); core/tests stay flat
-                     (the MCP client is the `mcp` package of agentica-lang/packages; tests/fixtures/mcp_http_peer.py
-                     is the HTTP server that core/tests/mcp_test.agc runs against, Python standard library)
+core/tests/mcp_*     the MCP client is the `mcp` package of agentica-lang/packages; tests/fixtures/mcp_http_peer.py is
+                     the HTTP server that mcp_test.agc runs against (Python standard library)
 client/              what every client shares: finding or starting the server, the HTTP calls and `Backend` (them
                      as a record of functions; a test fills its own), the event reader, the session rules of
                      both clients; src/client.agc is its public module

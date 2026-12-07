@@ -214,6 +214,15 @@ end
 
 private
 
+# A line of the peer's log: the `initialize` request, with `clientInfo.name` Finn.
+def names_finn?(line: String) -> Bool = client_name(line).unwrap_or("") == "finn"
+
+def client_name(line: String) -> Result[String]
+  entry = try JSON.parse(line)
+  params = try JSON.get(try JSON.get(entry, "body"), "params")
+  JSON.string(try JSON.get(try JSON.get(params, "clientInfo"), "name"))
+end
+
 def with_peer(dir: String, process: Process) -> Result[Void]
   url = "http://127.0.0.1:#{(try Process.read_line(process, 10_000)).strip}/mcp"
   bearer = JSON.object({"Authorization": JSON.from("Bearer ${PEER_TEST_TOKEN}")})
@@ -246,8 +255,11 @@ def with_peer(dir: String, process: Process) -> Result[Void]
 
   try Test.eq(verdicts, [Tools.Verdict.Allow, Tools.Verdict.Ask])
   try Test.eq(echo, Tools.Output(text: "hi", is_error: false))
-  seen = try File.read_text("#{dir}/requests.jsonl")
-  try Test.assert(seen.include?("\"clientInfo\": {\"name\": \"finn\""), "initialize does not name Finn")
+  try Test.assert(
+    (try File.read_text("#{dir}/requests.jsonl")).split("\n").any? { |line| names_finn?(line) },
+    "initialize does not name Finn",
+  )
+
   try Test.eq(started.warnings.size, 1)
   try Test.assert(
     started.warnings[0].start_with?("mcp denied left out") and started.warnings[0].include?("401"),

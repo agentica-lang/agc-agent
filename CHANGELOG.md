@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-- The MCP client is the `mcp` package of agentica-lang/packages (`mcp-0.1.0`) and the `mcp/` folder is gone; Finn still names itself `finn` to the servers, and a server that refuses `initialize` is left out as before.
+- **Breaking:** the MCP client is the `mcp` package of agentica-lang/packages (`mcp-0.1.0`) and the `mcp/` folder is gone. It speaks MCP 2025-11-25, 2025-06-18 and 2025-03-26 on stdio and over HTTP: a server that answers `initialize` with another version, such as 2024-11-05, is now refused and left out with a warning (the old client took any version on stdio), and over HTTP the client now also speaks the two other versions. Finn still names itself `finn` to the servers.
 - The packages pin `sse` and each other at a tag with the Agentica 0.40 layout (`src/`), so a program that depends on `llm` imports `sse` with no override.
 - `finn -p TASK --json` writes JSON lines on stdout: the session id as soon as the session opens, then a result with the final answer, the stop reason, the turn's usage and the exit status, so another program can drive Finn; the text goes to stderr.
 - `finn -p TASK --detach` exits once the server took the task: with `--session ID` on a running turn, it queues the message into that turn (read after its running tool call), so another program can steer a session while a `finn -p` follows it.

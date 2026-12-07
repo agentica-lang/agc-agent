@@ -40,6 +40,10 @@ A server name is letters, digits, `_` and `-`, with no `__`. A server has either
 
 `/reload` reads the user's file and the project file of each folder with sessions again, and says how many project servers stopped and started. A changed file restarts its servers; a file that does not read keeps the servers that run.
 
+## Protocol versions
+
+Finn speaks MCP 2025-11-25, 2025-06-18 and 2025-03-26, on stdio and over HTTP, and asks for the newest the server speaks. A server that answers `initialize` with another version, such as 2024-11-05, is refused and left out with a warning.
+
 ## On stdio
 
 `command`, `args` and `env` start the server as a child process.
