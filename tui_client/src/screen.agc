@@ -175,8 +175,8 @@ def modal(
   overlaid(behind, Components.modal(rows[0].text.strip, body, box_width, theme), box_width, box_height, width, height)
 end
 
-## A short notice centered over `behind`, whatever it shows: a border, the `title` and markdown `lines` cut to the
-## room there is. It takes no input; the app holds the keys while it shows.
+## A short notice centered over `behind`, whatever it shows: a border, the `title` and markdown `lines`, ended by a
+## `…` row when the screen has no room for all of them. It takes no input; the app holds the keys while it shows.
 def popup(
   behind: TUI.Node,
   title: String,
@@ -189,7 +189,13 @@ def popup(
   inner = [box_width - 2, 1].max.unwrap!
   side = Side.fitted(Side.of(title, lines).with(markdown: true), inner)
   room = [[side.wrapped.size, height - 5].min.unwrap!, 1].max.unwrap!
-  body = Side.body(side, inner, room).map { |row| panel_row(row, theme.panel) }
+  rows = Side.body(side, inner, room)
+  if side.wrapped.size > room
+    more = Layout.Row(text: "…" + " " * (inner - 1))
+    rows = rows.take(room - 1).push(more)
+  end
+
+  body = rows.map { |row| panel_row(row, theme.panel) }
   box = Components.modal(" #{title} · Esc or q closes", body, box_width, theme)
   overlaid(behind, box, box_width, room + 3, width, height)
 end

@@ -207,7 +207,7 @@ def tools(app: State.Model, panel: State.McpPanel) -> State.Model
   return app if name == ""
 
   tool = 0
-  if panel.view != "" and panel.name == name
+  if panel.view != ""
     tool = panel.tool
   end
 
@@ -312,7 +312,7 @@ def key_lines(app: State.Model) -> List[String]
     "- **r** read it again, **t** tools",
     "**Any view**",
     "- **Esc / Backspace** back, Esc on the servers closes",
-    "- **#{label(app, "side_focus")}** the focus, **#{scroll}** scroll",
+    "- **#{scroll}** scroll",
     "- **?** this popup",
   ]
 end

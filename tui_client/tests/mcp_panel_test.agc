@@ -8,6 +8,7 @@ import Protocol from "pkg/protocol/protocol"
 import TUI from "pkg/tui/tui"
 import App from "../src/app"
 import Args from "../src/args"
+import Side from "../src/side"
 
 # The cursor starts on the first server, moves with the arrows and with j and k, and stops at the ends.
 def test_the_cursor_moves_over_the_servers() -> Result[Void]
@@ -119,14 +120,25 @@ def test_the_question_mark_opens_a_popup_that_holds_the_keys() -> Result[Void]
   try Test.eq(popup.popup.unwrap!.title, "MCP keys")
   try Test.assert(screen(popup).include?("MCP keys"), "the popup shows over the panel")
   held = popup
-  for step in [char("j"), char("r"), char("x"), key(TUI.Key.Enter), key(TUI.Key.PageDown), key(TUI.Key.F(6))]
+  for step in [
+    char("j"),
+    char("r"),
+    char("x"),
+    key(TUI.Key.Enter),
+    key(TUI.Key.PageDown),
+    key(TUI.Key.F(6)),
+    wheel(TUI.Mouse.WheelDown),
+  ]
     held = App.update(held, step).model
   end
 
   try Test.eq(held.popup.some?, true)
   try Test.eq(held.prompt, "")
   try Test.eq(held.mcp.unwrap!.cursor, 1)
+  try Test.eq(held.side.unwrap!.top, popup.side.unwrap!.top)
   try Test.eq(App.update(held, char("r")).cmds.empty?, true)
+  quit = App.update(held, App.Msg.Key(TUI.Event.Key(TUI.Key.Ctrl("c"), TUI.Mods())))
+  try Test.eq(quit.model.exit, some(0))
   closed = App.update(held, key(TUI.Key.Escape)).model
   try Test.eq(closed.popup.none?, true)
   try Test.eq(marked(closed), ["  fs", "> web", "  db"])
@@ -135,15 +147,30 @@ def test_the_question_mark_opens_a_popup_that_holds_the_keys() -> Result[Void]
   Test.eq(again.mcp.some?, true)
 end
 
-# The popup fits a screen of 40 columns: a frame of its own, rows cut to the width and none wider than the screen.
+# The popup is a framed box inside the screen, wrapped to its width: 36 columns on a screen of 40, and the whole
+# width under 40.
 def test_the_popup_fits_a_narrow_screen() -> Result[Void]
-  popup = App.update(ran(model_of(Channel.new(4), 40, 24), "/mcp"), char("?")).model
-  cells = TUI.layout(App.view(popup), 40, 24)
-  try Test.assert(cells.all? { |c| c.x < 40 and c.y < 24 }, "a cell is off the screen")
-  try Test.assert(cells.any? { |c| c.char == "┌" and c.x > 0 }, "the popup has a frame")
-  rows = (0...24).to_a.map { |y| cells.select { |c| c.y == y }.map { |c| c.char }.join("") }
-  try Test.assert(rows.any? { |row| row.include?("MCP keys") }, "the popup has a title")
-  Test.assert(rows.any? { |row| row.include?("Enter") and row.include?("description") }, "the keys of the tools view")
+  for width in [40, 30]
+    popup = App.update(ran(model_of(Channel.new(4), width, 24), "/mcp"), char("?")).model
+    cells = TUI.layout(App.view(popup), width, 24)
+    box = Side.popup_width(width)
+    corner = cells.select { |c| c.char == "┐" and c.y > 0 }
+    try Test.eq(corner.size, 1)
+    try Test.eq(corner[0].x, (width - box) / 2 + box - 1)
+    rows = (0...24).to_a.map { |y| cells.select { |c| c.y == y }.map { |c| c.char }.join("") }
+    try Test.assert(rows.any? { |row| row.include?("MCP keys") }, "the popup has a title at #{width}")
+    try Test.assert(rows.any? { |row| row.include?("Enter") and row.include?("description") }, "keys at #{width}")
+  end
+
+  ok()
+end
+
+# A screen too short for every row of the popup ends it with a `…` row.
+def test_the_popup_ends_with_an_ellipsis_when_rows_are_cut() -> Result[Void]
+  popup = App.update(ran(model_of(Channel.new(4), 60, 12), "/mcp"), char("?")).model
+  cells = TUI.layout(App.view(popup), 60, 12)
+  rows = (0...12).to_a.map { |y| cells.select { |c| c.y == y }.map { |c| c.char }.join("") }
+  Test.assert(rows.any? { |row| row.include?("…") }, "no ellipsis in #{rows}")
 end
 
 # The panel scrolls with the cursor: with more servers than rows, and with rows that wrap, the marked row stays on the
@@ -284,6 +311,8 @@ def drain(channel: Channel[String]) -> List[String]
 
   out
 end
+
+def wheel(button: TUI.Mouse) -> App.Msg = App.Msg.Key(TUI.Event.Mouse(button, 10, 5, TUI.Mods()))
 
 def key(k: TUI.Key) -> App.Msg = App.Msg.Key(TUI.Event.Key(k, TUI.Mods()))
 
