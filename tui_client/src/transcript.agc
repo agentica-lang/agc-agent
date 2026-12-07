@@ -214,6 +214,27 @@ def size(entries: List[Entry], width: Int, folds: Folds) -> Int
   total
 end
 
+## The index of the entry that has the row `up` rows above the last one (0, the first entry, when it is past the first
+## row).
+def entry_up(entries: List[Entry], width: Int, folds: Folds, up: Int) -> Int
+  # Rows from the last one to the end of the entry at `index`, with the empty row after it.
+  seen = 0
+  index = entries.size - 1
+  while index > 0
+    rows = entry_rows(entries[index], index, width, folds).size
+    if rows > 0
+      seen = seen + rows
+      return index if up < seen
+
+      seen = seen + 1
+    end
+
+    index = index - 1
+  end
+
+  0
+end
+
 ## The last `count` rows of `lines` (all of them when there are fewer), cutting only the entries they reach.
 def tail(entries: List[Entry], width: Int, folds: Folds, count: Int) -> List[Line]
   parts: List[List[Line]] = []

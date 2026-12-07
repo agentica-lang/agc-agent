@@ -236,8 +236,7 @@ def opened(model: State.Model) -> Result[State.Model]
 end
 
 def update(model: State.Model, msg: State.Msg) -> TUI.Step[State.Model, State.Msg]
-  moved = handled(model.with(now: Time.monotonic_ms, clock_s: Time.now_ms / 1000), msg)
-  app = Scroll.followed(model, Sides.fit(moved))
+  app = Sides.fit(handled(model.with(now: Time.monotonic_ms, clock_s: Time.now_ms / 1000), msg))
   if app.serving != model.serving or app.opened != model.opened
     app = Status.tick(app.with(status_segments: [], reading_status: false, status_gone: false))
   end
@@ -247,6 +246,7 @@ def update(model: State.Model, msg: State.Msg) -> TUI.Step[State.Model, State.Ms
     app = app.with(entries: Transcript.wrapped(app.entries, app.width, State.folds(app)))
   end
 
+  app = Scroll.followed(model, app)
   cmds = app.effects
   if app.exit.some? or app.failure.some?
     # The reader of the event stream and the command that waits on its channel end with the app.
