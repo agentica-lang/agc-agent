@@ -7,7 +7,7 @@ import Fake from "support/fake_llm"
 import S from "support/mcp_fakes"
 import H from "support/harness"
 
-PEERS = ["../mcp/tests/fixtures/http_peer.py", "mcp/tests/fixtures/http_peer.py"]
+PEERS = ["tests/fixtures/mcp_http_peer.py", "core/tests/fixtures/mcp_http_peer.py"]
 TOKEN = "peer-secret-token"
 
 # The model sees `mcp__fake__echo`, the call asks with its JSON input, and the result goes back to the model.
@@ -246,6 +246,8 @@ def with_peer(dir: String, process: Process) -> Result[Void]
 
   try Test.eq(verdicts, [Tools.Verdict.Allow, Tools.Verdict.Ask])
   try Test.eq(echo, Tools.Output(text: "hi", is_error: false))
+  seen = try File.read_text("#{dir}/requests.jsonl")
+  try Test.assert(seen.include?("\"clientInfo\": {\"name\": \"finn\""), "initialize does not name Finn")
   try Test.eq(started.warnings.size, 1)
   try Test.assert(
     started.warnings[0].start_with?("mcp denied left out") and started.warnings[0].include?("401"),

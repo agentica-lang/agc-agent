@@ -34,7 +34,6 @@ One server runs per state folder: it holds a lock there, and a client that finds
 |---|---|
 | `sse` | Server-Sent Events: a parser and a writer |
 | `llm` | the client for LLM APIs: OpenAI chat completions, OpenAI Responses and Anthropic Messages behind one API |
-| `mcp` | the client for MCP servers, on stdio and streamable HTTP |
 | `protocol` | the commands, replies and events between the server and its clients, with JSON codecs |
 | `monty` | Python scripts in pydantic's Monty sandbox, for code mode |
 | `bash` | the simple commands of a bash line, read by tree-sitter-bash (a native module: built on first use in a clone, a prebuilt library when fetched) |
@@ -44,7 +43,9 @@ One server runs per state folder: it holds a lock there, and a client that finds
 | `tui_client` | the full-screen client, on [agentica-tui](https://github.com/agentica-lang/agentica-tui) |
 | `examples/extension` | a program that serves `core` with its own tool, wrapper and service |
 
-`sse`, `llm`, `mcp`, `protocol`, `monty` and `bash` depend on no server or client package, so each could move to a repository of its own. `make coupling` checks these rules.
+`sse`, `llm`, `protocol`, `monty` and `bash` depend on no server or client package, so each could move to a repository of its own. `make coupling` checks these rules.
+
+The MCP client is not here: `core` uses the `mcp` package of [agentica-lang/packages](https://github.com/agentica-lang/packages).
 
 ## For agents
 
