@@ -134,7 +134,7 @@ The command runs as the `bash` tool would, with a timeout of 10 minutes. It neve
 
 ## The MCP panel
 
-`/mcp` in `finn` opens the [MCP servers](mcp.md) in a centered dialog over the session. The session remains visible around the dialog where space permits, but the dialog keeps keyboard focus until it closes. Up and Down or `j` and `k` move the cursor, `r` reconnects the selected server, `t` or Enter shows its tools, and `l` shows the end of its log. Esc or Backspace returns from tools or logs to the list; Esc on the list closes the dialog. The list scrolls to keep the cursor in view, and the mouse wheel or page keys scroll the dialog.
+`/mcp` in `finn` opens the [MCP servers](mcp.md) in a centered dialog over the session. The session remains visible around the dialog where space permits, but the dialog keeps keyboard focus until it closes. Up and Down or `j` and `k` move the cursor, `r` reconnects the selected server, `t` or Enter lists its tools by name (one row each, with a cursor; the title says how many; Enter on a tool shows its description), and `l` shows the end of its log. `?` opens a popup with the keys of the panel; the popup holds every key until Esc or `q` closes it. Esc or Backspace returns from a description to the tools, and from tools or logs to the list; Esc on the list closes the dialog. The list scrolls to keep the cursor in view, and the mouse wheel or page keys scroll the dialog.
 
 ## The subagents panel
 
@@ -176,7 +176,7 @@ The mouse answers the keys of a panel, opens a tool call or the thinking, and mo
 
 Local output that is not part of the conversation opens in a panel on the right, so that the transcript holds only what the model sees: `/logs` (the server log, which the panel follows as the server writes), `/help`, `/shortcuts`, the report of `/reload` and the list of `/profile`. Short confirmations (`mouse on`, `copied 12 characters (xclip)`, `sent 12 characters to the terminal (OSC 52)`, `model X from the next turn`) stay in the transcript as notes, and so do the warnings of a profile and the end of a compaction.
 
-`/help` and `/shortcuts` list one entry per line with air between them and the names in bold, and `/mcp NAME` lists the tools of one the same way; CSS `.panel-text` and `.panel-head` style them.
+`/help` and `/shortcuts` list one entry per line with air between them and the names in bold, and `/mcp NAME` lists the tools of one the same way. The text of the side panel and of the popup is Markdown drawn as the transcript draws it (headings, bold, lists, fenced code and tables), except the log views; CSS `.panel-text` and `.panel-head` style them.
 
 On a screen of 100 columns or more, the panel sits beside the transcript, prompt and footer, which take the columns it leaves (40% of the screen, 40 to 80 columns). On a narrower one it takes the place of the transcript, and the prompt and the footer stay.
 

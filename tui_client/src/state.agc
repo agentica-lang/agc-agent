@@ -184,6 +184,8 @@ struct Model
   side_serial: Int = 0
   ## The side panel is the list of MCP servers (`/mcp`): its keys act on the server under the cursor while it is active.
   mcp: Optional[McpPanel] = none
+  ## A short notice over the screen: it holds every key until Esc or `q` closes it.
+  popup: Optional[Popup] = none
   ## The subagents of the session and the open `/agents` modal.
   agents: List[Protocol.AgentSummary] = []
   reading_agents: Bool = false
@@ -212,13 +214,22 @@ struct Model
   failure: Optional[String] = none
 end
 
+## What the popup shows: a title and markdown lines.
+struct Popup
+  title: String
+  lines: List[String]
+end
+
 ## The MCP panel: the servers as the last read gave them, the row of the cursor, and what the panel shows now: the list
-## (`view` empty), or the `tools` or the `log` of the server `name`.
+## (`view` empty), or the `tools` or the `log` of the server `name`. In the tools view `tool` is the row of the cursor,
+## and `detail` shows the description of that tool.
 struct McpPanel
   servers: List[Protocol.McpServer]
   cursor: Int = 0
   view: String = ""
   name: String = ""
+  tool: Int = 0
+  detail: Bool = false
   ## The log lines that were read, for the view `log`.
   log: List[String] = []
 end

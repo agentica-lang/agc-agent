@@ -207,17 +207,11 @@ def running_tag(agent: Protocol.AgentSummary) -> String
   "#{id} #{profile}"
 end
 
-# What the keys of the MCP panel do, while it has them.
+# What the keys of the MCP panel do, while it has them: the popup of `?` says.
 def mcp_hints(app: State.Model) -> List[String]
-  return [] if app.prompt != ""
+  return [] if app.prompt != "" or app.mcp.none?
 
-  for panel in State.option_list(app.mcp)
-    return ["Esc back", "r reconnect", "t tools", "l log"] if panel.view != ""
-
-    return ["↑↓/jk move", "r reconnect", "t/Enter tools", "l log"]
-  end
-
-  []
+  ["? keys"]
 end
 
 def agents_hints(app: State.Model) -> List[String]

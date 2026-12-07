@@ -4,6 +4,7 @@
 
 import Client from "pkg/client/client"
 import Layout from "panel"
+import Markdown from "markdown"
 import Transcript from "transcript"
 import Width from "width"
 
@@ -15,10 +16,14 @@ MAX_COLUMNS = 80
 struct Side
   title: String
   lines: List[String]
-  ## Lines carry `**bold**` segments in the head style; off, every line is plain text.
+  ## The lines are markdown, drawn as the transcript draws it; off, every line is plain text.
   rich: Bool = false
+  ## A plain line longer than the panel is cut, not wrapped: one row per line.
+  cut: Bool = false
   ## The lines cut to the width the panel has (`wrapped_at`), so that a draw cuts nothing.
   wrapped: List[String] = []
+  ## The spans of each row of `wrapped` when the panel is rich.
+  drawn: List[List[Markdown.Span]] = []
   wrapped_at: Int = 0
   ## The first row shown while the panel does not follow the end.
   top: Int = 0
@@ -39,6 +44,13 @@ def modal_width(width: Int) -> Int
   return width if width < 40
 
   [width - 12, 96].min.unwrap!
+end
+
+## The popup is narrower than the modal: a short notice, whatever the screen.
+def popup_width(width: Int) -> Int
+  return width if width < 40
+
+  [width - 4, 64].min.unwrap!
 end
 
 def modal_height(height: Int) -> Int
@@ -85,6 +97,13 @@ def fitted(side: Side, width: Int) -> Side
     noted = noted.push(side.note)
   end
 
+  if side.rich
+    rows = Markdown.rows(noted.join("\n"), width)
+    return side.with(wrapped: rows.map { |row| Markdown.plain(row) }, drawn: rows, wrapped_at: width)
+  end
+
+  return side.with(wrapped: noted.map { |line| Width.cut(line, width)[0] }, wrapped_at: width) if side.cut
+
   side.with(wrapped: noted.flat_map { |line| Transcript.wrap(line, width) }, wrapped_at: width)
 end
 
@@ -94,8 +113,16 @@ def replaced(side: Side, lines: List[String]) -> Side
 end
 
 ## The panel with another title, keys and lines, cut again for its width; where it is scrolled stays.
-def retitled(side: Side, title: String, keys: String, lines: List[String], rich: Bool = false) -> Side
-  fitted(side.with(title: title, keys: keys, lines: lines, rich: rich, note: "", wrapped_at: 0), side.wrapped_at)
+def retitled(
+  side: Side,
+  title: String,
+  keys: String,
+  lines: List[String],
+  rich: Bool = false,
+  cut: Bool = false,
+) -> Side
+  shown = side.with(title: title, keys: keys, lines: lines, rich: rich, cut: cut, note: "", wrapped_at: 0)
+  fitted(shown, side.wrapped_at)
 end
 
 ## The panel scrolled so that line `index` shows whole (or its first `room` rows when it is taller), as wrapped for
@@ -104,8 +131,8 @@ def revealed(side: Side, index: Int, room: Int, width: Int) -> Side
   return side if index < 0 or index >= side.lines.size or room <= 0 or width <= 0
 
   cut = fitted(side, width)
-  before = cut.lines.take(index).flat_map { |line| Transcript.wrap(line, width) }.size
-  height = Transcript.wrap(cut.lines[index], width).size
+  before = cut.lines.take(index).map { |line| height_of(cut, line, width) }.sum
+  height = height_of(cut, cut.lines[index], width)
   at = first(cut, room)
   top = at
   if before < at
@@ -148,18 +175,50 @@ def rows(side: Side, width: Int, height: Int, wide: Bool, keys: Client.Bindings)
     title_look = Layout.Look.Selected
   end
 
+  [Layout.Row(text: padded(title(side, room, at, wide, keys), width), look: title_look)] + body(side, width, room)
+end
+
+## The `room` rows of the lines that show, with the rest of the room blank, padded to `width`.
+def body(side: Side, width: Int, room: Int) -> List[Layout.Row]
+  at = first(side, room)
   shown = side.wrapped.drop(at).take(room)
+  shown_spans = side.drawn.drop(at).take(room)
   body_look = Layout.Look.Plain
   if side.rich
     body_look = Layout.Look.Rich
   end
 
-  body = shown.map { |text| Layout.Row(text: padded(text, width), look: body_look) }
-  blank = (shown.size...room).to_a.map { |_| Layout.Row(text: " " * width) }
-  [Layout.Row(text: padded(title(side, room, at, wide, keys), width), look: title_look)] + body + blank
+  lines = (0...shown.size).to_a.map { |i| row_of(side, shown[i], shown_spans, i, width, body_look) }
+  lines + (shown.size...room).to_a.map { |_| Layout.Row(text: " " * width) }
 end
 
 private
+
+# One row of the body: a rich row takes the spans of the markdown, padded.
+def row_of(
+  side: Side,
+  text: String,
+  spans: List[List[Markdown.Span]],
+  at: Int,
+  width: Int,
+  look: Layout.Look,
+) -> Layout.Row
+  return Layout.Row(text: padded(text, width), look: look) if not side.rich
+
+  pad = [width - Width.text(text), 0].max.unwrap!
+  Layout.Row(
+    text: text + " " * pad,
+    look: look,
+    spans: spans[at] + [Markdown.Span(text: " " * pad, look: Markdown.Look.Plain)],
+  )
+end
+
+# The rows that `line` takes in `width` columns.
+def height_of(side: Side, line: String, width: Int) -> Int
+  return 1 if side.cut
+
+  Transcript.wrap(line, width).size
+end
 
 # The title with what the panel does: its state, and the keys.
 def title(side: Side, room: Int, at: Int, wide: Bool, keys: Client.Bindings) -> String

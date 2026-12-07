@@ -4,6 +4,7 @@
 ## and the body never do. Pure.
 
 import TUI from "pkg/tui/tui"
+import Markdown from "markdown"
 import Transcript from "transcript"
 import Width from "width"
 
@@ -30,13 +31,15 @@ enum Look
   Selected
   Removed
   Added
-  ## A line with `**bold**` segments, drawn in the text style with the segments in the head style.
+  ## A row of markdown spans, drawn in the text style with bold and headings in the head style.
   Rich
 end
 
 struct Row
   text: String
   look: Look = Look.Plain
+  ## The spans of a `Rich` row (`text` is their text).
+  spans: List[Markdown.Span] = []
   buttons: List[Button] = []
 end
 

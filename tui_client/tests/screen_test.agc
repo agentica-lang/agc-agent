@@ -4,6 +4,7 @@ import Components from "../src/components"
 import Footer from "../src/footer"
 import HtmlTheme from "../src/html_theme"
 import Layout from "../src/panel"
+import Markdown from "../src/markdown"
 import Prompt from "../src/prompt"
 import Screen from "../src/screen"
 import Theme from "../src/theme"
@@ -138,10 +139,11 @@ def test_the_cursor_row_draws_through_input_row() -> Result[Void]
   Test.eq(cursor.char, "i")
 end
 
-# A rich panel line draws its `**bold**` segments in the head style, the rest in the text style.
-def test_a_rich_panel_line_bolds_its_marked_segments() -> Result[Void]
+# A rich panel row draws its bold spans in the head style, the rest in the text style.
+def test_a_rich_panel_row_bolds_its_bold_spans() -> Result[Void]
   theme = Theme.basic()
-  node = Screen.panel_row(Layout.Row(text: "run **/mcp** now", look: Layout.Look.Rich), theme.panel)
+  spans = Markdown.rows("run **/mcp** now", 12)[0]
+  node = Screen.panel_row(Layout.Row(text: "run /mcp now", look: Layout.Look.Rich, spans: spans), theme.panel)
   cells = TUI.layout(node, 12, 1)
   try Test.eq(cells.select { |cell| cell.x < 4 }.map { |cell| cell.char }.join(""), "run ")
   try Test.eq(cells.select { |cell| cell.x >= 4 and cell.x < 8 }.map { |cell| cell.char }.join(""), "/mcp")
