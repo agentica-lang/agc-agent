@@ -4,7 +4,7 @@ version = 1
 name = "bash"
 git = "https://github.com/agentica-lang/agc-agent"
 subdir = "bash"
-tag = "finn-20261118093950"
+tag = "finn-20261204100157"
 workspace = true
 
 [[package]]
@@ -18,7 +18,7 @@ hash = "sha256:e0410ea695009e06ee5af0f58f4db5515cc51e84f10d1eaccd8fb64d4a5a3ecf"
 name = "core"
 git = "https://github.com/agentica-lang/agc-agent"
 subdir = "core"
-tag = "finn-20261118093950"
+tag = "finn-20261204100157"
 workspace = true
 
 [[package]]
@@ -41,21 +41,21 @@ hash = "sha256:4140e438eed6ffbcc916e156466eb427c25fcf7280938ddfe7b75bc9c2bc9a4d"
 name = "llm"
 git = "https://github.com/agentica-lang/agc-agent"
 subdir = "llm"
-tag = "finn-20261118093950"
+tag = "finn-20261204100157"
 workspace = true
 
 [[package]]
 name = "mcp"
 git = "https://github.com/agentica-lang/agc-agent"
 subdir = "mcp"
-tag = "finn-20261118093950"
+tag = "finn-20261204100157"
 workspace = true
 
 [[package]]
 name = "monty"
 git = "https://github.com/agentica-lang/agc-agent"
 subdir = "monty"
-tag = "finn-20261118093950"
+tag = "finn-20261204100157"
 workspace = true
 
 [[package]]
@@ -70,14 +70,14 @@ hash = "sha256:8bf56df7b7757c7084ae6a3deed4af1e0ba766c6cf748be287298a0ce09b62d3"
 name = "protocol"
 git = "https://github.com/agentica-lang/agc-agent"
 subdir = "protocol"
-tag = "finn-20261118093950"
+tag = "finn-20261204100157"
 workspace = true
 
 [[package]]
 name = "sse"
 git = "https://github.com/agentica-lang/agc-agent"
 subdir = "sse"
-tag = "finn-20261118093950"
+tag = "finn-20261204100157"
 workspace = true
 
 [[package]]

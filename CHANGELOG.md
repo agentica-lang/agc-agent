@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- The packages pin `sse` and each other at a tag with the Agentica 0.40 layout (`src/`), so a program that depends on `llm` imports `sse` with no override.
 - `finn -p TASK --json` writes JSON lines on stdout: the session id as soon as the session opens, then a result with the final answer, the stop reason, the turn's usage and the exit status, so another program can drive Finn; the text goes to stderr.
 - `finn -p TASK --detach` exits once the server took the task: with `--session ID` on a running turn, it queues the message into that turn (read after its running tool call), so another program can steer a session while a `finn -p` follows it.
 - **Breaking:** subagents always run in the background: `agent` and `agent_send` take no `wait` (a call that sends it, true or false, is refused before any child starts or resumes), answer at once with the ids, and each answer wakes the session as a message of its own that ends with the child's id (`[subagent ID]`, or `[retained as ID]` for a retained child). A child is no longer deleted after its answer: it stays open for `agent_send` until `agent_delete`, its parent or a restart removes it. Since every child now runs in the background, `/stop` no longer reaches the children the parent started once its turn is over: a `/stop` of the parent reaches them only while its turn runs, so stop a child of an idle parent with `agent_stop` (or `s` in `/agents`). `FINN_SUBAGENTS_MAX` now also counts an `agent_send` that starts a turn on an idle child that is not retained.
