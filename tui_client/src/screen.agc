@@ -20,6 +20,7 @@ import Width from "width"
 ## The rows around the transcript: the editor between two rules, the panel under it, then the status. The place row
 ## above the status takes a row only when the editor and the panel leave one.
 CHROME = 3
+MORE = " ↓ new messages "
 RULE = "─"
 LEAD = "── "
 
@@ -74,6 +75,8 @@ struct Frame
   banner: List[String] = []
   ## The rows of the side panel in the transcript's place, which then shows no lines.
   cover: List[Layout.Row] = []
+  ## The view is not at the end of the transcript: rows of it are below.
+  below: Bool = false
 end
 
 ## What a click is on.
@@ -84,6 +87,8 @@ enum Hit
   Key(TUI.Event)
   ## A row of the banner.
   Banner
+  ## The "new messages" button over the last row of the transcript.
+  Bottom
   ## Column x of row y of the prompt view.
   Prompt(Int, Int)
   Nothing
@@ -142,6 +147,7 @@ def frame(width: Int, height: Int, lines: List[Transcript.Line], scroll: Int, pa
     width: width,
     height: height,
     cover: cover,
+    below: top < hidden and cover.empty?,
     transcript: shown,
     top: top,
     area: area,
@@ -244,6 +250,10 @@ def view(frame: Frame, theme: Theme.Theme) -> TUI.Node
     chosen_row(frame.transcript[y], theme.transcript, mark_of(frame, y))
   }
 
+  if more?(frame) and rows.size == frame.area
+    rows = rows.take(frame.area - 1).push(popped(rows[frame.area - 1], frame.width, theme))
+  end
+
   if not frame.cover.empty?
     rows = frame.cover.map { |row| panel_row(row, theme.panel) }
   end
@@ -279,6 +289,8 @@ def hit(frame: Frame, x: Int, screen_y: Int) -> Hit
   return Hit.Banner if screen_y >= 0 and screen_y < frame.banner.size
 
   y = below_banner(frame, screen_y)
+  return Hit.Bottom if more?(frame) and y == frame.area - 1 and x >= frame.width - Width.text(MORE)
+
   return Hit.Entry(frame.transcript[y].entry) if y >= 0 and y < frame.transcript.size
 
   editor_top = frame.area + frame.queued.size + frame.agents.size + 1
@@ -317,6 +329,28 @@ def panel_row(row: Layout.Row, colors: Theme.PanelColors) -> TUI.Node
 end
 
 private
+
+# The button that jumps to the end of the transcript shows while the view is above it, on a screen wide enough to
+# leave the row's text room.
+def more?(frame: Frame) -> Bool = frame.below and frame.area > 0 and frame.width >= Width.text(MORE) + 12
+
+# The row with the button over its right end.
+def popped(row: TUI.Node, width: Int, theme: Theme.Theme) -> TUI.Node
+  left = width - Width.text(MORE)
+  cells: Map[Int, TUI.Cell] = {}
+  for cell in TUI.layout(row, width, 1)
+    if cell.x + Width.text(cell.char) <= left
+      cells = cells.put(cell.x, cell)
+    end
+  end
+
+  button = TUI.line([TUI.span(MORE, theme.panel.selected)])
+  for cell in TUI.layout(button, Width.text(MORE), 1)
+    cells = cells.put(left + cell.x, cell)
+  end
+
+  overlay_line(cells, width, 0)
+end
 
 # The status row: each named span draws in its `footer-status-<name>` entry when one names it, else in
 # `footer.status`; an unnamed span (a separator, the leading space or the padding) is `footer.status`.

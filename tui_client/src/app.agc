@@ -15,6 +15,7 @@ import Approvals from "approvals"
 import Args from "args"
 import Clipboard from "clipboard"
 import Screen from "screen"
+import Scroll from "scroll"
 import Selecting from "selecting"
 import Theme from "theme"
 import Transcript from "transcript"
@@ -245,6 +246,7 @@ def update(model: State.Model, msg: State.Msg) -> TUI.Step[State.Model, State.Ms
     app = app.with(entries: Transcript.wrapped(app.entries, app.width, State.folds(app)))
   end
 
+  app = Scroll.followed(model, app)
   cmds = app.effects
   if app.exit.some? or app.failure.some?
     # The reader of the event stream and the command that waits on its channel end with the app.

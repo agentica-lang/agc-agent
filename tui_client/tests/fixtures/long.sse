@@ -1,0 +1,128 @@
+data: {"choices": [{"finish_reason": null, "index": 0, "delta": {"role": "assistant", "content": null}}], "created": 1, "id": "chatcmpl-tui", "model": "test-model", "object": "chat.completion.chunk"}
+
+data: {"choices": [{"finish_reason": null, "index": 0, "delta": {"content": "row 01\n"}}], "created": 1, "id": "chatcmpl-tui", "model": "test-model", "object": "chat.completion.chunk"}
+
+data: {"choices": [{"finish_reason": null, "index": 0, "delta": {"content": "row 02\n"}}], "created": 1, "id": "chatcmpl-tui", "model": "test-model", "object": "chat.completion.chunk"}
+
+data: {"choices": [{"finish_reason": null, "index": 0, "delta": {"content": "row 03\n"}}], "created": 1, "id": "chatcmpl-tui", "model": "test-model", "object": "chat.completion.chunk"}
+
+data: {"choices": [{"finish_reason": null, "index": 0, "delta": {"content": "row 04\n"}}], "created": 1, "id": "chatcmpl-tui", "model": "test-model", "object": "chat.completion.chunk"}
+
+data: {"choices": [{"finish_reason": null, "index": 0, "delta": {"content": "row 05\n"}}], "created": 1, "id": "chatcmpl-tui", "model": "test-model", "object": "chat.completion.chunk"}
+
+data: {"choices": [{"finish_reason": null, "index": 0, "delta": {"content": "row 06\n"}}], "created": 1, "id": "chatcmpl-tui", "model": "test-model", "object": "chat.completion.chunk"}
+
+data: {"choices": [{"finish_reason": null, "index": 0, "delta": {"content": "row 07\n"}}], "created": 1, "id": "chatcmpl-tui", "model": "test-model", "object": "chat.completion.chunk"}
+
+data: {"choices": [{"finish_reason": null, "index": 0, "delta": {"content": "row 08\n"}}], "created": 1, "id": "chatcmpl-tui", "model": "test-model", "object": "chat.completion.chunk"}
+
+data: {"choices": [{"finish_reason": null, "index": 0, "delta": {"content": "row 09\n"}}], "created": 1, "id": "chatcmpl-tui", "model": "test-model", "object": "chat.completion.chunk"}
+
+data: {"choices": [{"finish_reason": null, "index": 0, "delta": {"content": "row 10\n"}}], "created": 1, "id": "chatcmpl-tui", "model": "test-model", "object": "chat.completion.chunk"}
+
+data: {"choices": [{"finish_reason": null, "index": 0, "delta": {"content": "row 11\n"}}], "created": 1, "id": "chatcmpl-tui", "model": "test-model", "object": "chat.completion.chunk"}
+
+data: {"choices": [{"finish_reason": null, "index": 0, "delta": {"content": "row 12\n"}}], "created": 1, "id": "chatcmpl-tui", "model": "test-model", "object": "chat.completion.chunk"}
+
+data: {"choices": [{"finish_reason": null, "index": 0, "delta": {"content": "row 13\n"}}], "created": 1, "id": "chatcmpl-tui", "model": "test-model", "object": "chat.completion.chunk"}
+
+data: {"choices": [{"finish_reason": null, "index": 0, "delta": {"content": "row 14\n"}}], "created": 1, "id": "chatcmpl-tui", "model": "test-model", "object": "chat.completion.chunk"}
+
+data: {"choices": [{"finish_reason": null, "index": 0, "delta": {"content": "row 15\n"}}], "created": 1, "id": "chatcmpl-tui", "model": "test-model", "object": "chat.completion.chunk"}
+
+data: {"choices": [{"finish_reason": null, "index": 0, "delta": {"content": "row 16\n"}}], "created": 1, "id": "chatcmpl-tui", "model": "test-model", "object": "chat.completion.chunk"}
+
+data: {"choices": [{"finish_reason": null, "index": 0, "delta": {"content": "row 17\n"}}], "created": 1, "id": "chatcmpl-tui", "model": "test-model", "object": "chat.completion.chunk"}
+
+data: {"choices": [{"finish_reason": null, "index": 0, "delta": {"content": "row 18\n"}}], "created": 1, "id": "chatcmpl-tui", "model": "test-model", "object": "chat.completion.chunk"}
+
+data: {"choices": [{"finish_reason": null, "index": 0, "delta": {"content": "row 19\n"}}], "created": 1, "id": "chatcmpl-tui", "model": "test-model", "object": "chat.completion.chunk"}
+
+data: {"choices": [{"finish_reason": null, "index": 0, "delta": {"content": "row 20\n"}}], "created": 1, "id": "chatcmpl-tui", "model": "test-model", "object": "chat.completion.chunk"}
+
+data: {"choices": [{"finish_reason": null, "index": 0, "delta": {"content": "row 21\n"}}], "created": 1, "id": "chatcmpl-tui", "model": "test-model", "object": "chat.completion.chunk"}
+
+data: {"choices": [{"finish_reason": null, "index": 0, "delta": {"content": "row 22\n"}}], "created": 1, "id": "chatcmpl-tui", "model": "test-model", "object": "chat.completion.chunk"}
+
+data: {"choices": [{"finish_reason": null, "index": 0, "delta": {"content": "row 23\n"}}], "created": 1, "id": "chatcmpl-tui", "model": "test-model", "object": "chat.completion.chunk"}
+
+data: {"choices": [{"finish_reason": null, "index": 0, "delta": {"content": "row 24\n"}}], "created": 1, "id": "chatcmpl-tui", "model": "test-model", "object": "chat.completion.chunk"}
+
+data: {"choices": [{"finish_reason": null, "index": 0, "delta": {"content": "row 25\n"}}], "created": 1, "id": "chatcmpl-tui", "model": "test-model", "object": "chat.completion.chunk"}
+
+data: {"choices": [{"finish_reason": null, "index": 0, "delta": {"content": "row 26\n"}}], "created": 1, "id": "chatcmpl-tui", "model": "test-model", "object": "chat.completion.chunk"}
+
+data: {"choices": [{"finish_reason": null, "index": 0, "delta": {"content": "row 27\n"}}], "created": 1, "id": "chatcmpl-tui", "model": "test-model", "object": "chat.completion.chunk"}
+
+data: {"choices": [{"finish_reason": null, "index": 0, "delta": {"content": "row 28\n"}}], "created": 1, "id": "chatcmpl-tui", "model": "test-model", "object": "chat.completion.chunk"}
+
+data: {"choices": [{"finish_reason": null, "index": 0, "delta": {"content": "row 29\n"}}], "created": 1, "id": "chatcmpl-tui", "model": "test-model", "object": "chat.completion.chunk"}
+
+data: {"choices": [{"finish_reason": null, "index": 0, "delta": {"content": "row 30\n"}}], "created": 1, "id": "chatcmpl-tui", "model": "test-model", "object": "chat.completion.chunk"}
+
+data: {"choices": [{"finish_reason": null, "index": 0, "delta": {"content": "row 31\n"}}], "created": 1, "id": "chatcmpl-tui", "model": "test-model", "object": "chat.completion.chunk"}
+
+data: {"choices": [{"finish_reason": null, "index": 0, "delta": {"content": "row 32\n"}}], "created": 1, "id": "chatcmpl-tui", "model": "test-model", "object": "chat.completion.chunk"}
+
+data: {"choices": [{"finish_reason": null, "index": 0, "delta": {"content": "row 33\n"}}], "created": 1, "id": "chatcmpl-tui", "model": "test-model", "object": "chat.completion.chunk"}
+
+data: {"choices": [{"finish_reason": null, "index": 0, "delta": {"content": "row 34\n"}}], "created": 1, "id": "chatcmpl-tui", "model": "test-model", "object": "chat.completion.chunk"}
+
+data: {"choices": [{"finish_reason": null, "index": 0, "delta": {"content": "row 35\n"}}], "created": 1, "id": "chatcmpl-tui", "model": "test-model", "object": "chat.completion.chunk"}
+
+data: {"choices": [{"finish_reason": null, "index": 0, "delta": {"content": "row 36\n"}}], "created": 1, "id": "chatcmpl-tui", "model": "test-model", "object": "chat.completion.chunk"}
+
+data: {"choices": [{"finish_reason": null, "index": 0, "delta": {"content": "row 37\n"}}], "created": 1, "id": "chatcmpl-tui", "model": "test-model", "object": "chat.completion.chunk"}
+
+data: {"choices": [{"finish_reason": null, "index": 0, "delta": {"content": "row 38\n"}}], "created": 1, "id": "chatcmpl-tui", "model": "test-model", "object": "chat.completion.chunk"}
+
+data: {"choices": [{"finish_reason": null, "index": 0, "delta": {"content": "row 39\n"}}], "created": 1, "id": "chatcmpl-tui", "model": "test-model", "object": "chat.completion.chunk"}
+
+data: {"choices": [{"finish_reason": null, "index": 0, "delta": {"content": "row 40\n"}}], "created": 1, "id": "chatcmpl-tui", "model": "test-model", "object": "chat.completion.chunk"}
+
+data: {"choices": [{"finish_reason": null, "index": 0, "delta": {"content": "row 41\n"}}], "created": 1, "id": "chatcmpl-tui", "model": "test-model", "object": "chat.completion.chunk"}
+
+data: {"choices": [{"finish_reason": null, "index": 0, "delta": {"content": "row 42\n"}}], "created": 1, "id": "chatcmpl-tui", "model": "test-model", "object": "chat.completion.chunk"}
+
+data: {"choices": [{"finish_reason": null, "index": 0, "delta": {"content": "row 43\n"}}], "created": 1, "id": "chatcmpl-tui", "model": "test-model", "object": "chat.completion.chunk"}
+
+data: {"choices": [{"finish_reason": null, "index": 0, "delta": {"content": "row 44\n"}}], "created": 1, "id": "chatcmpl-tui", "model": "test-model", "object": "chat.completion.chunk"}
+
+data: {"choices": [{"finish_reason": null, "index": 0, "delta": {"content": "row 45\n"}}], "created": 1, "id": "chatcmpl-tui", "model": "test-model", "object": "chat.completion.chunk"}
+
+data: {"choices": [{"finish_reason": null, "index": 0, "delta": {"content": "row 46\n"}}], "created": 1, "id": "chatcmpl-tui", "model": "test-model", "object": "chat.completion.chunk"}
+
+data: {"choices": [{"finish_reason": null, "index": 0, "delta": {"content": "row 47\n"}}], "created": 1, "id": "chatcmpl-tui", "model": "test-model", "object": "chat.completion.chunk"}
+
+data: {"choices": [{"finish_reason": null, "index": 0, "delta": {"content": "row 48\n"}}], "created": 1, "id": "chatcmpl-tui", "model": "test-model", "object": "chat.completion.chunk"}
+
+data: {"choices": [{"finish_reason": null, "index": 0, "delta": {"content": "row 49\n"}}], "created": 1, "id": "chatcmpl-tui", "model": "test-model", "object": "chat.completion.chunk"}
+
+data: {"choices": [{"finish_reason": null, "index": 0, "delta": {"content": "row 50\n"}}], "created": 1, "id": "chatcmpl-tui", "model": "test-model", "object": "chat.completion.chunk"}
+
+data: {"choices": [{"finish_reason": null, "index": 0, "delta": {"content": "row 51\n"}}], "created": 1, "id": "chatcmpl-tui", "model": "test-model", "object": "chat.completion.chunk"}
+
+data: {"choices": [{"finish_reason": null, "index": 0, "delta": {"content": "row 52\n"}}], "created": 1, "id": "chatcmpl-tui", "model": "test-model", "object": "chat.completion.chunk"}
+
+data: {"choices": [{"finish_reason": null, "index": 0, "delta": {"content": "row 53\n"}}], "created": 1, "id": "chatcmpl-tui", "model": "test-model", "object": "chat.completion.chunk"}
+
+data: {"choices": [{"finish_reason": null, "index": 0, "delta": {"content": "row 54\n"}}], "created": 1, "id": "chatcmpl-tui", "model": "test-model", "object": "chat.completion.chunk"}
+
+data: {"choices": [{"finish_reason": null, "index": 0, "delta": {"content": "row 55\n"}}], "created": 1, "id": "chatcmpl-tui", "model": "test-model", "object": "chat.completion.chunk"}
+
+data: {"choices": [{"finish_reason": null, "index": 0, "delta": {"content": "row 56\n"}}], "created": 1, "id": "chatcmpl-tui", "model": "test-model", "object": "chat.completion.chunk"}
+
+data: {"choices": [{"finish_reason": null, "index": 0, "delta": {"content": "row 57\n"}}], "created": 1, "id": "chatcmpl-tui", "model": "test-model", "object": "chat.completion.chunk"}
+
+data: {"choices": [{"finish_reason": null, "index": 0, "delta": {"content": "row 58\n"}}], "created": 1, "id": "chatcmpl-tui", "model": "test-model", "object": "chat.completion.chunk"}
+
+data: {"choices": [{"finish_reason": null, "index": 0, "delta": {"content": "row 59\n"}}], "created": 1, "id": "chatcmpl-tui", "model": "test-model", "object": "chat.completion.chunk"}
+
+data: {"choices": [{"finish_reason": null, "index": 0, "delta": {"content": "row 60\n"}}], "created": 1, "id": "chatcmpl-tui", "model": "test-model", "object": "chat.completion.chunk"}
+
+data: {"choices": [{"finish_reason": "stop", "index": 0, "delta": {}}], "created": 1, "id": "chatcmpl-tui", "model": "test-model", "object": "chat.completion.chunk"}
+
+data: {"choices": [], "created": 1, "id": "chatcmpl-tui", "model": "test-model", "object": "chat.completion.chunk", "usage": {"completion_tokens": 60, "prompt_tokens": 20, "total_tokens": 80}}
+
+data: [DONE]
+

@@ -372,8 +372,6 @@ end
 
 def page(app: Model) -> Int = [app.height / 2, 1].max.unwrap!
 
-def scrolled(app: Model, rows: Int) -> Model = app.with(scroll: [app.scroll + rows, 0].max.unwrap!)
-
 ## A command that failed says why; the session goes on.
 def tried(app: Model, result: Result[Model]) -> Model
   case result
