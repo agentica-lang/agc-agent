@@ -8,6 +8,7 @@
 ## sends goes to `FAKE_MCP_SEEN`, when they are set; `FAKE_MCP_SLOW_MS` waits before the first page of `tools/list`.
 ## `FAKE_MCP_MODE`: `loop` gives the same next cursor for ever, `endless` a new one each time, `odd` lists `echo` twice,
 ## `probe` and a tool with a bad name, and `shuffle` answers a call first with another id.
+## `FAKE_MCP_VERSION` is the protocol version that `initialize` answers (2025-06-18 by default).
 
 TOOLS = ["echo", "fail", "big", "greeting", "probe", "image", "grandchild", "crash", "hang", "cwd"]
 
@@ -52,7 +53,7 @@ def serve(line: String) -> Void
       answer(
         id,
         JSON.object({
-          "protocolVersion": JSON.from("2025-06-18"),
+          "protocolVersion": JSON.from(System.env("FAKE_MCP_VERSION").unwrap_or("2025-06-18")),
           "capabilities": JSON.object({"tools": JSON.object({})}),
           "serverInfo": JSON.object({"name": JSON.from("fake"), "version": JSON.from("1")}),
         }),

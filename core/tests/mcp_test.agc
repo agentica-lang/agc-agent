@@ -151,6 +151,22 @@ def test_slow_servers_list_their_tools_in_the_background() -> Result[Void]
   end
 end
 
+# A server on the older revision 2024-11-05 is taken; one on a revision the client does not speak is left out with a
+# warning.
+def test_a_server_on_2024_11_05_is_taken_and_an_unknown_version_is_left_out() -> Result[Void]
+  S.within_dir do |dir|
+    old = JSON.object({"FAKE_MCP_VERSION": JSON.from("2024-11-05")})
+    unknown = JSON.object({"FAKE_MCP_VERSION": JSON.from("2023-01-01")})
+    try S.write_config(dir, {"old": try S.fake_server(old), "unknown": try S.fake_server(unknown)})
+    started = McpTools.start(try McpTools.servers(->(n) { S.config_env(dir, n) }, dir))
+    McpTools.stop(started)
+    try Test.eq(started.tools.size, 10)
+    try Test.assert(started.tools.all? { |t| t.name.start_with?("mcp__old__") }, "only the old server is listed")
+    try Test.eq(started.warnings.size, 1)
+    Test.assert(started.warnings[0].start_with?("mcp unknown left out"), started.warnings[0])
+  end
+end
+
 # A server on streamable HTTP takes its token from the environment; its tools follow the rules as those on stdio, and
 # a server that refuses the token is left out with a warning that does not show it.
 def test_an_http_server_takes_its_token_from_the_environment() -> Result[Void]

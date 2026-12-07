@@ -41,9 +41,9 @@ workspace = true
 name = "mcp"
 git = "https://github.com/agentica-lang/packages"
 subdir = "mcp"
-tag = "mcp-0.1.0"
-commit = "6ffb3fb89c499e28abdb5be67c989e3c52dea27a"
-hash = "sha256:409eb74f5d2c033394fad4938fced7458947d25872b4825991b67bf5f444dbde"
+tag = "mcp-0.4.1"
+commit = "d85cc096293498405da3fe0c3b690536fe373816"
+hash = "sha256:bcd151f563dd779c2384bba5e35124c0f503c4ab3a2c0c2e93a1b59bb6754a47"
 
 [[package]]
 name = "monty"
