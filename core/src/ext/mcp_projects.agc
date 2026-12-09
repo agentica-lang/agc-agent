@@ -130,12 +130,12 @@ end
 enum Msg
   Opened(String, String, List[Mcp.Server])
   Ended(String)
-  Tools(String, Channel[Optional[List[Spec.Tool]]])
-  Adopt(String, List[Mcp.Server], Channel[List[Spec.Tool]])
-  Roots(Channel[List[String]])
-  Status(String, Channel[Result[List[McpTools.Status]]])
-  Board(String, Channel[Optional[McpTools.Board]])
-  Replace(Map[String, List[Mcp.Server]], Channel[List[Int]])
+  Tools(String, Actor.Reply[Optional[List[Spec.Tool]]])
+  Adopt(String, List[Mcp.Server], Actor.Reply[List[Spec.Tool]])
+  Roots(Actor.Reply[List[String]])
+  Status(String, Actor.Reply[Result[List[McpTools.Status]]])
+  Board(String, Actor.Reply[Optional[McpTools.Board]])
+  Replace(Map[String, List[Mcp.Server]], Actor.Reply[List[Int]])
   Ready(String, List[Mcp.Server], McpTools.Board)
 end
 
@@ -149,7 +149,7 @@ end
 enum Job
   Owner(Address[Msg])
   Set(String, List[Mcp.Server])
-  Finish(Channel[Bool])
+  Finish(Actor.Reply[Bool])
 end
 
 def held(state: Held, msg: Msg) -> Actor.Step[Held]

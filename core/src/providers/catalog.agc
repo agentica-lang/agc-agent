@@ -187,18 +187,18 @@ private
 struct Query
   provider: String
   id: String
-  reply: Channel[Optional[Model]]
+  reply: Actor.Reply[Optional[Model]]
 end
 
 enum Msg
   Find(Query)
-  Models(String, Bool, Channel[List[String]])
+  Models(String, Bool, Actor.Reply[List[String]])
   Load
   Loaded(Result[List[Model]])
   ## `loading`, `loaded`, or `none` when a load failed or the catalog is off.
-  Ready(Channel[String])
+  Ready(Actor.Reply[String])
   ## Cancels a running load and waits for it to end.
-  Stop(Channel[Bool])
+  Stop(Actor.Reply[Bool])
 end
 
 struct State

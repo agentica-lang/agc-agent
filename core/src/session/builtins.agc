@@ -172,18 +172,18 @@ end
 enum Swap
   Adopt(McpTools.Board)
   To(List[Mcp.Server])
-  End(Channel[Bool])
+  End(Actor.Reply[Bool])
 end
 
 enum Held
-  Status(Channel[Result[List[McpTools.Status]]])
-  Board(Channel[Optional[McpTools.Board]])
-  Tools(Channel[List[Spec.Tool]])
-  Names(Channel[List[String]])
-  Replace(List[Mcp.Server], Channel[Result[String]])
+  Status(Actor.Reply[Result[List[McpTools.Status]]])
+  Board(Actor.Reply[Optional[McpTools.Board]])
+  Tools(Actor.Reply[List[Spec.Tool]])
+  Names(Actor.Reply[List[String]])
+  Replace(List[Mcp.Server], Actor.Reply[Result[String]])
   Attach(Address[Swap])
   Ready(List[Mcp.Server], McpTools.Board)
-  Finish(Channel[Bool])
+  Finish(Actor.Reply[Bool])
 end
 
 def quota_text(login: Chatgpt.Login, context: Extensions.StatusContext) -> Result[String]

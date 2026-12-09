@@ -12,9 +12,9 @@ hash = "sha256:f17e539b869bb5fe720f5addb6e7903615ced569d0d0be12b2f5055f757a76d3"
 name = "http-client"
 git = "https://github.com/agentica-lang/packages"
 subdir = "http-client"
-tag = "http-client-0.7.0"
-commit = "eb2337520f70ec5f0404922ad0cdd7762c57fab1"
-hash = "sha256:4140e438eed6ffbcc916e156466eb427c25fcf7280938ddfe7b75bc9c2bc9a4d"
+tag = "http-client-0.9.0"
+commit = "0d92b6364dd2dadf63a475c38f2726d25b9a3298"
+hash = "sha256:9487010946277a11b6631867e1f935c4716a78bc6977025abb0c45b7cfaf8b9f"
 
 [[package]]
 name = "pool"

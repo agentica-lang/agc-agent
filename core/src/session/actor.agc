@@ -304,7 +304,7 @@ def handle(state: Session.State, msg: Session.Msg) -> Actor.Step[Session.State]
       Actor.reply(reply, Session.Load(running: running, asking: running and not state.pending.empty?))
       Actor.continue(state)
     Session.Msg.Subscribe(last, reply) -> Actor.continue(Stream.attach(state, last, reply))
-    Session.Msg.Send(text, reply) -> Actor.continue(Turn.start_turn(state, text, reply))
+    Session.Msg.Send(text, reply) -> Actor.continue(Turn.start_turn(state, text, some(reply)))
     Session.Msg.Wake(text, source, reply) -> Actor.continue(Turn.wake(state, text, source, reply))
     Session.Msg.Watch(names, handler, reply) ->
       Actor.reply(reply, true)
@@ -487,7 +487,11 @@ def session(state: Session.State) -> Protocol.Session
   )
 end
 
-def update_setup(state: Session.State, change: Protocol.UpdateSession, reply: Channel[Result[Void]]) -> Session.State
+def update_setup(
+  state: Session.State,
+  change: Protocol.UpdateSession,
+  reply: Actor.Reply[Result[Void]],
+) -> Session.State
   asking = state.setup.approver.map { |a| a.asking }.unwrap_or(false)
   if change.accept_edits.some? and not asking
     Actor.reply(reply, error("accept_edits needs the approvals on (FINN_APPROVALS=1)", kind: Protocol.KIND_INVALID))
@@ -560,7 +564,7 @@ end
 
 # The setup with what a reload read again; the accept-edits mode stays, the answers of "allow" do not. A session that
 # cannot read it again keeps its setup and says why.
-def reload_setup(state: Session.State, reply: Channel[Result[Session.Reloaded]]) -> Session.State
+def reload_setup(state: Session.State, reply: Actor.Reply[Result[Session.Reloaded]]) -> Session.State
   setup = state.setup
   for read in option_list(setup.reopen)
     case read.call()
@@ -658,7 +662,7 @@ end
 def run_shell(
   state: Session.State,
   request: Protocol.RunShell,
-  reply: Channel[Result[Protocol.ShellAccepted]],
+  reply: Actor.Reply[Result[Protocol.ShellAccepted]],
 ) -> Session.State
   if Session.busy?(state)
     Actor.reply(reply, error(Session.busy_reason(state), kind: Protocol.KIND_SESSION_BUSY))

@@ -1,10 +1,10 @@
 name = "llm"
 # The oldest Agentica this package needs.
-agentica = "0.40.0"
+agentica = "0.42.1"
 
 [style]
 blank_line_after_end = true
 
 [dependencies]
-http-client = { git = "https://github.com/agentica-lang/packages", subdir = "http-client", tag = "http-client-0.7.0" }
+http-client = { git = "https://github.com/agentica-lang/packages", subdir = "http-client", tag = "http-client-0.9.0" }
 sse = { git = "https://github.com/agentica-lang/agc-agent", subdir = "sse", tag = "finn-20261204100157" }

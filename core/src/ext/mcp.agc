@@ -256,10 +256,10 @@ end
 
 enum Msg
   Add(Listing)
-  Reconnect(Int, Address[Msg], Mcp.Server, Mcp.Options, Channel[Result[Task[Listing]]])
-  Pending(Channel[List[Task[Listing]]])
-  Get(Channel[Started])
-  Listings(Channel[List[Listing]])
+  Reconnect(Int, Address[Msg], Mcp.Server, Mcp.Options, Actor.Reply[Result[Task[Listing]]])
+  Pending(Actor.Reply[List[Task[Listing]]])
+  Get(Actor.Reply[Started])
+  Listings(Actor.Reply[List[Listing]])
 end
 
 def handle(state: Listed, msg: Msg) -> Actor.Step[Listed]
