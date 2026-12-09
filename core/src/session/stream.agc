@@ -35,7 +35,11 @@ def attach(state: Session.State, last: Optional[Int], reply: Actor.Reply[Channel
     _ = out.send(text.bytes, 0)
   end
 
-  Actor.reply(reply, out)
+  if not Actor.reply(reply, out)
+    out.close
+    return state
+  end
+
   prune(state.with(subscribers: state.subscribers.push(out)))
 end
 

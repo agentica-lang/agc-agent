@@ -459,6 +459,8 @@ def test_a_cancelled_call_closes_its_connection() -> Result[Void]
   ctx = try context(some(local().with(timeout_ms: 5000)))
   url = "http://127.0.0.1:#{TCP.local_port(listener)}/slow"
   call = Task.spawn do get(ctx, url) end
+  ends: Channel[TaskDown] = Channel.new(1)
+  _ = Task.monitor(call, ends) do |down| down end
   socket = try TCP.accept(listener, 5000)
   try Test.assert((try TCP.read_line(socket, 5000)).start_with?("GET /slow"), "no request")
   Task.cancel(call)
@@ -472,6 +474,7 @@ def test_a_cancelled_call_closes_its_connection() -> Result[Void]
   end
 
   try Test.eq(ended, "net.eof")
+  try Test.assert(ends.recv(5000).ok?, "the cancelled call did not end")
   TCP.close(socket)
   TCP.close_listener(listener)
   ok()
