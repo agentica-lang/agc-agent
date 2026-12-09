@@ -7,7 +7,7 @@ import Store from "store"
 import Stream from "stream"
 
 ## The branch record goes first: when the load after it fails, the session goes on from there once it loads again.
-def branch_to(state: Session.State, entry: Int, reply: Channel[Result[Protocol.Branched]]) -> Session.State
+def branch_to(state: Session.State, entry: Int, reply: Actor.Reply[Result[Protocol.Branched]]) -> Session.State
   if Session.busy?(state)
     Actor.reply(reply, error(Session.busy_reason(state), kind: Protocol.KIND_SESSION_BUSY))
     return state

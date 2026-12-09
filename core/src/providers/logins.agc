@@ -313,14 +313,14 @@ enum DeviceRun
 end
 
 enum Msg
-  Now(Channel[State])
-  Store(String, String, Channel[Result[Status]])
-  StoreUrl(String, String, Channel[Result[Status]])
-  Remove(Optional[String], Channel[Result[Void]])
-  Skip(Channel[Result[Void]])
+  Now(Actor.Reply[State])
+  Store(String, String, Actor.Reply[Result[Status]])
+  StoreUrl(String, String, Actor.Reply[Result[Status]])
+  Remove(Optional[String], Actor.Reply[Result[Void]])
+  Skip(Actor.Reply[Result[Void]])
   Remember(Choice)
-  Replace(Replacement, Channel[Result[Void]])
-  DeviceStarted(Task[Void], Channel[Int])
+  Replace(Replacement, Actor.Reply[Result[Void]])
+  DeviceStarted(Task[Void], Actor.Reply[Int])
   DeviceEnded(Int, Result[Chatgpt.Tokens])
 end
 

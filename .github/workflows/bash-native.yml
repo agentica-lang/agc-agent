@@ -25,7 +25,7 @@ permissions:
   contents: read
 
 env:
-  AGENTICA_VERSION: 0.40.0
+  AGENTICA_VERSION: 0.42.1
 
 jobs:
   key:
@@ -44,7 +44,7 @@ jobs:
       - uses: agentica-lang/setup-agentica@2d68f4c3d20ca2c6567bf9dc2378543132f872a8 # v1
         with:
           version: ${{ env.AGENTICA_VERSION }}
-          sha256: e1a2cf86af96533bafa8825b353515a9e465c16b5769a5db7998be464fa1c281
+          sha256: 817185f56170eef8aa3ef6a5187aead839b40867d4c1d5826368910091eba54f
       - name: The tag is on main or on bash-prebuilt-base
         if: github.event_name == 'push'
         run: |
@@ -97,27 +97,27 @@ jobs:
           - target: linux-x86_64
             shell: bash
             runner: ubuntu-24.04
-            agentica_sha256: e1a2cf86af96533bafa8825b353515a9e465c16b5769a5db7998be464fa1c281
+            agentica_sha256: 817185f56170eef8aa3ef6a5187aead839b40867d4c1d5826368910091eba54f
             zig_arch: x86_64
             zig_sha256: 02aa270f183da276e5b5920b1dac44a63f1a49e55050ebde3aecc9eb82f93239
           - target: linux-arm64
             shell: bash
             runner: ubuntu-24.04-arm
-            agentica_sha256: ed9a913fed3e672de5dfd719f2da1a224363c1c1fc4b9b385c9013cfba8cadd5
+            agentica_sha256: 71e2c53580752a9369435e0e8a1bb21606305157d86da475fb90960e55c24292
             zig_arch: aarch64
             zig_sha256: 958ed7d1e00d0ea76590d27666efbf7a932281b3d7ba0c6b01b0ff26498f667f
           - target: macos-x86_64
             shell: bash
             runner: macos-15-intel
-            agentica_sha256: 306ad28efc8f84cd7d2215975bd346a789b6559fa69888f1b7fcfed5ab51f683
+            agentica_sha256: 12a092a37ecb88235ddc2ee0c9a4d5dc89dcca220bf891c77bd8e802cc729142
           - target: macos-arm64
             shell: bash
             runner: macos-15
-            agentica_sha256: 79b8ab885cf96750ec8ce4b2ab06325e487fde38fdc514d680da035859642522
+            agentica_sha256: e32858cda766f25fa42258d486a67c9465371b8a4dd2f24232e897b31b4d7cca
           - target: windows-x86_64
             shell: msys2 {0}
             runner: windows-2025
-            agentica_sha256: 19e207dc9c1eafd798537833506dbff722b554f6dd23ce64740db62cdf52354c
+            agentica_sha256: a1abe7545bd943e669a634878febdbb191a421cdcdb73ce4d6cfdfbd9071412a
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
     env:

@@ -523,19 +523,19 @@ enum Msg
   ## ceiling of its tools (the parent's effective profile then; none without a parent). The ceiling is a snapshot:
   ## a later change of the parent's profile leaves the child's tools alone. `retain` keeps a child's conversation
   ## on disk as a retained subagent of its parent; without it a child's file lives in memory.
-  Create(Protocol.NewSession, Optional[String], Optional[String], Optional[Address[SessionActor.Msg]], Bool, Channel[Result[String]])
-  Find(String, Channel[Result[Found]])
+  Create(Protocol.NewSession, Optional[String], Optional[String], Optional[Address[SessionActor.Msg]], Bool, Actor.Reply[Result[String]])
+  Find(String, Actor.Reply[Result[Found]])
   ## The address of a child `id` of the session `parent`; the session itself and any other session are not found.
-  FindChild(String, String, Channel[Result[Found]])
-  Delete(String, Channel[Result[Void]])
+  FindChild(String, String, Actor.Reply[Result[Found]])
+  Delete(String, Actor.Reply[Result[Void]])
   ## Deletes a child `id` of the session `parent`, stopping a loaded turn first without loading an unloaded child.
-  DeleteChild(String, String, Channel[Result[Void]])
-  List(Channel[List[Entry]])
+  DeleteChild(String, String, Actor.Reply[Result[Void]])
+  List(Actor.Reply[List[Entry]])
   Load(String, Result[Loaded])
   ## What a list read of session files, kept for the next list.
   Listed(List[Cached])
   ## A session file written outside the registry (a fork), to list.
-  Adopt(Store.Header, Store.Ref, Channel[Bool])
+  Adopt(Store.Header, Store.Ref, Actor.Reply[Bool])
 end
 
 ## What a list read of one session file, valid while its size and time of change stay.
@@ -604,6 +604,12 @@ def lifecycle(header: Store.Header, name: String, data: Map[String, JSON.Value])
   )
 end
 
+# The answer of a load that waiters hold a channel of: one value, then the close.
+def settle[T](waiter: Channel[T], value: T) -> Void
+  _ = waiter.send(value, 0)
+  waiter.close
+end
+
 def ended_seen(entry: Entry, reason: String) -> Extensions.Seen
   lifecycle(entry.header, "session_ended", {"reason": JSON.from(reason)})
 end
@@ -613,7 +619,7 @@ end
 def without_session(registry: Registry, entry: Entry, reason: String) -> List[Entry]
   id = entry.summary.id
   for waiting in entry.waiting
-    Actor.reply(waiting, error("no session #{id}", kind: Protocol.KIND_SESSION_NOT_FOUND))
+    settle(waiting, error("no session #{id}", kind: Protocol.KIND_SESSION_NOT_FOUND))
   end
 
   Extensions.publish(registry.options.observers, ended_seen(entry, reason))
@@ -707,7 +713,7 @@ def handle(registry: Registry, msg: Msg) -> Actor.Step[Registry]
   end
 end
 
-def delete_entry(registry: Registry, target: Entry, reply: Channel[Result[Void]]) -> Actor.Step[Registry]
+def delete_entry(registry: Registry, target: Entry, reply: Actor.Reply[Result[Void]]) -> Actor.Step[Registry]
   case ended(target)
     ok(entry) ->
       removed = Store.remove(entry.file)
@@ -725,7 +731,7 @@ def delete_entry(registry: Registry, target: Entry, reply: Channel[Result[Void]]
 end
 
 # The address of a loaded session, or the channel that gets it once its load ends.
-def find_session(registry: Registry, id: String, reply: Channel[Result[Found]]) -> Actor.Step[Registry]
+def find_session(registry: Registry, id: String, reply: Actor.Reply[Result[Found]]) -> Actor.Step[Registry]
   found = registry.sessions.select { |entry| entry.summary.id == id }
   if found.empty?
     Actor.reply(reply, error("no session #{id}", kind: Protocol.KIND_SESSION_NOT_FOUND))
@@ -1003,7 +1009,7 @@ def registered(registry: Registry, id: String, read: Result[Loaded]) -> Registry
   case started(registry.options, listed, read, ceiling)
     ok(entry) ->
       for waiting in listed.waiting
-        Actor.reply(waiting, entry.session.map { |session| session.address }.to_result("not started"))
+        settle(waiting, entry.session.map { |session| session.address }.to_result("not started"))
       end
 
       registry.with(sessions: registry.sessions.map { |e| replaced(e, entry) })
@@ -1015,7 +1021,7 @@ def registered(registry: Registry, id: String, read: Result[Loaded]) -> Registry
       end
 
       for waiting in listed.waiting
-        Actor.reply(waiting, error(message, kind: Protocol.KIND_SESSION_UNAVAILABLE))
+        settle(waiting, error(message, kind: Protocol.KIND_SESSION_UNAVAILABLE))
       end
 
       registry.with(sessions: registry.sessions.map { |other| replaced(other, listed.with(waiting: [])) })

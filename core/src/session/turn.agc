@@ -23,19 +23,19 @@ def wake(
   state: Session.State,
   text: String,
   source: String,
-  reply: Channel[Result[Protocol.MessageAccepted]],
+  reply: Actor.Reply[Result[Protocol.MessageAccepted]],
 ) -> Session.State
   for _running in option_list(state.turn)
     return park(state, text, source, reply) if state.stop_window
 
-    return start_turn(state, text, reply, some(source))
+    return start_turn(state, text, some(reply), some(source))
   end
 
   if state.stop_window or (state.setup.wakes_max > 0 and state.wakes >= state.setup.wakes_max)
     return park(state, text, source, reply)
   end
 
-  start_turn(state, text, reply, some(source))
+  start_turn(state, text, some(reply), some(source))
 end
 
 ## A wake that waits for the next user message: accepted and kept, with an empty `turn_id` for the clients. The
@@ -45,7 +45,7 @@ def park(
   state: Session.State,
   text: String,
   source: String,
-  reply: Channel[Result[Protocol.MessageAccepted]],
+  reply: Actor.Reply[Result[Protocol.MessageAccepted]],
 ) -> Session.State
   case Stream.save(state, -> { Store.append_parked(state.setup.file, text, source) })
     ok(_) -> nil
@@ -70,33 +70,33 @@ end
 def start_turn(
   state: Session.State,
   typed: String,
-  reply: Channel[Result[Protocol.MessageAccepted]],
+  reply: Optional[Actor.Reply[Result[Protocol.MessageAccepted]]],
   source: Optional[String] = none,
 ) -> Session.State
   if state.compacting or state.shell.some?
-    Actor.reply(reply, error(Session.busy_reason(state), kind: Protocol.KIND_SESSION_BUSY))
+    answer(reply, error(Session.busy_reason(state), kind: Protocol.KIND_SESSION_BUSY))
     return state
   end
 
   if not state.setup.refused.empty?
-    Actor.reply(reply, error(state.setup.refused, kind: Protocol.KIND_SESSION_UNAVAILABLE))
+    answer(reply, error(state.setup.refused, kind: Protocol.KIND_SESSION_UNAVAILABLE))
     return state
   end
 
   if not state.setup.profile_refused.empty?
-    Actor.reply(reply, error(state.setup.profile_refused, kind: Protocol.KIND_SESSION_UNAVAILABLE))
+    answer(reply, error(state.setup.profile_refused, kind: Protocol.KIND_SESSION_UNAVAILABLE))
     return state
   end
 
   for running in option_list(state.turn)
     if state.queued.size >= MAX_QUEUED or (texts(state.queued) + [typed]).join("\n\n").bytesize > MAX_QUEUED_BYTES
       message = "a turn is running and its queue is full (#{MAX_QUEUED} messages, #{MAX_QUEUED_BYTES} bytes)"
-      Actor.reply(reply, error(message, kind: Protocol.KIND_SESSION_BUSY))
+      answer(reply, error(message, kind: Protocol.KIND_SESSION_BUSY))
       return state
     end
 
     message_id = "#{running.id}.#{running.queued + 1}"
-    Actor.reply(reply, ok(Protocol.MessageAccepted(turn_id: running.id, message_id: some(message_id))))
+    answer(reply, ok(Protocol.MessageAccepted(turn_id: running.id, message_id: some(message_id))))
     waiting = state.queued.push(Session.Unread(id: message_id, text: typed, source: source))
     cleared = state
     if source.none?
@@ -110,7 +110,7 @@ def start_turn(
 
   case route(state.setup)
     error(e) ->
-      Actor.reply(reply, error(e.message, kind: Protocol.KIND_INVALID))
+      answer(reply, error(e.message, kind: Protocol.KIND_INVALID))
       return state
     ok(_) -> nil
   end
@@ -118,7 +118,7 @@ def start_turn(
   handled = on_message(state.setup, typed, state.marks)
   if not handled.ok?
     Logger.warning("session #{state.setup.id}: #{handled.message}")
-    Actor.reply(reply, error("an extension refused the message: #{handled.message}", kind: Protocol.KIND_INVALID))
+    answer(reply, error("an extension refused the message: #{handled.message}", kind: Protocol.KIND_INVALID))
     return state
   end
 
@@ -143,10 +143,7 @@ def start_turn(
   )
     ok(_) -> state = state.with(marks: state.marks + expanded.names)
     error(e) ->
-      Actor.reply(
-        reply,
-        error("the session file cannot be written: #{e.message}", kind: Protocol.KIND_SESSION_STORAGE),
-      )
+      answer(reply, error("the session file cannot be written: #{e.message}", kind: Protocol.KIND_SESSION_STORAGE))
 
       return state.with(broken: some(e.message))
   end
@@ -235,14 +232,24 @@ def start_turn(
     shells: [],
   )
 
-  Actor.reply(reply, ok(Protocol.MessageAccepted(turn_id: turn_id)))
+  answer(reply, ok(Protocol.MessageAccepted(turn_id: turn_id)))
   begun = Protocol.TurnStarted(turn_id: turn_id, history_size: some(started.display.size), source: source)
   Stream.emit(started, Protocol.Event.TurnStarted(begun))
 end
 
+# The turn that `next_turn` starts from messages already answered has no one to reply to.
+def answer(
+  reply: Optional[Actor.Reply[Result[Protocol.MessageAccepted]]],
+  value: Result[Protocol.MessageAccepted],
+) -> Void
+  for waiting in option_list(reply)
+    _ = Actor.reply(waiting, value)
+  end
+end
+
 ## The queued messages after the first `after`, each with the content of the skills it names. Nothing changes here: the
 ## commit of the turn that read them takes them out of the queue.
-def take(state: Session.State, turn_id: String, after: Int, reply: Channel[List[Agent.Queued]]) -> Session.State
+def take(state: Session.State, turn_id: String, after: Int, reply: Actor.Reply[List[Agent.Queued]]) -> Session.State
   current = state.turn.map { |t| t.id == turn_id }.unwrap_or(false)
   read: List[Agent.Queued] = []
   if current
@@ -393,7 +400,7 @@ def answer_approval(
   state: Session.State,
   approval_id: String,
   decision: Protocol.Decision,
-  reply: Channel[Result[Void]],
+  reply: Actor.Reply[Result[Void]],
 ) -> Session.State
   if not state.pending.any? { |w| w.request.approval_id == approval_id }
     kind = Protocol.KIND_APPROVAL_NOT_FOUND
@@ -476,7 +483,7 @@ def finish(state: Session.State, reason: Protocol.StopReason, limit: Optional[In
   end
 end
 
-def start_fold(state: Session.State, reply: Channel[Result[Session.Fold]]) -> Session.State
+def start_fold(state: Session.State, reply: Actor.Reply[Result[Session.Fold]]) -> Session.State
   if Session.busy?(state)
     Actor.reply(reply, error(Session.busy_reason(state), kind: Protocol.KIND_SESSION_BUSY))
     return state
@@ -500,7 +507,7 @@ end
 def end_fold(
   state: Session.State,
   found: Optional[Compaction.Compaction],
-  reply: Channel[Result[Void]],
+  reply: Actor.Reply[Result[Void]],
 ) -> Session.State
   done = state.with(compacting: false)
   for summary in option_list(found)
@@ -818,8 +825,7 @@ def next_turn(state: Session.State) -> Session.State
     first = waiting.source
   end
 
-  ignored: Channel[Result[Protocol.MessageAccepted]] = Channel.new(1)
-  started = start_turn(state.with(queued: []), texts(state.queued).join("\n\n"), ignored, first)
+  started = start_turn(state.with(queued: []), texts(state.queued).join("\n\n"), none, first)
   return Stream.unsent(started.with(queued: state.queued)) if started.turn.none?
 
   # The turn starts with all of them, as one message: each is delivered now. A client that attaches meanwhile gets the

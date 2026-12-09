@@ -288,8 +288,7 @@ def read_events[S](job: Job[S]) -> Result[Types.Response]
   state = job.wire.begin.call()
   while not job.wire.ended.call(state)
     case job.http.body.recv(BODY_POLL_MS)
-      ok(read) ->
-        piece = try cut(read, job.config.options.read_timeout_ms)
+      ok(piece) ->
         fed = try sse_error(SSE.feed(parser, piece))
         parser = fed.parser
         for event in fed.events
@@ -300,7 +299,9 @@ def read_events[S](job: Job[S]) -> Result[Types.Response]
           end
         end
 
-      error(_) -> break if job.http.body.closed? and job.http.body.empty?
+      error(e) if e.is_a?("channel.closed") -> break
+      error(e) if not e.is_a?("channel.timeout") -> return cut(e, job.config.options.read_timeout_ms)
+      error(_) -> next
     end
   end
 
@@ -430,10 +431,9 @@ def drain(http: Client.Stream, wait_ms: Int) -> Bytes
     break if left <= 0
 
     case http.body.recv(left)
-      ok(ok(piece)) ->
+      ok(piece) ->
         pieces = pieces.push(piece)
         size = size + piece.size
-      ok(error(_)) -> break
       error(_) -> break
     end
   end
@@ -449,12 +449,10 @@ def network[T](result: Result[T]) -> Result[T]
 end
 
 # A stream that the API left silent for `read_ms` is a network failure; any other cut is the API's.
-def cut(result: Result[Bytes], read_ms: Int) -> Result[Bytes]
-  case result
-    ok(piece) -> ok(piece)
-    error(e) if e.kind == "http_client.timeout.read" -> silent(read_ms, e)
-    error(e) -> error("llm: the stream was cut: #{e.message}", kind: "llm.protocol", cause: e)
-  end
+def cut[T](cause: Error, read_ms: Int) -> Result[T]
+  return silent(read_ms, cause) if cause.kind == "http_client.timeout.read"
+
+  error("llm: the stream was cut: #{cause.message}", kind: "llm.protocol", cause: cause)
 end
 
 def silent[T](read_ms: Int, cause: Error) -> Result[T]

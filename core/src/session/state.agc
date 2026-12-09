@@ -1,6 +1,7 @@
 ## What the actor of a session holds and the messages it takes: shared by the actor and the files it calls
 ## (`stream`, `turn`, `branch`).
 
+import Actor from "std/actor"
 import LLM from "pkg/llm/llm"
 import Protocol from "pkg/protocol/protocol"
 import Agent from "../agent/agent"
@@ -130,21 +131,21 @@ struct Reloaded
 end
 
 enum Msg
-  Snapshot(Channel[Protocol.Session])
-  Subscribe(Optional[Int], Channel[Channel[Bytes]])
-  Send(String, Channel[Result[Protocol.MessageAccepted]])
+  Snapshot(Actor.Reply[Protocol.Session])
+  Subscribe(Optional[Int], Actor.Reply[Channel[Bytes]])
+  Send(String, Actor.Reply[Result[Protocol.MessageAccepted]])
   ## A wake: `text` from `source` (`child:ID` for a child's answer, `extension` otherwise). It starts a turn like a
   ## user's message does, unless the stop window is open or the cap is reached, when it parks for the next one.
-  Wake(String, String, Channel[Result[Protocol.MessageAccepted]])
+  Wake(String, String, Actor.Reply[Result[Protocol.MessageAccepted]])
   ## Gives the events of `names` to `handler` until the session stops; watching the same names again keeps the first.
-  Watch(List[String], Fn[Extensions.Seen, Void], Channel[Bool])
-  Answer(String, Protocol.Decision, Channel[Result[Void]])
+  Watch(List[String], Fn[Extensions.Seen, Void], Actor.Reply[Bool])
+  Answer(String, Protocol.Decision, Actor.Reply[Result[Void]])
   ## The actor of the session that started this one, after a restart dropped the cached one: the reopened child
   ## reaches the same parent identity and authority again.
   ParentAt(Address[Msg])
-  Stop(Optional[String], Channel[Bool])
-  Place(Channel[Place])
-  Close(Channel[Result[Void]])
+  Stop(Optional[String], Actor.Reply[Bool])
+  Place(Actor.Reply[Place])
+  Close(Actor.Reply[Result[Void]])
   Emit(String, Protocol.Event)
   ## An event of the child session `String` for the parent's stream: the parent stamps its `session` and saves it
   ## with its own events, so a replay shows it with its provenance. Only the tool, approval and usage events come;
@@ -152,9 +153,9 @@ enum Msg
   ChildEmit(String, Protocol.Event)
   ## Whether the answers of this session allow a call of the child's `tool` on `target` again, without the
   ## accept-edits mode: the parent's session allows count for the child, but the mode is not inherited.
-  AllowsChild(String, String, Channel[Bool])
+  AllowsChild(String, String, Actor.Reply[Bool])
   ## Since when no client is attached, after the subscribers that left are dropped; none while one is attached.
-  AloneSince(Channel[Optional[Int]])
+  AloneSince(Actor.Reply[Optional[Int]])
   Ask(String, Agent.Ask, Channel[Protocol.Decision])
   Expire(String)
   Commit(String, List[LLM.Message], List[String], List[Agent.Queued])
@@ -162,23 +163,23 @@ enum Msg
   Window(Int)
   ## The turn's id, how it stopped, and the output limit its last call sent.
   Finished(String, Protocol.StopReason, Optional[Int])
-  Take(String, Int, Channel[List[Agent.Queued]])
-  Update(Protocol.UpdateSession, Channel[Result[Void]])
+  Take(String, Int, Actor.Reply[List[Agent.Queued]])
+  Update(Protocol.UpdateSession, Actor.Reply[Result[Void]])
   ## Reads the system prompt, the skills and the approval again, for the next turn.
-  Reload(Channel[Result[Reloaded]])
-  Fold(Channel[Result[Fold]])
-  Folded(Optional[Compaction.Compaction], Channel[Result[Void]])
+  Reload(Actor.Reply[Result[Reloaded]])
+  Fold(Actor.Reply[Result[Fold]])
+  Folded(Optional[Compaction.Compaction], Actor.Reply[Result[Void]])
   Stripped(String)
   Renewed(LLM.Provider)
-  Tree(Channel[Result[Protocol.SessionTree]])
-  Exported(Channel[Result[Protocol.SessionExport]])
-  Branch(Int, Channel[Result[Protocol.Branched]])
-  Copy(Optional[Int], Copying, Channel[Result[Copied]])
-  Shell(Protocol.RunShell, Channel[Result[Protocol.ShellAccepted]])
+  Tree(Actor.Reply[Result[Protocol.SessionTree]])
+  Exported(Actor.Reply[Result[Protocol.SessionExport]])
+  Branch(Int, Actor.Reply[Result[Protocol.Branched]])
+  Copy(Optional[Int], Copying, Actor.Reply[Result[Copied]])
+  Shell(Protocol.RunShell, Actor.Reply[Result[Protocol.ShellAccepted]])
   ShellDone(String, Tools.Output, Int)
   ## The task of the command ended; after its `ShellDone`, if that came.
   ShellDown(String, TaskDown)
-  Load(Channel[Load])
+  Load(Actor.Reply[Load])
 end
 
 ## Whether the session works now (a turn or a shell command), and whether all it waits for is an answer to an approval.
