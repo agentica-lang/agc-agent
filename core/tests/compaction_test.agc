@@ -360,18 +360,85 @@ def test_a_failed_or_empty_summary_is_an_error_and_not_asked_again_in_the_turn()
   end
 end
 
+# A provider that refuses the request as too large (a 413 after the tool results were shortened) or over its context
+# gets one fold of the history, and the round runs again over the summary: one summary call, the same answer.
+def test_a_refused_request_is_compacted_and_asked_again_once() -> Result[Void]
+  refused = "413:request_too_large.json"
+  replies = ["text.sse", refused, refused, refused, refused, "summary.sse", "text.sse"]
+  H.using(H.Setup(replies: replies)) do |h|
+    id = try H.new_session(h)
+    a = try H.subscribe(h, id)
+    _ = try H.send(h, id, "Say hello.")
+    a = try H.until(a, Protocol.EventKind.TurnFinished)
+    _ = try H.send(h, id, "Hi again.")
+    a = try H.until(a, Protocol.EventKind.TurnFinished)
+    H.close(a)
+    try Test.eq(H.stop_reason(a), "end_turn")
+    try Test.eq(failures(a.seen), [])
+    bodies: List[JSON.Value] = []
+    for _i in 1..7
+      bodies = bodies.push(try body(h))
+    end
+
+    try Test.eq(bodies.select { |b| contents(b).first == Compaction.SYSTEM }.size, 1)
+    try Test.eq(contents(bodies[6]).drop(1), ["Say hello.", summary(), "Hi again."])
+    Test.eq(H.said((try H.session(h, id)).history).size, 4)
+  end
+end
+
+# A second refusal in the turn is its end, with the way out in the message: the turn folds once and asks no third time.
+def test_a_second_refusal_ends_the_turn_with_advice() -> Result[Void]
+  refused = "400:context_overflow.json"
+  H.using(H.Setup(replies: ["text.sse", refused, "summary.sse", refused, "text.sse"])) do |h|
+    id = try H.new_session(h)
+    a = try H.subscribe(h, id)
+    _ = try H.send(h, id, "Say hello.")
+    a = try H.until(a, Protocol.EventKind.TurnFinished)
+    _ = try H.send(h, id, "Hi again.")
+    a = try H.until(a, Protocol.EventKind.TurnFinished)
+    H.close(a)
+    try Test.eq(H.stop_reason(a), "error")
+    failed = errors(a.seen)
+    try Test.eq(failed.map { |f| f.kind }, [LLM.KIND_CONTEXT_OVERFLOW])
+    try Test.assert(failed[0].message.include?("/compact"), "no advice: #{failed[0].message}")
+    for _i in 1..4
+      _ = try H.next_request(h)
+    end
+
+    Test.eq(h.fake.seen.recv(0).ok?, false)
+  end
+end
+
+# With nothing to fold (a first message that is too large) the turn does not ask for a summary: it ends at once.
+def test_a_refusal_with_nothing_to_fold_ends_the_turn_with_advice() -> Result[Void]
+  H.using(H.Setup(replies: ["400:context_overflow.json", "text.sse"])) do |h|
+    id = try H.new_session(h)
+    a = try H.subscribe(h, id)
+    _ = try H.send(h, id, "A huge message.")
+    a = try H.until(a, Protocol.EventKind.TurnFinished)
+    H.close(a)
+    failed = errors(a.seen)
+    try Test.eq(failed.map { |f| f.kind }, [LLM.KIND_CONTEXT_OVERFLOW])
+    try Test.assert(failed[0].message.include?("/tree"), "no advice: #{failed[0].message}")
+    _ = try H.next_request(h)
+    Test.eq(h.fake.seen.recv(0).ok?, false)
+  end
+end
+
 private
 
-def failures(seen: List[H.Seen]) -> List[String]
-  kinds: List[String] = []
+def failures(seen: List[H.Seen]) -> List[String] = errors(seen).map { |f| f.kind }
+
+def errors(seen: List[H.Seen]) -> List[Protocol.Failure]
+  found: List[Protocol.Failure] = []
   for s in seen
     case s.event
-      Protocol.Event.Error(failure) -> kinds = kinds.push(failure.kind)
+      Protocol.Event.Error(failure) -> found = found.push(failure)
       _ -> nil
     end
   end
 
-  kinds
+  found
 end
 
 # The role and type of each item of the transcript a summary request carries.
