@@ -400,19 +400,28 @@ def test_model_listing_has_its_own_body_idle_timeout() -> Result[Void]
   end
 end
 
-def test_a_generation_request_over_one_mib_is_refused_locally() -> Result[Void]
+def test_a_generation_request_over_32_mib_is_refused_locally() -> Result[Void]
   provider = LLM.openai_chat("http://127.0.0.1:1/v1", KEY, LLM.Options(tries: 1))
-  message = Ev.user("x" * 1_048_576)
+  message = Ev.user("x" * 33_554_432)
   case LLM.stream(provider, LLM.Request(model: MODEL, messages: [message]))
     ok(call) ->
       LLM.cancel(call)
       error("expected the request body to be refused")
     error(e) ->
       try Test.eq(e.kind, LLM.KIND_REQUEST_TOO_LARGE)
-      try Test.eq(e.details.get("limit"), some("1048576"))
+      try Test.eq(e.details.get("limit"), some("33554432"))
       bytes = try e.details.get("bytes").unwrap_or("0").to_i
-      Test.assert(bytes > 1_048_576, "the error did not report the encoded size")
+      Test.assert(bytes > 33_554_432, "the error did not report the encoded size")
   end
+end
+
+def test_a_request_between_one_and_32_mib_is_sent() -> Result[Void]
+  fake = try Fake.start([try Fake.sse("openai_chat/text.sse")])
+  call = try LLM.stream(provider(fake), LLM.Request(model: MODEL, messages: [Ev.user("x" * 2_097_152)]))
+  try LLM.response(call)
+  seen = try Fake.next_request(fake)
+  try Fake.stop(fake)
+  Test.assert(seen.body.size > 2_097_152, "the provider did not get the whole body")
 end
 
 private
