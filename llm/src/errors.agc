@@ -5,6 +5,18 @@ import HTTP from "std/http"
 
 MAX_MESSAGE_CHARS = 500
 KIND_REQUEST_TOO_LARGE = "llm.request_too_large"
+KIND_CONTEXT_OVERFLOW = "llm.context_overflow"
+KIND_INVALID_REQUEST = "llm.invalid_request"
+## What a provider's refusal says when the prompt does not fit the model's window: OpenAI, Codex, Groq and OpenRouter
+## (`context_length_exceeded`), Anthropic (`prompt is too long`, `exceed context limit`), OpenRouter and DeepSeek
+## (`maximum context length`), llama-server (`exceeds the available context size`).
+OVERFLOW_MARKERS = [
+  "context_length_exceeded",
+  "prompt is too long",
+  "exceed context limit",
+  "maximum context length",
+  "exceeds the available context size",
+]
 ## Kinds worth another try: the request never reached the model, or the API asked to come back.
 RETRYABLE = Set.new(["llm.rate_limit", "llm.overloaded", "llm.server", "llm.network"])
 
@@ -20,7 +32,9 @@ end
 
 ## The error of a response that is not a 2xx: `llm.auth` (401, 403), `llm.rate_limit` (429, with `retry_after_ms` in
 ## `details` when the API sent `Retry-After`), `llm.request_too_large` (413), `llm.overloaded` (503, 529),
-## `llm.server` (another 5xx) or `llm.invalid_request`. The message is the API's own when its body has one.
+## `llm.server` (another 5xx) or `llm.invalid_request`. A 400 whose body says the request or the prompt is too large
+## is `llm.request_too_large` or `llm.context_overflow` (see `refusal_kind`). The message is the API's own when its
+## body has one.
 def from_status[T](status: Int, headers: List[HTTP.Header], body: Bytes) -> Result[T]
   message = "llm: HTTP #{status}: #{api_message(body)}"
   case status
@@ -29,8 +43,21 @@ def from_status[T](status: Int, headers: List[HTTP.Header], body: Bytes) -> Resu
     413 -> error(message, kind: KIND_REQUEST_TOO_LARGE, code: status)
     503, 529 -> error(message, kind: "llm.overloaded", code: status)
     _ if status >= 500 -> error(message, kind: "llm.server", code: status)
-    _ -> error(message, kind: "llm.invalid_request", code: status)
+    400 -> error(message, kind: bad_request_kind(body), code: status)
+    _ -> error(message, kind: KIND_INVALID_REQUEST, code: status)
   end
+end
+
+## `llm.request_too_large` (the body says `request_too_large`, Anthropic's error for a request over its byte limit) or
+## `llm.context_overflow` when an API's refusal, in an HTTP body or an error inside the stream, says the request does
+## not fit; `none` for any other.
+def refusal_kind(text: String) -> Optional[String]
+  lower = text.downcase
+  return some(KIND_REQUEST_TOO_LARGE) if lower.include?("request_too_large")
+
+  return some(KIND_CONTEXT_OVERFLOW) if OVERFLOW_MARKERS.any? { |marker| lower.include?(marker) }
+
+  none
 end
 
 ## Calls `attempt` until it succeeds, fails with a kind that is not worth another try, or used its tries.
@@ -56,6 +83,10 @@ def with_retry[T](retry: Retry, attempt: Fn[Result[T]]) -> Result[T]
 end
 
 private
+
+def bad_request_kind(body: Bytes) -> String
+  refusal_kind(String.from_bytes(body).unwrap_or("")).unwrap_or(KIND_INVALID_REQUEST)
+end
 
 # `{"error": {"message": ...}}` or `{"error": "..."}`, else the body itself, cut short.
 def api_message(body: Bytes) -> String

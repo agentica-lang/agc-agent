@@ -29,6 +29,9 @@ Changed or written by hand, from the documented event shapes:
   `response.refusal.delta`.
 - `mixed_refusal.sse`: a message with no item id whose content is an
   `output_text` part, then a `refusal` part.
+- `context_length_exceeded.json`: the 400 body of the Responses API when the input does not fit.
+- `stream_context_overflow.sse`: `response.created`, then `response.failed` with the code
+  `context_length_exceeded`, as ChatGPT/Codex streams it (the shape of a test in `codex-api`'s `sse/responses.rs`).
 
 The 429 and 401 tests use the bodies in `../openai_chat/` (the same error
 shape). Files here are compared byte for byte (`.gitattributes`: `-text`).
