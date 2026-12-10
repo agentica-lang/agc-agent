@@ -26,6 +26,13 @@ Written by hand, since llama-server does not send them on demand:
 
 - `rate_limited.json`: a 429 body in the OpenAI error shape.
 - `request_too_large.json`: a 413 body in the OpenAI error shape.
+- `context_length_exceeded.json`: the 400 body of OpenAI Chat Completions (also Groq, OpenRouter, DeepSeek in this
+  shape) when the messages do not fit: `code: "context_length_exceeded"`.
+- `exceed_context_size.json`: the 400 body of llama-server when the prompt does not fit
+  (`type: "exceed_context_size_error"`, from its source, `server-common.cpp` and `server-context.cpp`).
+- `invalid_request.json`: a 400 that is no refusal for size.
+- `invalid_request_echo.json`: a 400 whose `param` echoes the text `prompt is too long`, as a tool's schema key could.
+- `stream_context_overflow.sse`: one chunk, then the error object of `context_length_exceeded` in the stream.
 - `stream_error.sse`: the first lines of `text.sse`, then an error object in
   the stream, as llama-server sends one when decoding fails.
 - `tool_calls_no_index.sse`: two whole tool calls with no `index`, as some

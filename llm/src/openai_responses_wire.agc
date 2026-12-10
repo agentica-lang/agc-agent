@@ -6,6 +6,7 @@
 ## whole reasoning item (its `encrypted_content` too), the call's item `id` (`fc_…`).
 
 import Body from "body"
+import Errors from "errors"
 import {StopReason} from "stop_reason"
 import Types from "types"
 
@@ -159,7 +160,8 @@ def api_error[T](json: JSON.Value) -> Result[T]
   err = Body.json_at(json, "error").unwrap_or(json)
   message = Body.text_at(err, "message")
   code = Body.text_at(err, "code")
-  error("llm: the API failed in the stream: #{code} #{message}".strip, kind: "llm.api")
+  text = "#{code} #{message}".strip
+  error("llm: the API failed in the stream: #{text}", kind: Errors.stream_kind(text))
 end
 
 def tool_choice(choice: Types.ToolChoice) -> String

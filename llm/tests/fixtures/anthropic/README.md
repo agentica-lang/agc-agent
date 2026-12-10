@@ -20,6 +20,10 @@ Written by hand, from the documented shapes of the Anthropic API:
 - `no_message_stop.sse`: `text.sse` without its `message_stop`.
 - `stream_error.sse`: the first events of a message, then an `error` event
   (`overloaded_error`).
+- `prompt_too_long.json` and `context_limit.json`: 400 bodies (`invalid_request_error`) when the prompt does not
+  fit: `prompt is too long: N tokens > M maximum`, and `input length and \`max_tokens\` exceed context limit`.
+- `request_too_large.json`: the 413 body of a request over the byte limit (`request_too_large`).
+- `stream_context_overflow.sse`: the first event of a message, then an `error` event that says the prompt is too long.
 - `models.json`, `unauthorized.json` (401), `overloaded.json` (529): bodies
   of `GET /v1/models` and of errors.
 

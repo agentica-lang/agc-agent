@@ -5,6 +5,7 @@
 ## unchanged: the whole block sits in the `replay` of a `Thinking` part.
 
 import Body from "body"
+import Errors from "errors"
 import {StopReason} from "stop_reason"
 import Types from "types"
 
@@ -140,8 +141,8 @@ end
 def api_error[T](json: JSON.Value) -> Result[T]
   err = Body.json_at(json, "error").unwrap_or(json)
   kind = Body.text_at(err, "type")
-  message = "llm: the API failed in the stream: #{kind} #{Body.text_at(err, "message")}".strip
-  error(message, kind: "llm.api", details: {"type": kind})
+  text = "#{kind} #{Body.text_at(err, "message")}".strip
+  error("llm: the API failed in the stream: #{text}", kind: Errors.stream_kind(text), details: {"type": kind})
 end
 
 def ephemeral() -> JSON.Value = JSON.object({"type": JSON.from("ephemeral")})

@@ -1,0 +1,1 @@
+{"error":{"message":"Invalid schema for function 'read_file'","type":"invalid_request_error","param":"tools[0].function.parameters.properties.prompt is too long","code":"invalid_function_parameters"}}

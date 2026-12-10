@@ -4,9 +4,10 @@
 ## Errors have a kind and, for an HTTP answer, the status as `code`: `llm.auth`, `llm.rate_limit` (`retry_after_ms` in
 ## `details`), `llm.overloaded`, `llm.invalid_request`, `llm.server`, `llm.network`, `llm.protocol` (bad SSE or JSON,
 ## a cut stream), `llm.api` (an error inside the stream), `llm.cancelled`, `llm.slow_reader` (the events were not read
-## in time), `llm.unsupported` (a feature the provider does not have), and `llm.request_too_large` (the provider's
-## 413: Finn sets no limit of its own on the size of a request). A request is tried again only before the first byte
-## of its stream, on 429, 5xx and network errors.
+## in time), `llm.unsupported` (a feature the provider does not have), `llm.request_too_large` (the provider's
+## 413: Finn sets no limit of its own on the size of a request) and `llm.context_overflow` (a
+## 400 or an error in the stream that says the prompt does not fit the model's context window). A request is tried
+## again only before the first byte of its stream, on 429, 5xx and network errors; neither of those two is.
 
 import Anthropic from "anthropic"
 import Api from "api"
@@ -28,6 +29,7 @@ export Http.Transport
 export Http.transport
 export Http.close_transport
 export Errors.KIND_REQUEST_TOO_LARGE
+export Errors.KIND_CONTEXT_OVERFLOW
 export Anthropic.anthropic
 export OpenAIChat.openai_chat
 export OpenAIResponses.openai_responses

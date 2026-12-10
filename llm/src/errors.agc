@@ -5,6 +5,20 @@ import HTTP from "std/http"
 
 MAX_MESSAGE_CHARS = 500
 KIND_REQUEST_TOO_LARGE = "llm.request_too_large"
+KIND_CONTEXT_OVERFLOW = "llm.context_overflow"
+KIND_INVALID_REQUEST = "llm.invalid_request"
+KIND_API = "llm.api"
+## What a provider's refusal says when the prompt does not fit the model's window: OpenAI, Codex, Groq and OpenRouter
+## (`context_length_exceeded`), Anthropic (`prompt is too long`, `exceed context limit`), OpenRouter and DeepSeek
+## (`maximum context length`), llama-server (`exceeds the available context size`). The last three also say it of an
+## input plus `max_tokens` that does not fit.
+OVERFLOW_MARKERS = [
+  "context_length_exceeded",
+  "prompt is too long",
+  "exceed context limit",
+  "maximum context length",
+  "exceeds the available context size",
+]
 ## Kinds worth another try: the request never reached the model, or the API asked to come back.
 RETRYABLE = Set.new(["llm.rate_limit", "llm.overloaded", "llm.server", "llm.network"])
 
@@ -20,7 +34,8 @@ end
 
 ## The error of a response that is not a 2xx: `llm.auth` (401, 403), `llm.rate_limit` (429, with `retry_after_ms` in
 ## `details` when the API sent `Retry-After`), `llm.request_too_large` (413), `llm.overloaded` (503, 529),
-## `llm.server` (another 5xx) or `llm.invalid_request`. The message is the API's own when its body has one.
+## `llm.server` (another 5xx) or `llm.invalid_request`. A 400 whose error says the prompt does not fit is
+## `llm.context_overflow`. The message is the API's own when its body has one.
 def from_status[T](status: Int, headers: List[HTTP.Header], body: Bytes) -> Result[T]
   message = "llm: HTTP #{status}: #{api_message(body)}"
   case status
@@ -29,7 +44,30 @@ def from_status[T](status: Int, headers: List[HTTP.Header], body: Bytes) -> Resu
     413 -> error(message, kind: KIND_REQUEST_TOO_LARGE, code: status)
     503, 529 -> error(message, kind: "llm.overloaded", code: status)
     _ if status >= 500 -> error(message, kind: "llm.server", code: status)
-    _ -> error(message, kind: "llm.invalid_request", code: status)
+    400 -> error(message, kind: bad_request_kind(body), code: status)
+    _ -> error(message, kind: KIND_INVALID_REQUEST, code: status)
+  end
+end
+
+## Whether `text`, an API's refusal, says the prompt does not fit the model's context window.
+def overflow?(text: String) -> Bool
+  lower = text.downcase
+  OVERFLOW_MARKERS.any? { |marker| lower.include?(marker) }
+end
+
+## `llm.context_overflow` for an error inside the stream whose `text` says so, else `llm.api`.
+def stream_kind(text: String) -> String
+  return KIND_CONTEXT_OVERFLOW if overflow?(text)
+
+  KIND_API
+end
+
+## The code, type and message of an API's error object, or the error itself when it is a string: what a refusal says,
+## without the values of the request that it echoes.
+def error_fields(err: JSON.Value) -> String
+  case JSON.string(err)
+    ok(text) -> text
+    error(_) -> ["code", "type", "message"].map { |key| field_text(err, key) }.join(" ")
   end
 end
 
@@ -56,6 +94,27 @@ def with_retry[T](retry: Retry, attempt: Fn[Result[T]]) -> Result[T]
 end
 
 private
+
+def bad_request_kind(body: Bytes) -> String
+  return KIND_CONTEXT_OVERFLOW if overflow?(refusal_text(String.from_bytes(body).unwrap_or("")))
+
+  KIND_INVALID_REQUEST
+end
+
+# The error of a JSON body; the text itself when it is not JSON.
+def refusal_text(text: String) -> String
+  case JSON.parse(text)
+    ok(json) -> error_fields(JSON.get(json, "error").unwrap_or(json))
+    error(_) -> text
+  end
+end
+
+def field_text(json: JSON.Value, key: String) -> String
+  case JSON.get(json, key)
+    ok(value) -> JSON.string(value).unwrap_or("")
+    error(_) -> ""
+  end
+end
 
 # `{"error": {"message": ...}}` or `{"error": "..."}`, else the body itself, cut short.
 def api_message(body: Bytes) -> String
