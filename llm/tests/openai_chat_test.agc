@@ -413,6 +413,18 @@ def test_a_413_is_request_too_large() -> Result[Void]
   end
 end
 
+def test_a_body_over_the_transport_cap_is_request_too_large() -> Result[Void]
+  fake = try Fake.start([])
+  result = LLM.stream(provider(fake), LLM.Request(model: MODEL, messages: [Ev.user("x" * 67_108_864)]))
+  try Fake.stop(fake)
+  case result
+    ok(call) ->
+      LLM.cancel(call)
+      error("expected llm.request_too_large")
+    error(e) -> Test.eq(e.kind, LLM.KIND_REQUEST_TOO_LARGE)
+  end
+end
+
 def test_a_request_over_one_mib_is_sent() -> Result[Void]
   fake = try Fake.start([try Fake.sse("openai_chat/text.sse")])
   call = try LLM.stream(provider(fake), LLM.Request(model: MODEL, messages: [Ev.user("x" * 2_097_152)]))

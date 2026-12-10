@@ -434,7 +434,18 @@ end
 def network[T](result: Result[T]) -> Result[T]
   case result
     ok(value) -> ok(value)
+    error(e) if body_refused?(e) -> error("llm: #{e.message}", kind: Errors.KIND_REQUEST_TOO_LARGE, cause: e)
     error(e) -> error("llm: #{e.message}", kind: "llm.network", cause: e)
+  end
+end
+
+# The transport refuses a request body over its own cap (64 MiB) as a 413 before sending it.
+def body_refused?(e: Error) -> Bool
+  return true if e.kind == "http.too_large" and e.code == some(413)
+
+  case e.cause
+    some(cause) -> body_refused?(cause)
+    none -> false
   end
 end
 

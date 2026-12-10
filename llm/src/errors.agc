@@ -19,8 +19,8 @@ struct Retry
 end
 
 ## The error of a response that is not a 2xx: `llm.auth` (401, 403), `llm.rate_limit` (429, with `retry_after_ms` in
-## `details` when the API sent `Retry-After`), `llm.overloaded` (503, 529), `llm.server` (another 5xx) or
-## `llm.invalid_request`. The message is the API's own when its body has one.
+## `details` when the API sent `Retry-After`), `llm.request_too_large` (413), `llm.overloaded` (503, 529),
+## `llm.server` (another 5xx) or `llm.invalid_request`. The message is the API's own when its body has one.
 def from_status[T](status: Int, headers: List[HTTP.Header], body: Bytes) -> Result[T]
   message = "llm: HTTP #{status}: #{api_message(body)}"
   case status
