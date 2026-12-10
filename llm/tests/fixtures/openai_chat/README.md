@@ -31,6 +31,7 @@ Written by hand, since llama-server does not send them on demand:
 - `exceed_context_size.json`: the 400 body of llama-server when the prompt does not fit
   (`type: "exceed_context_size_error"`, from its source, `server-common.cpp` and `server-context.cpp`).
 - `invalid_request.json`: a 400 that is no refusal for size.
+- `invalid_request_echo.json`: a 400 whose `param` echoes the text `prompt is too long`, as a tool's schema key could.
 - `stream_context_overflow.sse`: one chunk, then the error object of `context_length_exceeded` in the stream.
 - `stream_error.sse`: the first lines of `text.sse`, then an error object in
   the stream, as llama-server sends one when decoding fails.

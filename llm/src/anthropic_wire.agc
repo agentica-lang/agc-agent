@@ -142,11 +142,7 @@ def api_error[T](json: JSON.Value) -> Result[T]
   err = Body.json_at(json, "error").unwrap_or(json)
   kind = Body.text_at(err, "type")
   text = "#{kind} #{Body.text_at(err, "message")}".strip
-  error(
-    "llm: the API failed in the stream: #{text}",
-    kind: Errors.refusal_kind(text).unwrap_or("llm.api"),
-    details: {"type": kind},
-  )
+  error("llm: the API failed in the stream: #{text}", kind: Errors.stream_kind(text), details: {"type": kind})
 end
 
 def ephemeral() -> JSON.Value = JSON.object({"type": JSON.from("ephemeral")})
