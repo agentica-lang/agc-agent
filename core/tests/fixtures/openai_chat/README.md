@@ -39,3 +39,4 @@ The fake LLM of the server tests streams these, in the order a test gives.
   `apply_patch` call as a function, which only the Responses API is offered.
 - `request_too_large.json` and `context_overflow.json` are the bodies of a 413 and of a 400 that a provider answers to a
   request over its limit (the second is `llm/tests/fixtures/openai_chat/context_length_exceeded.json`).
+- `stream_overflow_after_text.sse` streams `Hello`, then a context-overflow error inside the stream.

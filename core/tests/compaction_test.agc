@@ -425,6 +425,50 @@ def test_a_refusal_with_nothing_to_fold_ends_the_turn_with_advice() -> Result[Vo
   end
 end
 
+# A refusal inside the stream after text reached the client is not retried: the answer would be shown twice. One call,
+# an `error` event, no summary.
+def test_a_refusal_after_streamed_text_is_not_retried() -> Result[Void]
+  H.using(H.Setup(replies: ["text.sse", "stream_overflow_after_text.sse", "summary.sse", "text.sse"])) do |h|
+    id = try H.new_session(h)
+    a = try H.subscribe(h, id)
+    _ = try H.send(h, id, "Say hello.")
+    a = try H.until(a, Protocol.EventKind.TurnFinished)
+    _ = try H.send(h, id, "Hi again.")
+    a = try H.until(a, Protocol.EventKind.TurnFinished)
+    H.close(a)
+    try Test.eq(H.stop_reason(a), "error")
+    try Test.eq(failures(a.seen), [LLM.KIND_CONTEXT_OVERFLOW])
+    for _i in 1..2
+      _ = try H.next_request(h)
+    end
+
+    Test.eq(h.fake.seen.recv(0).ok?, false)
+  end
+end
+
+# A summary that fails during the recovery ends the turn without advice to `/compact`, which just failed.
+def test_a_failed_summary_in_the_recovery_does_not_advise_compact() -> Result[Void]
+  replies = ["text.sse", "400:context_overflow.json", "400:bad_request.json", "text.sse"]
+  H.using(H.Setup(replies: replies)) do |h|
+    id = try H.new_session(h)
+    a = try H.subscribe(h, id)
+    _ = try H.send(h, id, "Say hello.")
+    a = try H.until(a, Protocol.EventKind.TurnFinished)
+    _ = try H.send(h, id, "Hi again.")
+    a = try H.until(a, Protocol.EventKind.TurnFinished)
+    H.close(a)
+    failed = errors(a.seen)
+    try Test.eq(failed.map { |f| f.kind }, [Compaction.KIND_FAILED, LLM.KIND_CONTEXT_OVERFLOW])
+    try Test.assert(not failed[1].message.include?("/compact"), "advice: #{failed[1].message}")
+    try Test.assert(failed[1].message.include?("/tree"), "no advice: #{failed[1].message}")
+    for _i in 1..3
+      _ = try H.next_request(h)
+    end
+
+    Test.eq(h.fake.seen.recv(0).ok?, false)
+  end
+end
+
 private
 
 def failures(seen: List[H.Seen]) -> List[String] = errors(seen).map { |f| f.kind }

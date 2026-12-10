@@ -214,7 +214,10 @@ def run(started: Turn) -> Outcome
           end
         end
 
-        turn.link.emit.call(Protocol.Event.Error(Protocol.Failure(kind: e.kind, message: failure_text(turn, e))))
+        turn.link.emit.call(
+          Protocol.Event.Error(Protocol.Failure(kind: e.kind, message: failure_text(turn, e, folded.on))),
+        )
+
         return Outcome(history: messages, reason: Protocol.StopReason.Other("error"))
     end
 
@@ -399,7 +402,7 @@ end
 # The fold after the provider refused the request, whatever the context the last call measured. `just` tells whether
 # a summary replaced the history: it does not when there is nothing to fold, or the summary failed (an `error` event).
 def refolded(turn: Turn, folded: Folded, marks: List[String]) -> Folded
-  return folded if not folded.on
+  return folded.with(just: false) if not folded.on
 
   fold(turn, folded.with(just: false), marks)
 end
@@ -439,12 +442,17 @@ end
 # The provider refused the request as too long, which a fold of the history may cure once.
 def refusal?(e: Error) -> Bool = [LLM.KIND_REQUEST_TOO_LARGE, LLM.KIND_CONTEXT_OVERFLOW].include?(e.kind)
 
-# What a failed call says. A refusal as too long says how to go on. A refusal or a connection that failed on the
+# What a failed call says. A refusal as too long says how to go on, with `/compact` unless a summary failed. A refusal
+# or a connection that failed on the
 # `local` provider, which a session gets when no provider was picked, says so and what to do, and is logged as a
 # warning.
-def failure_text(turn: Turn, e: Error) -> String
+def failure_text(turn: Turn, e: Error, compactable: Bool) -> String
   if refusal?(e)
-    advice = "use /compact to fold the history, /tree to go back before the large message, or start a new session"
+    advice = "use /tree to go back before the large message, or start a new session"
+    if compactable
+      advice = "use /compact to fold the history, /tree to go back before the large message, or start a new session"
+    end
+
     return "#{e.message}; #{advice}"
   end
 
