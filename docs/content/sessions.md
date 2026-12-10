@@ -68,6 +68,6 @@ Past 80 % of the model's context window, the history after the first task become
 - On Anthropic, the history folds only between turns. Past the limit inside a turn, the rest of the turn sends no thinking blocks.
 - A [skill](skills.md) that the folded part had loaded comes back after the summary.
 
-Finn also limits the encoded request body to 1 MiB. If the next request is too large, Finn shortens tool results for that request, even in sessions saved before artifacts existed, and tries again without rerunning tools. It does not silently shorten your messages. If the request still cannot fit, use `/tree` to go back before the large input or start a new session with a shorter input.
+Finn sets no limit of its own on the size of a request; the provider decides. If the provider refuses the next request as too large (HTTP 413), Finn shortens tool results for that request, even in sessions saved before artifacts existed, and tries again without rerunning tools. It does not silently shorten your messages. If the request still cannot fit, use `/tree` to go back before the large input or start a new session with a shorter input.
 
 To stop a turn, see [CLI and TUI](cli.md#stop).

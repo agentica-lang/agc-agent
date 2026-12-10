@@ -400,19 +400,38 @@ def test_model_listing_has_its_own_body_idle_timeout() -> Result[Void]
   end
 end
 
-def test_a_generation_request_over_one_mib_is_refused_locally() -> Result[Void]
-  provider = LLM.openai_chat("http://127.0.0.1:1/v1", KEY, LLM.Options(tries: 1))
-  message = Ev.user("x" * 1_048_576)
-  case LLM.stream(provider, LLM.Request(model: MODEL, messages: [message]))
-    ok(call) ->
-      LLM.cancel(call)
-      error("expected the request body to be refused")
+def test_a_413_is_request_too_large() -> Result[Void]
+  fake = try Fake.start([try Fake.json(413, "openai_chat/request_too_large.json")])
+  result = LLM.stream(provider(fake), LLM.Request(model: MODEL, messages: [Ev.user("Say hello.")]))
+  try Fake.stop(fake)
+  case result
+    ok(_) -> error("expected llm.request_too_large")
     error(e) ->
       try Test.eq(e.kind, LLM.KIND_REQUEST_TOO_LARGE)
-      try Test.eq(e.details.get("limit"), some("1048576"))
-      bytes = try e.details.get("bytes").unwrap_or("0").to_i
-      Test.assert(bytes > 1_048_576, "the error did not report the encoded size")
+      try Test.eq(e.code, some(413))
+      Test.eq(e.message, "llm: HTTP 413: Request too large for this model")
   end
+end
+
+def test_a_body_over_the_transport_cap_is_request_too_large() -> Result[Void]
+  fake = try Fake.start([])
+  result = LLM.stream(provider(fake), LLM.Request(model: MODEL, messages: [Ev.user("x" * 67_108_864)]))
+  try Fake.stop(fake)
+  case result
+    ok(call) ->
+      LLM.cancel(call)
+      error("expected llm.request_too_large")
+    error(e) -> Test.eq(e.kind, LLM.KIND_REQUEST_TOO_LARGE)
+  end
+end
+
+def test_a_request_over_one_mib_is_sent() -> Result[Void]
+  fake = try Fake.start([try Fake.sse("openai_chat/text.sse")])
+  call = try LLM.stream(provider(fake), LLM.Request(model: MODEL, messages: [Ev.user("x" * 2_097_152)]))
+  try LLM.response(call)
+  seen = try Fake.next_request(fake)
+  try Fake.stop(fake)
+  Test.assert(seen.body.size > 2_097_152, "the provider did not get the whole body")
 end
 
 private

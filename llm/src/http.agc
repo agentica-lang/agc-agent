@@ -9,8 +9,6 @@ import Errors from "errors"
 import Types from "types"
 
 ERROR_BODY_BYTES = 65_536
-MAX_REQUEST_BYTES = 1_048_576
-KIND_REQUEST_TOO_LARGE = "llm.request_too_large"
 EVENTS_CAPACITY = 64
 TAIL_WAIT_MS = 250
 POOL_WAIT_MS = 31_536_000_000
@@ -206,14 +204,6 @@ end
 
 def start_stream[S](config: Config, wire: Wire[S], request: Types.Request) -> Result[Api.Stream]
   body = (try wire.body.call(request)).bytes
-  if body.size > MAX_REQUEST_BYTES
-    return error(
-      "llm: the request body exceeds #{MAX_REQUEST_BYTES} bytes",
-      kind: KIND_REQUEST_TOO_LARGE,
-      details: {"bytes": body.size.to_s, "limit": MAX_REQUEST_BYTES.to_s},
-    )
-  end
-
   lease = try acquire(config)
   case Errors.with_retry(retry(config), -> { open(lease, config, wire, body, request.headers) })
     error(e) ->
@@ -444,7 +434,18 @@ end
 def network[T](result: Result[T]) -> Result[T]
   case result
     ok(value) -> ok(value)
+    error(e) if body_refused?(e) -> error("llm: #{e.message}", kind: Errors.KIND_REQUEST_TOO_LARGE, cause: e)
     error(e) -> error("llm: #{e.message}", kind: "llm.network", cause: e)
+  end
+end
+
+# The transport refuses a request body over its own cap (64 MiB) as a 413 before sending it.
+def body_refused?(e: Error) -> Bool
+  return true if e.kind == "http.too_large" and e.code == some(413)
+
+  case e.cause
+    some(cause) -> body_refused?(cause)
+    none -> false
   end
 end
 
