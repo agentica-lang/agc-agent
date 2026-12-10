@@ -24,8 +24,6 @@ import Tools from "../../src/tools/tools"
 import Fake from "fake_llm"
 
 WAIT_MS = 10000
-# The request limit of the fake API, which reads up to 1 MiB: the tests of the request budget stay small.
-REQUEST_LIMIT = 1_048_576
 
 struct Harness
   server: Server.Server
@@ -198,7 +196,7 @@ end
 
 # With `fresh_token`, Anthropic gets that token after a 401.
 def apis(setup: Setup, fake: Fake.Fake, url: String) -> Map[String, Config.ModelApi]
-  options = LLM.Options(timeout_ms: 5000, retry_base_ms: 1, max_request_bytes: REQUEST_LIMIT)
+  options = LLM.Options(timeout_ms: 5000, retry_base_ms: 1)
   all = Offered.apis(url, "test-key", options)
   return all if setup.fresh_token.empty?
 
@@ -228,7 +226,7 @@ def providers(
   end
 
   customs = customs + login_customs(setup, fake)
-  options = LLM.Options(timeout_ms: 5000, retry_base_ms: 1, max_request_bytes: REQUEST_LIMIT)
+  options = LLM.Options(timeout_ms: 5000, retry_base_ms: 1)
   more = Providers.offered(customs, &fake_env, options, keyed)
   for name in more.keys
     all = all.put(name, more[name])

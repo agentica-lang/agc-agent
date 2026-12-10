@@ -25,6 +25,7 @@ Qwen3-0.6B Q4_K_M
 Written by hand, since llama-server does not send them on demand:
 
 - `rate_limited.json`: a 429 body in the OpenAI error shape.
+- `request_too_large.json`: a 413 body in the OpenAI error shape.
 - `stream_error.sse`: the first lines of `text.sse`, then an error object in
   the stream, as llama-server sends one when decoding fails.
 - `tool_calls_no_index.sse`: two whole tool calls with no `index`, as some

@@ -9,8 +9,6 @@ import Errors from "errors"
 import Types from "types"
 
 ERROR_BODY_BYTES = 65_536
-MAX_REQUEST_BYTES = 33_554_432
-KIND_REQUEST_TOO_LARGE = "llm.request_too_large"
 EVENTS_CAPACITY = 64
 TAIL_WAIT_MS = 250
 POOL_WAIT_MS = 31_536_000_000
@@ -33,9 +31,6 @@ struct Options
   retry_max_ms: Int = 30_000
   ## The longest `Retry-After` that is waited for; a longer one gives its error at once.
   retry_after_max_ms: Int = 120_000
-  ## The largest request body that is sent: a larger one is refused before sending (`llm.request_too_large`). The
-  ## provider decides the real limit, so the default is the lowest cap of the providers known (Anthropic's).
-  max_request_bytes: Int = MAX_REQUEST_BYTES
 end
 
 ## The clients of the APIs: HTTP/1.1, and HTTP/2 for an `https://` one, which picks its transport by ALPN. An origin
@@ -209,15 +204,6 @@ end
 
 def start_stream[S](config: Config, wire: Wire[S], request: Types.Request) -> Result[Api.Stream]
   body = (try wire.body.call(request)).bytes
-  limit = config.options.max_request_bytes
-  if body.size > limit
-    return error(
-      "llm: the request body exceeds #{limit} bytes",
-      kind: KIND_REQUEST_TOO_LARGE,
-      details: {"bytes": body.size.to_s, "limit": limit.to_s},
-    )
-  end
-
   lease = try acquire(config)
   case Errors.with_retry(retry(config), -> { open(lease, config, wire, body, request.headers) })
     error(e) ->

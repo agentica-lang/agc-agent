@@ -4,6 +4,7 @@
 import HTTP from "std/http"
 
 MAX_MESSAGE_CHARS = 500
+KIND_REQUEST_TOO_LARGE = "llm.request_too_large"
 ## Kinds worth another try: the request never reached the model, or the API asked to come back.
 RETRYABLE = Set.new(["llm.rate_limit", "llm.overloaded", "llm.server", "llm.network"])
 
@@ -25,6 +26,7 @@ def from_status[T](status: Int, headers: List[HTTP.Header], body: Bytes) -> Resu
   case status
     401, 403 -> error(message, kind: "llm.auth", code: status)
     429 -> error(message, kind: "llm.rate_limit", code: status, details: retry_after(headers))
+    413 -> error(message, kind: KIND_REQUEST_TOO_LARGE, code: status)
     503, 529 -> error(message, kind: "llm.overloaded", code: status)
     _ if status >= 500 -> error(message, kind: "llm.server", code: status)
     _ -> error(message, kind: "llm.invalid_request", code: status)

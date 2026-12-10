@@ -6,6 +6,10 @@ import HTTP from "std/http"
 # The fixtures, from the package folder (`make unit`) or from the repository root.
 FIXTURE_DIRS = ["tests/fixtures", "core/tests/fixtures"]
 WAIT_MS = 5000
+# The fake answers 413, as a provider does, to a request over REQUEST_LIMIT, which it reads whole up to READ_BYTES.
+REQUEST_LIMIT = 1_048_576
+READ_BYTES = 16_777_216
+TOO_LARGE = "{\"error\": {\"message\": \"Request too large\", \"type\": \"invalid_request_error\"}}".bytes
 
 ## One answer of the fake.
 struct Reply
@@ -56,6 +60,7 @@ def start(replies: List[Reply]) -> Result[Fake]
     "127.0.0.1",
     0,
     ->(request, body) { answer(Script(replies: script, seen: seen, left: left, held: held), request, body) },
+    HTTP.ServerOptions(max_body_bytes: READ_BYTES),
   )
 
   ok(Fake(server: server, url: "http://127.0.0.1:#{HTTP.local_port(server)}/v1", seen: seen, left: left, held: held))
@@ -118,7 +123,13 @@ end
 def content_type(value: String) -> HTTP.Header = HTTP.Header(name: "Content-Type", value: value)
 
 def answer(script: Script, request: HTTP.Request, body: HTTP.RequestBody) -> Result[HTTP.Answer]
-  bytes = try HTTP.read_all(body, 1_048_576)
+  bytes = try HTTP.read_all(body, READ_BYTES)
+  if bytes.size > REQUEST_LIMIT
+    return ok(
+      HTTP.Answer.Whole(HTTP.Response(status: 413, headers: [content_type("application/json")], body: TOO_LARGE)),
+    )
+  end
+
   text = try String.from_bytes(bytes)
   try script.seen.send(
     Seen(method: request.method, path: request.path, headers: request.headers, body: text, at_ms: Time.monotonic_ms),
