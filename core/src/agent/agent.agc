@@ -170,6 +170,8 @@ def run(started: Turn) -> Outcome
   stripped = turn.stripped and not folded.just
   rounds: List[String] = []
   tool_rounds = 0
+  refused = false
+  shown: ATS[String, Bool] = ATS.new()
   while tool_rounds < turn.max_rounds
     more = turn.link.take.call(0)
     if not more.empty?
@@ -185,10 +187,11 @@ def run(started: Turn) -> Outcome
     end
 
     current = turn
+    shown.put(SHOWN, false)
     renewal = with_token(
       turn.provider,
       turn.refresh,
-      ->(p: LLM.Provider) { call_model(current.with(provider: p), asked) },
+      ->(p: LLM.Provider) { call_model(current.with(provider: p), asked, shown) },
     )
 
     turn = renewed(turn, renewal.fresh)
@@ -199,7 +202,22 @@ def run(started: Turn) -> Outcome
     case called
       ok(_) -> nil
       error(e) ->
-        turn.link.emit.call(Protocol.Event.Error(Protocol.Failure(kind: e.kind, message: failure_text(turn, e))))
+        if refusal?(e) and not refused and not shown.get(SHOWN).unwrap_or(false)
+          refused = true
+          folded = refolded(turn, folded.with(messages: messages), marks)
+          turn = renewed(turn, folded.fresh)
+          folded = folded.with(fresh: none)
+          if folded.just
+            messages = folded.messages
+            stripped = false
+            next
+          end
+        end
+
+        turn.link.emit.call(
+          Protocol.Event.Error(Protocol.Failure(kind: e.kind, message: failure_text(turn, e, folded.on))),
+        )
+
         return Outcome(history: messages, reason: Protocol.StopReason.Other("error"))
     end
 
@@ -303,6 +321,8 @@ end
 
 private
 
+# The key of the flag that tells whether a call streamed text to the client: a refusal after that is not retried.
+SHOWN = "shown"
 LOCAL_HOSTS = ["http://127.0.0.1:", "http://localhost:", "http://[::1]:", "http://0.0.0.0:"]
 
 EMPTY = LLM.Response(
@@ -376,6 +396,18 @@ def compacted(turn: Turn, context: Int, folded: Folded, marks: List[String]) -> 
     return folded.with(on: false, just: false)
   end
 
+  fold(turn, folded, marks)
+end
+
+# The fold after the provider refused the request, whatever the context the last call measured. `just` tells whether
+# a summary replaced the history: it does not when there is nothing to fold, or the summary failed (an `error` event).
+def refolded(turn: Turn, folded: Folded, marks: List[String]) -> Folded
+  return folded.with(just: false) if not folded.on
+
+  fold(turn, folded.with(just: false), marks)
+end
+
+def fold(turn: Turn, folded: Folded, marks: List[String]) -> Folded
   for span in option_list(Compaction.span(folded.messages))
     renewal = with_token(
       turn.compaction.provider.unwrap_or(turn.provider),
@@ -407,11 +439,21 @@ def compacted(turn: Turn, context: Int, folded: Folded, marks: List[String]) -> 
   folded
 end
 
-# What a failed call says. A refusal or a connection that failed on the `local` provider, which a session gets when no
-# provider was picked, says so and what to do, and is logged as a warning.
-def failure_text(turn: Turn, e: Error) -> String
-  if e.kind == LLM.KIND_REQUEST_TOO_LARGE
-    return "#{e.message}; use /tree to go back before the large message, or start a new session with a shorter input"
+# The provider refused the request as too long, which a fold of the history may cure once.
+def refusal?(e: Error) -> Bool = [LLM.KIND_REQUEST_TOO_LARGE, LLM.KIND_CONTEXT_OVERFLOW].include?(e.kind)
+
+# What a failed call says. A refusal as too long says how to go on, with `/compact` unless a summary failed. A refusal
+# or a connection that failed on the
+# `local` provider, which a session gets when no provider was picked, says so and what to do, and is logged as a
+# warning.
+def failure_text(turn: Turn, e: Error, compactable: Bool) -> String
+  if refusal?(e)
+    advice = "use /tree to go back before the large message, or start a new session"
+    if compactable
+      advice = "use /compact to fold the history, /tree to go back before the large message, or start a new session"
+    end
+
+    return "#{e.message}; #{advice}"
   end
 
   return e.message if not turn.source.start_with?("local/")
@@ -466,7 +508,7 @@ def unauthorized?[T](result: Result[T]) -> Bool
   end
 end
 
-def call_model(turn: Turn, messages: List[LLM.Message]) -> Result[LLM.Response]
+def call_model(turn: Turn, messages: List[LLM.Message], shown: ATS[String, Bool]) -> Result[LLM.Response]
   tools = offered(turn).map { |t| LLM.Tool(name: t.name, description: t.description, input_schema: t.input_schema) }
   history = messages
   if turn.provider.name != RESPONSES
@@ -503,8 +545,10 @@ def call_model(turn: Turn, messages: List[LLM.Message]) -> Result[LLM.Response]
 
     case event
       ok(LLM.Event.TextDelta(piece)) ->
+        shown.put(SHOWN, true)
         turn.link.emit.call(Protocol.Event.TextDelta(Protocol.TextDelta(text: piece.text)))
       ok(LLM.Event.ThinkingDelta(piece)) ->
+        shown.put(SHOWN, true)
         turn.link.emit.call(Protocol.Event.ThinkingDelta(Protocol.ThinkingDelta(text: piece.text)))
       ok(_) -> next
       error(_) -> break if stream.events.closed?
