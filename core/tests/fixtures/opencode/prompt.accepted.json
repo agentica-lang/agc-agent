@@ -1,0 +1,14 @@
+{
+  "data": {
+    "id": "msg_fixture0000000000000000000",
+    "sessionID": "ses_fixture0000000000000000000",
+    "time": {
+      "created": 1700000000000
+    },
+    "type": "user",
+    "payload": {
+      "text": "hello"
+    },
+    "delivery": "steer"
+  }
+}
