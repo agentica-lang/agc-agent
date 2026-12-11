@@ -34,6 +34,7 @@ struct Harness
   data_dir: String
   url: String
   token: String
+  compat_url: String
   providers: Map[String, Config.Provider]
   provider: String
 end
@@ -136,6 +137,9 @@ struct Setup
   max_rounds: Optional[Int] = none
   ## Variables of the server's environment, over the fake one.
   env: Map[String, String] = {}
+  ## The OpenCode compat listener: an empty password keeps it off, and the server binds no compat port.
+  compat_password: String = ""
+  compat_cors: List[String] = []
   ## How long a turn waits for a catalog that still loads.
   catalog_wait_ms: Int = 1500
   ## Skills: the home folder is `home` under the test's folder, and the folders of `trust` (under the test's folder;
@@ -316,6 +320,14 @@ def placed(reply: Fake.Reply, base: String) -> Fake.Reply
   end
 end
 
+def compat_password_of(setup: Setup) -> Optional[String]
+  if setup.compat_password.empty?
+    none
+  else
+    some(setup.compat_password)
+  end
+end
+
 def start(setup: Setup, base: String, fake: Fake.Fake) -> Result[Harness]
   work = "#{base}/work"
   try Dir.mkdir(work)
@@ -387,9 +399,17 @@ def start(setup: Setup, base: String, fake: Fake.Fake) -> Result[Harness]
     trusted: skills_trusted(setup, base),
     files_command: setup.files_command,
     confine_files: setup.confine,
+    compat_password: compat_password_of(setup),
+    compat_port: 0,
+    compat_cors: setup.compat_cors,
   )
 
   server = try Server.start(options)
+  compat_url = ""
+  if server.compat_port > 0
+    compat_url = "http://127.0.0.1:#{server.compat_port}"
+  end
+
   ok(
     Harness(
       server: server,
@@ -400,6 +420,7 @@ def start(setup: Setup, base: String, fake: Fake.Fake) -> Result[Harness]
       data_dir: options.data_dir,
       url: "http://127.0.0.1:#{server.port}",
       token: server.token,
+      compat_url: compat_url,
       providers: options.providers,
       provider: options.provider,
     ),

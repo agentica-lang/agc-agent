@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- With `FINN_COMPAT_PASSWORD` set, the server also opens an opt-in listener compatible with the OpenCode app (`FINN_COMPAT_PORT`, default 4096; `FINN_COMPAT_HOST`): Basic auth with user `opencode` answers `GET /api/info` and OpenCode-shaped errors for the rest of `/api/*` for now. Without the password nothing changes.
 - When the provider refuses a request as too long (HTTP 413, or its context-overflow error), Finn folds the history into a summary and asks again, once per turn, so a long session goes on without `/compact`; if the second request is refused too, or there is nothing to fold, the turn ends with an error that suggests `/compact` or `/tree`. A refusal after text was streamed is not retried.
 - **Breaking:** Finn needs Agentica 0.42.1 or later: 0.42 gives an actor message an `Actor.Reply` in place of a `Channel`, and Finn moves to `http-client` 0.9.0, `mcp` 0.5.0 and `web-fetch` 0.5.0, which follow it. Nothing else changes for the user.
 - In `finn` (TUI), the transcript no longer jumps to the end while the answer streams if you scrolled up: the view stays on its rows and follows the stream only at the end. A `↓ new messages` button shows over the last row while the view is above the end, and a click on it, or End on an empty prompt, goes back to the end and follows again; Home goes to the first row. The wheel and PgUp no longer scroll past the first row.

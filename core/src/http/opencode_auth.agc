@@ -107,7 +107,7 @@ end
 
 def without_padding(text: String) -> String
   trimmed = text
-  while trimmed.ends_with?("=")
+  while trimmed.end_with?("=")
     trimmed = trimmed.slice(0, trimmed.length - 1)
   end
 
