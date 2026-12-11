@@ -101,6 +101,12 @@ struct Options
   ## A test seam: makes the diff of each tool call (see `Tools.Context.diff`).
   diff: Optional[Fn[String, JSON.Value, String]] = none
   port: Int = 0
+  ## The OpenCode-compatible listener: none (`FINN_COMPAT_PASSWORD` unset) keeps it off; when set, a second
+  ## server listens on `compat_host:compat_port` with Basic auth (user `opencode`) for the OpenCode app.
+  compat_password: Optional[String] = none
+  compat_host: String = "127.0.0.1"
+  compat_port: Int = 4096
+  compat_cors: List[String] = []
   keep_events: Int = 1000
   approval_timeout_ms: Int = 90000
   ## How long a stop of the server waits for the running turns before it cancels them.
@@ -403,6 +409,10 @@ def from_env_with(
       live: some(live),
       provider_pinned: provider_pinned?(read),
       model_pinned: set(read, "FINN_MODEL").some?,
+      compat_password: set(read, "FINN_COMPAT_PASSWORD"),
+      compat_host: set(read, "FINN_COMPAT_HOST").unwrap_or("127.0.0.1"),
+      compat_port: try compat_port(read),
+      compat_cors: compat_cors(read),
     ),
   )
 end
@@ -1011,6 +1021,30 @@ def drain_ms(read: Fn[String, Result[String]]) -> Result[Int]
   end
 
   ok(60000)
+end
+
+def compat_port(read: Fn[String, Result[String]]) -> Result[Int]
+  for text in option_list(set(read, "FINN_COMPAT_PORT"))
+    case text.to_i
+      ok(port) if port >= 0 and port <= 65535 -> return ok(port)
+      _ -> return error("FINN_COMPAT_PORT must be a port number, not #{text.inspect}")
+    end
+  end
+
+  ok(4096)
+end
+
+def compat_cors(read: Fn[String, Result[String]]) -> List[String]
+  origins: List[String] = []
+  for text in option_list(set(read, "FINN_COMPAT_CORS"))
+    for origin in text.split(",")
+      if not origin.empty?
+        origins = origins.push(origin)
+      end
+    end
+  end
+
+  origins
 end
 
 def context_window(read: Fn[String, Result[String]]) -> Result[Optional[Int]] = tokens_of(read, "FINN_CONTEXT_WINDOW")
