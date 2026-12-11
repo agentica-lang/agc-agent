@@ -10,6 +10,12 @@ MSG_PREFIX = "msg_"
 PRT_PREFIX = "prt_"
 PRJ_PREFIX = "prj_"
 
+## One encoded message and its OpenCode type (`user` or `assistant`), for filtering and paging by the routes.
+struct EncodedMessage
+  kind: String
+  text: String
+end
+
 ## The OpenCode id of a Finn session; already-prefixed ids pass through.
 def session_id(finn_id: String) -> String
   return finn_id if finn_id.start_with?(SES_PREFIX)
@@ -96,8 +102,8 @@ def encode_messages(
   model_ref_id: String,
   provider_id: String,
   fallback_ms: Int,
-) -> List[String]
-  encoded: List[String] = []
+) -> List[EncodedMessage]
+  encoded: List[EncodedMessage] = []
   parts: List[String] = []
   assistant_at = 0
   finish: Optional[String] = none
@@ -158,8 +164,12 @@ def encode_messages(
   encoded
 end
 
-def encode_user(id: String, text: String, created_ms: Int) -> String
-  "{\"id\":#{Wire.quoted(id)},\"time\":{\"created\":#{created_ms}},\"type\":\"user\",\"text\":#{Wire.quoted(text)}}"
+def encode_user(id: String, text: String, created_ms: Int) -> EncodedMessage
+  body = (
+    "{\"id\":#{Wire.quoted(id)},\"time\":{\"created\":#{created_ms}},\"type\":\"user\",\"text\":#{Wire.quoted(text)}}"
+  )
+
+  EncodedMessage(kind: "user", text: body)
 end
 
 def encode_assistant(
@@ -170,7 +180,7 @@ def encode_assistant(
   parts: List[String],
   finish: Optional[String],
   fallback_ms: Int,
-) -> String
+) -> EncodedMessage
   finish_text = ""
   case finish
     some(reason) -> finish_text = ",\"finish\":#{Wire.quoted(reason)}"
@@ -180,7 +190,7 @@ def encode_assistant(
   model = Wire.encode_model_ref(model_ref_id, provider_id)
   head = "{\"id\":#{Wire.quoted(id)},\"time\":{\"created\":#{fallback_ms}},\"type\":\"assistant\""
   head = "#{head},\"agent\":#{Wire.quoted(agent)},\"model\":#{model},\"content\":[#{parts.join(",")}]"
-  "#{head}#{finish_text}}"
+  EncodedMessage(kind: "assistant", text: "#{head}#{finish_text}}")
 end
 
 def encode_part(item: Protocol.Message, id: String, fallback_ms: Int) -> String

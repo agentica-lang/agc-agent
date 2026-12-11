@@ -48,8 +48,12 @@ end
 
 def encode_session_list(infos: List[Types.SessionInfo], previous: Optional[String], next: Optional[String]) -> String
   encoded = infos.map { |info| encode_session_info(info) }.join(",")
-  cursor = "{\"previous\":#{cursor_text(previous)},\"next\":#{cursor_text(next)}}"
-  "{\"data\":[#{encoded}],\"cursor\":#{cursor}}"
+  "{\"data\":[#{encoded}],\"cursor\":#{encode_cursor(previous, next)}}"
+end
+
+## The `{previous, next}` cursor object of a paged list; each side is an opaque string or null.
+def encode_cursor(previous: Optional[String], next: Optional[String]) -> String
+  "{\"previous\":#{cursor_text(previous)},\"next\":#{cursor_text(next)}}"
 end
 
 ## A model reference (`Model.Ref`): `id` is `provider/model`, as the app sends it back.
