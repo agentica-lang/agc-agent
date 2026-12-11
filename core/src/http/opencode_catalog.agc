@@ -1,6 +1,7 @@
 ## Synthesis of the OpenCode catalog reads from Finn's own: providers and models from `ProviderList`,
 ## the one `build` agent, and location/project/config shapes. Pure records in, `Types` out.
 
+import Config from "../config/config"
 import Protocol from "pkg/protocol/protocol"
 import Types from "opencode_types"
 import OpencodeSessions from "opencode_sessions"
@@ -13,7 +14,10 @@ def models(providers: List[Protocol.ProviderInfo]) -> List[Types.ModelInfo]
   all: List[Types.ModelInfo] = []
   for provider in providers
     for model in provider.models
-      all = all.push(model_info(provider.name, model))
+      # `default` is Finn's sentinel for "no model chosen", resolved when a session runs; never offer it.
+      if model != Config.DEFAULT_MODEL
+        all = all.push(model_info(provider.name, model))
+      end
     end
   end
 
@@ -33,14 +37,22 @@ end
 
 ## The default model: the first model of the provider a session names none for, else the first offered.
 def default_model(list: Protocol.ProviderList) -> Optional[Types.ModelInfo]
-  for provider in list.providers
-    if provider.name == list.provider and not provider.models.empty?
-      return some(model_info(provider.name, provider.models[0]))
-    end
+  all = models(list.providers)
+  for model in all
+    return some(model) if model.provider_id == list.provider
   end
 
-  for provider in list.providers
-    return some(model_info(provider.name, provider.models[0])) if not provider.models.empty?
+  if all.empty?
+    none
+  else
+    some(all[0])
+  end
+end
+
+## The listed model of this name, if the catalog offers it.
+def model_named(list: Protocol.ProviderList, name: String) -> Optional[Types.ModelInfo]
+  for model in models(list.providers)
+    return some(model) if model.model_id == name
   end
 
   none

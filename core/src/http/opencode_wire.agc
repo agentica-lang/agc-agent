@@ -22,20 +22,15 @@ end
 def encode_error(tag: String, message: String) -> String = "{\"_tag\":#{quoted(tag)},\"message\":#{quoted(message)}}"
 
 def quoted(text: String) -> String
-  escaped = ""
-  for index in (0...text.length).to_a
-    escaped = "#{escaped}#{escaped_char(text.slice(index, 1))}"
-  end
-
+  escaped = (0...text.length).to_a.map { |i| escaped_char(text.slice(i, 1)) }.join("")
   "\"#{escaped}\""
 end
 
 def encode_session_info(info: Types.SessionInfo) -> String
   model = "{\"id\":#{quoted(info.model_id)},\"providerID\":#{quoted(info.provider_id)}}"
   tokens = "{\"input\":#{info.tokens_input},\"output\":#{info.tokens_output},"
-  tokens = (
-    "#{tokens}\"reasoning\":#{info.tokens_reasoning},\"cache\":{\"read\":#{info.cache_read},\"write\":#{info.cache_write}}}"
-  )
+  cache = "{\"read\":#{info.cache_read},\"write\":#{info.cache_write}}"
+  tokens = "#{tokens}\"reasoning\":#{info.tokens_reasoning},\"cache\":#{cache}}"
 
   time = "{\"created\":#{info.created_ms},\"updated\":#{info.updated_ms}"
   time = "#{time}#{opt_int_field("busy", info.busy_ms)}#{opt_int_field("idle", info.idle_ms)}}"
@@ -80,7 +75,7 @@ end
 
 def encode_project(project: Types.ProjectInfo) -> String
   time = "{\"created\":#{project.created_ms},\"updated\":#{project.updated_ms}"
-  time = "#{time}#{opt_int_field("active", project.active_ms)}}"
+  time = "#{time},\"active\":#{project.active_ms}}"
   base = "{\"id\":#{quoted(project.id)},\"canonical\":#{quoted(project.canonical)},\"vcs\":#{quoted(project.vcs)}"
   base = "#{base}#{opt_string_field("name", project.name)},\"time\":#{time},\"sandboxes\":[]}"
   base
@@ -106,9 +101,8 @@ def encode_model(model: Types.ModelInfo) -> String
   outputs = model.output_modalities.map { |each| quoted(each) }.join(",")
   caps = "{\"tools\":#{bool_text(model.tools)},\"input\":[#{inputs}],\"output\":[#{outputs}]"
   caps = "#{caps},\"temperature\":#{bool_text(model.temperature)}}"
-  cost = (
-    "[{\"input\":#{model.cost_input},\"output\":#{model.cost_output},\"cache\":{\"read\":#{model.cache_read_cost},\"write\":#{model.cache_write_cost}}}]"
-  )
+  cache_cost = "{\"read\":#{model.cache_read_cost},\"write\":#{model.cache_write_cost}}"
+  cost = "[{\"input\":#{model.cost_input},\"output\":#{model.cost_output},\"cache\":#{cache_cost}}]"
 
   head = (
     "{\"id\":#{quoted(model.id)},\"modelID\":#{quoted(model.model_id)},\"providerID\":#{quoted(model.provider_id)}"
@@ -116,9 +110,8 @@ def encode_model(model: Types.ModelInfo) -> String
 
   head = "#{head},\"name\":#{quoted(model.name)},\"capabilities\":#{caps},\"variants\":[]"
   tail = ",\"time\":{\"released\":#{model.released_ms}},\"cost\":#{cost},\"status\":#{quoted(model.status)}"
-  tail = (
-    "#{tail},\"enabled\":#{bool_text(model.enabled)},\"limit\":{\"context\":#{model.context},\"output\":#{model.output_limit}}}"
-  )
+  limit = "{\"context\":#{model.context},\"output\":#{model.output_limit}}"
+  tail = "#{tail},\"enabled\":#{bool_text(model.enabled)},\"limit\":#{limit}}"
 
   "#{head}#{tail}"
 end
@@ -133,9 +126,8 @@ def encode_agent(agent: Types.AgentInfo) -> String
     "{\"action\":#{quoted(rule.action)},\"resource\":#{quoted(rule.resource)},\"effect\":#{quoted(rule.effect)}}"
   end
 
-  base = (
-    "{\"id\":#{quoted(agent.id)},\"name\":#{quoted(agent.name)},\"request\":{\"settings\":{},\"headers\":{},\"body\":{}}"
-  )
+  request = "{\"settings\":{},\"headers\":{},\"body\":{}}"
+  base = "{\"id\":#{quoted(agent.id)},\"name\":#{quoted(agent.name)},\"request\":#{request}"
 
   base = "#{base}#{opt_string_field("description", agent.description)},\"mode\":#{quoted(agent.mode)}"
   "#{base},\"hidden\":#{bool_text(agent.hidden)},\"permissions\":[#{rules.join(",")}]}"

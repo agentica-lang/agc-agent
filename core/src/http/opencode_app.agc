@@ -15,6 +15,19 @@ import Wire from "opencode_wire"
 
 CHALLENGE = "Basic realm=\"Secure Area\""
 UNAUTHORIZED_MESSAGE = "Authentication required"
+MESSAGE_TYPES = [
+  "agent-switched",
+  "model-switched",
+  "location-switched",
+  "user",
+  "synthetic",
+  "system",
+  "skill",
+  "shell",
+  "assistant",
+  "compaction",
+  "idle",
+]
 
 ## The routes: cross-site refusal, preflight and the password in `guard` (before), the CORS headers on
 ## every answer in `cors_headers` (after, which also runs for halted and 404 answers), then `/api/info`
@@ -206,8 +219,8 @@ def messages_answer(sessions: Sessions.Sessions, conn: Bond.Conn, snapshot: Prot
   limit_text = query_text(conn, "limit")
   if not limit_text.empty?
     case limit_text.to_i
-      ok(parsed) if parsed > 0 -> limit = parsed
-      _ -> return invalid_request(conn, "limit must be a positive number", "limit")
+      ok(parsed) if parsed > 0 and parsed <= 200 -> limit = parsed
+      _ -> return invalid_request(conn, "limit must be a number from 1 to 200", "limit")
     end
   end
 
@@ -227,39 +240,61 @@ def messages_answer(sessions: Sessions.Sessions, conn: Bond.Conn, snapshot: Prot
 
   return invalid_request(conn, "order must be asc or desc", "order") if state.order != "asc" and state.order != "desc"
 
+  if not state.kind.empty? and not MESSAGE_TYPES.include?(state.kind)
+    return invalid_request(conn, "type is not a message type", "type")
+  end
+
   provider = Translate.provider_of(snapshot.provider, snapshot.api)
   fallback_ms = updated_s_of(sessions, snapshot.id) * 1000
   # The catalog offers only `build` in this phase, so messages name it whatever Finn profile the session has.
-  records = Translate.encode_messages(snapshot.history, 0, snapshot.id, "build", snapshot.model, provider, fallback_ms)
-
-  filtered = filter_records(records, state.kind)
+  groups = Translate.groups_of(snapshot.history, 0)
+  filtered = filter_groups(groups, state.kind)
   ordered = filtered
   if state.order != "asc"
     ordered = reverse_of(filtered)
   end
 
-  page = page_of(ordered, state.start, limit).map { |record| record.text }
+  page_groups = page_of(ordered, state.start, limit)
+  page = page_groups.map { |group|
+    Translate.encode_group(group, snapshot.id, "build", snapshot.model, provider, fallback_ms).text
+  }
+
   previous = messages_cursor_at(state, previous_start(state.start, limit))
   next = messages_cursor_at(state, next_start(state.start, limit, ordered.size))
   json(conn, 200, "{\"data\":[#{page.join(",")}],\"cursor\":#{Wire.encode_cursor(previous, next)}}")
 end
 
 def list_models(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.Conn]
-  directory = directory_or_first(sessions, conn)
+  directory = directory_or_cwd(conn)
   models = Catalog.models(Sessions.providers(sessions).providers)
   ok(json(conn, 200, Wire.encode_model_list(directory, models)))
 end
 
 def default_model(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.Conn]
-  directory = directory_or_first(sessions, conn)
-  case Catalog.default_model(Sessions.providers(sessions))
+  directory = directory_or_cwd(conn)
+  list = Sessions.providers(sessions)
+  named = Catalog.model_named(list, Sessions.default_model(sessions.options, list.provider, api_of(list)))
+  case named
+    some(model) -> return ok(json(conn, 200, Wire.encode_location_response(directory, Wire.encode_model(model))))
+    none -> nil
+  end
+
+  case Catalog.default_model(list)
     some(model) -> ok(json(conn, 200, Wire.encode_location_response(directory, Wire.encode_model(model))))
     none -> ok(json(conn, 200, "{\"location\":{\"directory\":#{Wire.quoted(directory)}}}"))
   end
 end
 
+def api_of(list: Protocol.ProviderList) -> String
+  for provider in list.providers
+    return provider.api if provider.name == list.provider
+  end
+
+  ""
+end
+
 def list_providers(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.Conn]
-  directory = directory_or_first(sessions, conn)
+  directory = directory_or_cwd(conn)
   providers = Catalog.providers(Sessions.providers(sessions))
   ok(json(conn, 200, Wire.encode_provider_list(directory, providers)))
 end
@@ -268,7 +303,7 @@ def get_provider(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.Co
   id = try Bond.param(conn, "providerID")
   for provider in Catalog.providers(Sessions.providers(sessions))
     if provider.id == id
-      directory = directory_or_first(sessions, conn)
+      directory = directory_or_cwd(conn)
       return ok(json(conn, 200, Wire.encode_location_response(directory, Wire.encode_provider(provider))))
     end
   end
@@ -279,7 +314,7 @@ def get_provider(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.Co
 end
 
 def list_agents(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.Conn]
-  directory = directory_or_first(sessions, conn)
+  directory = directory_or_cwd(conn)
   ok(json(conn, 200, Wire.encode_agent_list(directory, [Catalog.agent()])))
 end
 
@@ -287,7 +322,7 @@ def get_agent(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.Conn]
   id = try Bond.param(conn, "agentID")
   case Catalog.agent_by_id(id)
     some(agent) ->
-      directory = directory_or_first(sessions, conn)
+      directory = directory_or_cwd(conn)
       ok(json(conn, 200, Wire.encode_location_response(directory, Wire.encode_agent(agent))))
 
     none ->
@@ -298,7 +333,7 @@ def get_agent(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.Conn]
 end
 
 def get_location(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.Conn]
-  directory = directory_or_first(sessions, conn)
+  directory = directory_or_cwd(conn)
   ok(json(conn, 200, Wire.encode_location(Catalog.location(directory))))
 end
 
@@ -396,9 +431,16 @@ def session_error(conn: Bond.Conn, oc_id: String, e: Error) -> Bond.Conn
     return json(conn, 503, Wire.encode_error("ServiceUnavailableError", "the session is not available yet"))
   end
 
-  message = "no such session: #{oc_id}"
-  body = "{\"_tag\":\"SessionNotFoundError\",\"sessionID\":#{Wire.quoted(oc_id)},\"message\":#{Wire.quoted(message)}}"
-  json(conn, 404, body)
+  if e.kind == Protocol.KIND_SESSION_NOT_FOUND
+    message = "no such session: #{oc_id}"
+    body = (
+      "{\"_tag\":\"SessionNotFoundError\",\"sessionID\":#{Wire.quoted(oc_id)},\"message\":#{Wire.quoted(message)}}"
+    )
+
+    return json(conn, 404, body)
+  end
+
+  unknown_error(conn)
 end
 
 def unknown_error(conn: Bond.Conn) -> Bond.Conn = json(conn, 500, Wire.encode_error("UnknownError", "internal error"))
@@ -440,24 +482,11 @@ def directory_of(conn: Bond.Conn) -> String
   end
 end
 
-def directory_or_first(sessions: Sessions.Sessions, conn: Bond.Conn) -> String
+def directory_or_cwd(conn: Bond.Conn) -> String
   directory = directory_of(conn)
   return directory if not directory.empty?
 
-  first_cwd(sessions)
-end
-
-def first_cwd(sessions: Sessions.Sessions) -> String
-  case Sessions.list(sessions)
-    ok(summaries) ->
-      for summary in summaries
-        return summary.cwd
-      end
-
-      "/"
-
-    error(_) -> "/"
-  end
+  Path.cwd().unwrap_or("/")
 end
 
 def updated_s_of(sessions: Sessions.Sessions, finn_id: String) -> Int
@@ -587,13 +616,13 @@ def reverse_of[T](items: List[T]) -> List[T]
   reversed
 end
 
-def filter_records(records: List[Translate.EncodedMessage], kind: String) -> List[Translate.EncodedMessage]
-  return records if kind.empty?
+def filter_groups(groups: List[Translate.MessageGroup], kind: String) -> List[Translate.MessageGroup]
+  return groups if kind.empty?
 
-  filtered: List[Translate.EncodedMessage] = []
-  for record in records
-    if record.kind == kind
-      filtered = filtered.push(record)
+  filtered: List[Translate.MessageGroup] = []
+  for group in groups
+    if group.kind == kind
+      filtered = filtered.push(group)
     end
   end
 

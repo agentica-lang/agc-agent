@@ -16,6 +16,14 @@ struct EncodedMessage
   text: String
 end
 
+## One turn's worth of history items before encoding: grouping first lets a page encode only its slice.
+struct MessageGroup
+  kind: String
+  first_index: Int
+  items: List[Protocol.Message]
+  finish: Optional[Protocol.StopReason] = none
+end
+
 ## The OpenCode id of a Finn session; already-prefixed ids pass through.
 def session_id(finn_id: String) -> String
   return finn_id if finn_id.start_with?(SES_PREFIX)
@@ -87,6 +95,79 @@ end
 ## into one message whose content holds text, reasoning and tool parts in order. `first_index` is the
 ## slice's offset in the whole history, so ids stay stable across pages. Times are the fallback given:
 ## Finn's history items carry none.
+def groups_of(history: List[Protocol.Message], first_index: Int) -> List[MessageGroup]
+  groups: List[MessageGroup] = []
+  kind = ""
+  first_at = 0
+  items: List[Protocol.Message] = []
+  finish: Optional[Protocol.StopReason] = none
+  position = 0
+  while position < history.size
+    item = history[position]
+    absolute = first_index + position
+    if item.role == Protocol.Role.User
+      if not items.empty? or finish.some?
+        groups = groups.push(MessageGroup(kind: kind, first_index: first_at, items: items, finish: finish))
+        items = []
+        finish = none
+      end
+
+      groups = groups.push(MessageGroup(kind: "user", first_index: absolute, items: [item]))
+    else
+      if items.empty? and finish.none?
+        kind = "assistant"
+        first_at = absolute
+      end
+
+      case item.stop
+        some(finished) -> finish = some(finished.stop_reason)
+        none -> items = items.push(item)
+      end
+    end
+
+    position = position + 1
+  end
+
+  if not items.empty? or finish.some?
+    groups = groups.push(MessageGroup(kind: kind, first_index: first_at, items: items, finish: finish))
+  end
+
+  groups
+end
+
+def encode_group(
+  group: MessageGroup,
+  session_key: String,
+  agent: String,
+  model_ref_id: String,
+  provider_id: String,
+  fallback_ms: Int,
+) -> EncodedMessage
+  if group.kind == "user"
+    return encode_user(message_id(session_key, group.first_index), group.items[0].text, fallback_ms)
+  end
+
+  parts: List[String] = []
+  position = 0
+  while position < group.items.size
+    item = group.items[position]
+    parts = parts.push(encode_part(item, part_id(session_key, group.first_index + position), fallback_ms))
+    position = position + 1
+  end
+
+  finish_text = ""
+  case group.finish
+    some(reason) -> finish_text = ",\"finish\":#{Wire.quoted(finish_of(reason))}"
+    none -> nil
+  end
+
+  model = Wire.encode_model_ref(model_ref_id, provider_id)
+  id = message_id(session_key, group.first_index)
+  head = "{\"id\":#{Wire.quoted(id)},\"time\":{\"created\":#{fallback_ms}},\"type\":\"assistant\""
+  head = "#{head},\"agent\":#{Wire.quoted(agent)},\"model\":#{model},\"content\":[#{parts.join(",")}]"
+  EncodedMessage(kind: "assistant", text: "#{head}#{finish_text}}")
+end
+
 def encode_messages(
   history: List[Protocol.Message],
   first_index: Int,
@@ -96,64 +177,9 @@ def encode_messages(
   provider_id: String,
   fallback_ms: Int,
 ) -> List[EncodedMessage]
-  encoded: List[EncodedMessage] = []
-  parts: List[String] = []
-  assistant_at = 0
-  finish: Optional[String] = none
-  open_assistant = false
-  position = 0
-  while position < history.size
-    item = history[position]
-    absolute = first_index + position
-    if item.role == Protocol.Role.User
-      if open_assistant
-        finished = encode_assistant(
-          message_id(session_key, assistant_at),
-          agent,
-          model_ref_id,
-          provider_id,
-          parts,
-          finish,
-          fallback_ms,
-        )
-
-        encoded = encoded.push(finished)
-        parts = []
-        finish = none
-        open_assistant = false
-      end
-
-      encoded = encoded.push(encode_user(message_id(session_key, absolute), item.text, fallback_ms))
-    else
-      if not open_assistant
-        open_assistant = true
-        assistant_at = absolute
-      end
-
-      case item.stop
-        some(finished) -> finish = some(finish_of(finished.stop_reason))
-        none -> parts = parts.push(encode_part(item, part_id(session_key, absolute), fallback_ms))
-      end
-    end
-
-    position = position + 1
+  groups_of(history, first_index).map do |group|
+    encode_group(group, session_key, agent, model_ref_id, provider_id, fallback_ms)
   end
-
-  if open_assistant
-    finished = encode_assistant(
-      message_id(session_key, assistant_at),
-      agent,
-      model_ref_id,
-      provider_id,
-      parts,
-      finish,
-      fallback_ms,
-    )
-
-    encoded = encoded.push(finished)
-  end
-
-  encoded
 end
 
 def encode_user(id: String, text: String, created_ms: Int) -> EncodedMessage
@@ -164,27 +190,6 @@ def encode_user(id: String, text: String, created_ms: Int) -> EncodedMessage
   EncodedMessage(kind: "user", text: body)
 end
 
-def encode_assistant(
-  id: String,
-  agent: String,
-  model_ref_id: String,
-  provider_id: String,
-  parts: List[String],
-  finish: Optional[String],
-  fallback_ms: Int,
-) -> EncodedMessage
-  finish_text = ""
-  case finish
-    some(reason) -> finish_text = ",\"finish\":#{Wire.quoted(reason)}"
-    none -> nil
-  end
-
-  model = Wire.encode_model_ref(model_ref_id, provider_id)
-  head = "{\"id\":#{Wire.quoted(id)},\"time\":{\"created\":#{fallback_ms}},\"type\":\"assistant\""
-  head = "#{head},\"agent\":#{Wire.quoted(agent)},\"model\":#{model},\"content\":[#{parts.join(",")}]"
-  EncodedMessage(kind: "assistant", text: "#{head}#{finish_text}}")
-end
-
 def encode_part(item: Protocol.Message, id: String, fallback_ms: Int) -> String
   case item.tool
     some(tool) -> return encode_tool_part(item, tool, id, fallback_ms)
@@ -192,9 +197,8 @@ def encode_part(item: Protocol.Message, id: String, fallback_ms: Int) -> String
   end
 
   if item.thinking
-    return (
-      "{\"type\":\"reasoning\",\"id\":#{Wire.quoted(id)},\"text\":#{Wire.quoted(item.text)},\"time\":{\"created\":#{fallback_ms}}}"
-    )
+    time = "\"time\":{\"created\":#{fallback_ms}}"
+    return "{\"type\":\"reasoning\",\"id\":#{Wire.quoted(id)},\"text\":#{Wire.quoted(item.text)},#{time}}"
   end
 
   "{\"type\":\"text\",\"id\":#{Wire.quoted(id)},\"text\":#{Wire.quoted(item.text)}}"

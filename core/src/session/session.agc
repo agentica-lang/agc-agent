@@ -468,6 +468,28 @@ def fork(sessions: Sessions, id: String, entry: Optional[Int]) -> Result[Protoco
   ok(Protocol.Branched(id: header.id, text: copied.text))
 end
 
+def default_model(options: Config.Options, provider: String, api: String) -> String
+  if options.model_unset and provider == options.provider
+    # The provider of the last choice has no model of its own: the first model it lists, which the clients show too,
+    # so a catalog that still loads is waited for.
+    for catalog in option_list(options.catalog)
+      _ = Catalog.wait(catalog, options.catalog_wait_ms)
+    end
+
+    listed = provider_info(options, provider).models.select { |m| m != Config.DEFAULT_MODEL }
+    return listed[0] if not listed.empty?
+  end
+
+  own = options.providers[options.provider]
+  return options.model if provider == options.provider and api == own.api
+
+  model = options.providers[provider].apis[api].model
+  return model if model != ""
+  return Config.DEFAULT_MODEL if provider != options.provider or own.apis[own.api].model != ""
+
+  options.model
+end
+
 private
 
 TITLE_CHARS = 200
@@ -1150,27 +1172,6 @@ end
 
 # A session on another provider or API than the server's takes that API's model, when it names one; else the server's
 # model on the server's provider, and `default` on another.
-def default_model(options: Config.Options, provider: String, api: String) -> String
-  if options.model_unset and provider == options.provider
-    # The provider of the last choice has no model of its own: the first model it lists, which the clients show too,
-    # so a catalog that still loads is waited for.
-    for catalog in option_list(options.catalog)
-      _ = Catalog.wait(catalog, options.catalog_wait_ms)
-    end
-
-    listed = provider_info(options, provider).models.select { |m| m != Config.DEFAULT_MODEL }
-    return listed[0] if not listed.empty?
-  end
-
-  own = options.providers[options.provider]
-  return options.model if provider == options.provider and api == own.api
-
-  model = options.providers[provider].apis[api].model
-  return model if model != ""
-  return Config.DEFAULT_MODEL if provider != options.provider or own.apis[own.api].model != ""
-
-  options.model
-end
 
 # The provider and API of a session's header. A file made before providers names none: its API's built-in provider
 # (`local`, or `anthropic`), never the server's default, which may be a remote one; one made before the API choice

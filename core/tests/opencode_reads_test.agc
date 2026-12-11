@@ -1,6 +1,8 @@
 import HTTP from "std/http"
+import Testing from "pkg/bond/testing"
 import Protocol from "pkg/protocol/protocol"
 import Exchange from "../src/providers/exchange"
+import OpencodeApp from "../src/http/opencode_app"
 import H from "support/harness"
 
 def good() -> List[HTTP.Header] = [HTTP.Header(name: "Authorization", value: "Basic b3BlbmNvZGU6c2VjcmV0")]
@@ -17,6 +19,19 @@ def cursor_next(body: String) -> String
   case body.index_of("\"next\":\"")
     some(start) ->
       rest = body.slice(start + 8, body.length - start - 8)
+      case rest.index_of("\"")
+        some(end_at) -> rest.slice(0, end_at)
+        none -> ""
+      end
+
+    none -> ""
+  end
+end
+
+def cursor_previous(body: String) -> String
+  case body.index_of("\"previous\":\"")
+    some(start) ->
+      rest = body.slice(start + 12, body.length - start - 12)
       case rest.index_of("\"")
         some(end_at) -> rest.slice(0, end_at)
         none -> ""
@@ -93,6 +108,15 @@ def test_messages_group_the_turn_and_page() -> Result[Void]
 
     only_user = try body_of(try compat(h, "#{path}&type=user"))
     try Test.assert(not only_user.include?("\"type\":\"assistant\""), "the user page: #{only_user}")
+
+    previous = cursor_previous(second)
+    try Test.assert(not previous.empty?, "the second page: #{second}")
+    back = try body_of(try compat(h, "#{base}?limit=1&cursor=#{in_query(previous)}"))
+    try Test.assert(back.include?("\"type\":\"user\""), "the previous page: #{back}")
+    try Test.assert(not back.include?("\"type\":\"assistant\""), "the previous page: #{back}")
+
+    try Test.eq((try compat(h, "#{base}?type=bogus")).status, 400)
+    try Test.eq((try compat(h, "#{base}?limit=201")).status, 400)
     Test.eq((try compat(h, "/api/session/ses_nope/message")).status, 404)
   end
 end
@@ -193,4 +217,23 @@ def test_a_non_end_turn_finish_is_the_finish_not_an_empty_part() -> Result[Void]
     try Test.assert(body.include?("\"finish\":\"length\""), "the messages: #{body}")
     Test.assert(not body.include?("\"text\":\"\""), "the messages: #{body}")
   end
+end
+
+# Finn's `default` sentinel for "no model chosen" is never offered as a model, nor chosen as the default.
+def test_the_default_model_is_never_the_sentinel() -> Result[Void]
+  H.using(H.Setup(replies: [], compat_password: "secret", model: "default")) do |h|
+    models = try body_of(try compat(h, "/api/model"))
+    try Test.assert(not models.include?("\"id\":\"default\""), "the models: #{models}")
+    default = try body_of(try compat(h, "/api/model/default"))
+    Test.assert(not default.include?("\"id\":\"default\""), "the default model: #{default}")
+  end
+end
+
+# A tmp path with a quote, a backslash and a tab is escaped in the info body, not copied raw.
+def test_info_escapes_the_tmp_path() -> Result[Void]
+  app = OpencodeApp.app("secret", [], "/tmp/a\"b\\c\td")
+  response = Testing.request(app, "GET", "/api/info", good())
+  try Test.eq(response.status, 200)
+  body = try body_of(response)
+  Test.assert(body.include?("\"tmp\":\"/tmp/a\\\"b\\\\c\\td\""), "the info body: #{body}")
 end

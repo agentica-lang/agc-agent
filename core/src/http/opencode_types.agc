@@ -44,7 +44,7 @@ struct ProjectInfo
   name: Optional[String] = none
   created_ms: Int = 0
   updated_ms: Int = 0
-  active_ms: Optional[Int] = none
+  active_ms: Int = 0
 end
 
 ## One provider (`Provider.Info` without compatibility overlays).
@@ -101,7 +101,8 @@ struct ConfigEntry
 end
 
 ## What a sessions-list cursor carries: the page's order and filters with its offset, so following the
-## cursor needs no other parameter (the upstream contract).
+## cursor needs no other parameter (the upstream contract). Offsets can shift if a session is updated
+## between pages; upstream anchors by id and time instead.
 struct SessionCursor
   order: String
   start: Int
