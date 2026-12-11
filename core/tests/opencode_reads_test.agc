@@ -89,6 +89,9 @@ def test_the_session_reads_answer_the_open_code_shapes() -> Result[Void]
     try Test.assert(projected.include?(oc_session(id)), "the project filter: #{projected}")
     archived = try body_of(try compat(h, "/api/session?archived=true"))
     try Test.eq(archived, "{\"data\":[],\"cursor\":{}}")
+    try Test.eq(try body_of(try compat(h, "/api/session?parentID=#{oc_session(id)}")), "{\"data\":[],\"cursor\":{}}")
+    top_level = try body_of(try compat(h, "/api/session?parentID=null"))
+    try Test.assert(top_level.include?(oc_session(id)), "the null parent: #{top_level}")
     try Test.eq((try compat(h, "/api/session?limit=0")).status, 400)
     try Test.eq((try compat(h, "/api/session?order=sideways")).status, 400)
     Test.eq((try compat(h, "/api/session?archived=yes")).status, 400)
@@ -114,6 +117,7 @@ def test_messages_group_the_turn_and_page() -> Result[Void]
     try Test.assert(all.include?("\"type\":\"tool\""), "the messages: #{all}")
     try Test.assert(all.include?("\"name\":\"bash\""), "the messages: #{all}")
     try Test.assert(all.include?("Hello"), "the messages: #{all}")
+    try Test.assert(all.include?("\"id\":\"qwen2.5-0.5b-instruct\""), "the messages: #{all}")
     try Test.assert(not all.include?("\"type\":\"text\",\"id\""), "the messages: #{all}")
 
     again = try body_of(try compat(h, path))
@@ -143,6 +147,8 @@ def test_messages_group_the_turn_and_page() -> Result[Void]
     try Test.assert(not only_assistant.include?("\"type\":\"user\""), "the assistant page: #{only_assistant}")
     try Test.eq((try compat(h, "#{base}?type=bogus")).status, 400)
     try Test.eq((try compat(h, "#{base}?limit=201")).status, 400)
+    try Test.eq((try compat(h, "#{base}?cursor=bogus")).status, 400)
+    try Test.eq(try body_of(try compat(h, "#{base}?type=system")), "{\"data\":[],\"cursor\":{}}")
     Test.eq((try compat(h, "/api/session/ses_nope/message")).status, 404)
   end
 end

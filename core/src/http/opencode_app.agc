@@ -6,6 +6,7 @@ import URI from "std/uri"
 import Bond from "pkg/bond/bond"
 import Protocol from "pkg/protocol/protocol"
 import Cli from "../config/cli"
+import Config from "../config/config"
 import Sessions from "../session/session"
 import Auth from "opencode_auth"
 import Catalog from "opencode_catalog"
@@ -251,6 +252,7 @@ def messages_answer(sessions: Sessions.Sessions, conn: Bond.Conn, snapshot: Prot
   end
 
   provider = Translate.provider_of(snapshot.provider, snapshot.api)
+  model_id = message_model_id(sessions, snapshot)
   fallback_ms = updated_s_of(sessions, snapshot.id) * 1000
   # The catalog offers only `build` in this phase, so messages name it whatever Finn profile the session has.
   groups = Translate.groups_of(snapshot.history, 0)
@@ -262,7 +264,7 @@ def messages_answer(sessions: Sessions.Sessions, conn: Bond.Conn, snapshot: Prot
 
   page_groups = page_of(ordered, state.start, limit)
   page = page_groups.map { |group|
-    Translate.encode_group(group, snapshot.id, "build", snapshot.model, provider, fallback_ms).text
+    Translate.encode_group(group, snapshot.id, "build", model_id, provider, fallback_ms).text
   }
 
   previous = messages_cursor_at(state, previous_start(state.start, limit))
@@ -501,6 +503,25 @@ def directory_or_cwd(conn: Bond.Conn) -> String
 end
 
 def updated_s_of(sessions: Sessions.Sessions, finn_id: String) -> Int = Sessions.updated_s(sessions, finn_id)
+
+## The model a session's messages name: its own when it has one, else the resolved default (the `default`
+## sentinel is resolved per turn, never stored), else the catalog's first of the provider.
+def message_model_id(sessions: Sessions.Sessions, snapshot: Protocol.Session) -> String
+  case Translate.model_of(snapshot.model)
+    some(model) -> model
+    none ->
+      provider = Translate.provider_of(snapshot.provider, snapshot.api)
+      resolved = Sessions.default_model(Config.now(sessions.options), provider, snapshot.api)
+      case Translate.model_of(resolved)
+        some(model) -> model
+        none ->
+          case Catalog.default_model(Sessions.providers(sessions))
+            some(model) -> model.model_id
+            none -> resolved
+          end
+      end
+  end
+end
 
 ## The cursors carry their page's order and filters (upstream's contract), so following one needs no
 ## other parameter: a present cursor replaces the query's order and filters entirely.
