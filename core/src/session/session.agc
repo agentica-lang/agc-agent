@@ -206,6 +206,23 @@ def activity(sessions: Sessions) -> Result[Activity]
   ok(Activity(sessions: all.size, running: running, busy: busy))
 end
 
+## The ids of the loaded sessions whose turn or shell command runs now: the same loaded-only scan as
+## `activity`, because a running turn implies its actor is loaded, and no session is loaded for this.
+def running_ids(sessions: Sessions) -> Result[List[String]]
+  all = try entries(sessions)
+  ids: List[String] = []
+  for entry in all
+    for session in option_list(entry.session)
+      case SessionActor.load(session.address)
+        ok(load) if load.running -> ids = ids.push(entry.summary.id)
+        _ -> nil
+      end
+    end
+  end
+
+  ok(ids)
+end
+
 ## Stops the running turn or shell command of every session: how many ran.
 def cancel_turns(sessions: Sessions) -> Result[Int]
   stopped = 0
@@ -240,6 +257,34 @@ end
 def snapshot(sessions: Sessions, id: String) -> Result[Protocol.Session]
   own = try SessionActor.snapshot(try find(sessions, id))
   ok(own.with(pending_approvals: own.pending_approvals + children_pending(sessions, id)))
+end
+
+## When a session's file last changed, child sessions included; 0 when there is no such session.
+def updated_s(sessions: Sessions, id: String) -> Int
+  case entries(sessions)
+    ok(all) ->
+      for entry in all
+        return entry.summary.updated_s if entry.summary.id == id
+      end
+
+      0
+
+    error(_) -> 0
+  end
+end
+
+## When a session began, from its file header; 0 when there is no such session.
+def created_ms(sessions: Sessions, id: String) -> Int
+  case entries(sessions)
+    ok(all) ->
+      for entry in all
+        return entry.header.created_ms if entry.summary.id == id
+      end
+
+      0
+
+    error(_) -> 0
+  end
 end
 
 ## The pending approvals of the loaded children of `id`, each stamped with its owner, so a client that attaches
@@ -449,6 +494,30 @@ def fork(sessions: Sessions, id: String, entry: Optional[Int]) -> Result[Protoco
   end
 
   ok(Protocol.Branched(id: header.id, text: copied.text))
+end
+
+# A session on another provider or API than the server's takes that API's model, when it names one; else the server's
+# model on the server's provider, and `default` on another.
+def default_model(options: Config.Options, provider: String, api: String) -> String
+  if (options.model_unset or options.model == Config.DEFAULT_MODEL) and provider == options.provider
+    # The provider of the last choice has no model of its own: the first model it lists, which the clients show too,
+    # so a catalog that still loads is waited for.
+    for catalog in option_list(options.catalog)
+      _ = Catalog.wait(catalog, options.catalog_wait_ms)
+    end
+
+    listed = provider_info(options, provider).models.select { |m| m != Config.DEFAULT_MODEL }
+    return listed[0] if not listed.empty?
+  end
+
+  own = options.providers[options.provider]
+  return options.model if provider == options.provider and api == own.api
+
+  model = options.providers[provider].apis[api].model
+  return model if model != ""
+  return Config.DEFAULT_MODEL if provider != options.provider or own.apis[own.api].model != ""
+
+  options.model
 end
 
 private
@@ -1131,30 +1200,6 @@ def entry(
       session: some(SessionActor.start(setup, saved)),
     ),
   )
-end
-
-# A session on another provider or API than the server's takes that API's model, when it names one; else the server's
-# model on the server's provider, and `default` on another.
-def default_model(options: Config.Options, provider: String, api: String) -> String
-  if options.model_unset and provider == options.provider
-    # The provider of the last choice has no model of its own: the first model it lists, which the clients show too,
-    # so a catalog that still loads is waited for.
-    for catalog in option_list(options.catalog)
-      _ = Catalog.wait(catalog, options.catalog_wait_ms)
-    end
-
-    listed = provider_info(options, provider).models.select { |m| m != Config.DEFAULT_MODEL }
-    return listed[0] if not listed.empty?
-  end
-
-  own = options.providers[options.provider]
-  return options.model if provider == options.provider and api == own.api
-
-  model = options.providers[provider].apis[api].model
-  return model if model != ""
-  return Config.DEFAULT_MODEL if provider != options.provider or own.apis[own.api].model != ""
-
-  options.model
 end
 
 # The provider and API of a session's header. A file made before providers names none: its API's built-in provider

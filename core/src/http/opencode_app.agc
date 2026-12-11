@@ -1,24 +1,69 @@
-## The OpenCode-compatible app: a second Bond app, on its own listener, answering `GET /api/info` behind
-## Basic auth and CORS, and OpenCode-shaped errors everywhere else until the later phases mount the API.
+## The OpenCode-compatible app: a second Bond app, on its own listener, answering `GET /api/info` and the
+## phase 2 reads behind Basic auth and CORS, and OpenCode-shaped errors for the rest until later phases.
 ## The `/v1` app in `server` is untouched: this one shares nothing but the process.
 
+import URI from "std/uri"
 import Bond from "pkg/bond/bond"
+import Protocol from "pkg/protocol/protocol"
 import Cli from "../config/cli"
+import Config from "../config/config"
+import Sessions from "../session/session"
 import Auth from "opencode_auth"
+import Catalog from "opencode_catalog"
+import Translate from "opencode_sessions"
+import Types from "opencode_types"
 import Wire from "opencode_wire"
 
 CHALLENGE = "Basic realm=\"Secure Area\""
 UNAUTHORIZED_MESSAGE = "Authentication required"
+MESSAGE_TYPES = [
+  "agent-switched",
+  "model-switched",
+  "location-switched",
+  "user",
+  "synthetic",
+  "system",
+  "skill",
+  "shell",
+  "assistant",
+  "compaction",
+  "idle",
+]
 
 ## The routes: cross-site refusal, preflight and the password in `guard` (before), the CORS headers on
-## every answer in `cors_headers` (after, which also runs for halted and 404 answers), then the one route.
-def app(password: String, cors: List[String], tmp: String) -> Bond.App
-  Bond.app()
-    |> Bond.before(->(conn) { ok(guard(password, cors, conn)) })
-    |> Bond.after(->(conn) { answer_405_as_404(conn) })
-    |> Bond.after(->(conn) { ok(cors_headers(cors, conn)) })
-    |> Bond.get("/api/info", ->(conn) { ok(info(conn, tmp)) })
-    |> Bond.not_found(->(conn) { ok(no_route(conn)) })
+## every answer in `cors_headers` (after, which also runs for halted and 404 answers), then `/api/info`
+## and, when sessions are given, the phase 2 reads.
+def app(password: String, cors: List[String], tmp: String, sessions: Optional[Sessions.Sessions] = none) -> Bond.App
+  built = Bond.app()
+  built = built |> Bond.before(->(conn) { ok(guard(password, cors, conn)) })
+  built = built |> Bond.after(->(conn) { answer_405_as_404(conn) })
+  built = built |> Bond.after(->(conn) { ok(cors_headers(cors, conn)) })
+  built = built |> Bond.get("/api/info", ->(conn) { ok(info(conn, tmp)) })
+  case sessions
+    some(real) -> built = with_reads(built, real)
+    none -> nil
+  end
+
+  built |> Bond.not_found(->(conn) { ok(no_route(conn)) })
+end
+
+## The phase 2 reads over Finn's sessions: the session list, active, one and its messages, and the
+## model, provider, agent, location, project and config reads.
+def with_reads(app: Bond.App, sessions: Sessions.Sessions) -> Bond.App
+  app
+    |> Bond.get("/api/session", ->(conn) { list_sessions(sessions, conn) })
+    |> Bond.get("/api/session/active", ->(conn) { active_sessions(sessions, conn) })
+    |> Bond.get("/api/session/:sessionID", ->(conn) { get_session(sessions, conn) })
+    |> Bond.get("/api/session/:sessionID/message", ->(conn) { list_messages(sessions, conn) })
+    |> Bond.get("/api/model", ->(conn) { list_models(sessions, conn) })
+    |> Bond.get("/api/model/default", ->(conn) { default_model(sessions, conn) })
+    |> Bond.get("/api/provider", ->(conn) { list_providers(sessions, conn) })
+    |> Bond.get("/api/provider/:providerID", ->(conn) { get_provider(sessions, conn) })
+    |> Bond.get("/api/agent", ->(conn) { list_agents(sessions, conn) })
+    |> Bond.get("/api/agent/:agentID", ->(conn) { get_agent(sessions, conn) })
+    |> Bond.get("/api/location", ->(conn) { get_location(sessions, conn) })
+    |> Bond.get("/api/project", ->(conn) { list_projects(sessions, conn) })
+    |> Bond.get("/api/config", ->(conn) { get_config(sessions, conn) })
 end
 
 def info(conn: Bond.Conn, tmp: String) -> Bond.Conn
@@ -29,12 +74,12 @@ def info(conn: Bond.Conn, tmp: String) -> Bond.Conn
   end
 
   answer = Wire.encode_info(Wire.Info(version: Cli.version(), pid: System.pid, urls: urls, tmp: tmp))
-  Bond.header(Bond.text(conn, 200, answer), "content-type", "application/json")
+  json(conn, 200, answer)
 end
 
 def no_route(conn: Bond.Conn) -> Bond.Conn
   message = "no route for #{conn.method} #{conn.path}"
-  Bond.header(Bond.text(conn, 404, Wire.encode_error("NotFoundError", message)), "content-type", "application/json")
+  json(conn, 404, Wire.encode_error("NotFoundError", message))
 end
 
 ## A wrong method on `/api/info` is a 404 in the OpenCode shape, not Bond's plain-text 405.
@@ -42,6 +87,290 @@ def answer_405_as_404(conn: Bond.Conn) -> Result[Bond.Conn]
   return ok(no_route(conn)) if conn.status == 405
 
   ok(conn)
+end
+
+def list_sessions(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.Conn]
+  # No limit cap here: unlike messages, the sessions query has none upstream, and the page is bounded by the list.
+  limit = 50
+  limit_text = query_text(conn, "limit")
+  if not limit_text.empty?
+    case limit_text.to_i
+      ok(parsed) if parsed > 0 -> limit = parsed
+      _ -> return ok(invalid_request(conn, "limit must be a positive number", "limit"))
+    end
+  end
+
+  state = Types.SessionCursor(
+    order: "desc",
+    start: 0,
+    directory: directory_of(conn),
+    project: query_text(conn, "project"),
+    search: query_text(conn, "search"),
+    archived: query_text(conn, "archived"),
+    parent: query_text(conn, "parentID"),
+  )
+
+  directory_param = query_text(conn, "directory")
+  if not directory_param.empty?
+    state = state.with(directory: directory_param)
+  end
+
+  order_param = query_text(conn, "order")
+  if not order_param.empty?
+    state = state.with(order: order_param)
+  end
+
+  cursor = query_text(conn, "cursor")
+  if not cursor.empty?
+    case decode_session_cursor(cursor)
+      ok(decoded) -> state = decoded
+      error(_) -> return ok(invalid_cursor(conn))
+    end
+  end
+
+  if state.order != "asc" and state.order != "desc"
+    return ok(invalid_request(conn, "order must be asc or desc", "order"))
+  end
+
+  return ok(json(conn, 200, Wire.encode_session_list([], none, none))) if state.archived == "true"
+
+  if state.archived != "" and state.archived != "false"
+    return ok(invalid_request(conn, "archived must be true or false", "archived"))
+  end
+
+  return ok(json(conn, 200, Wire.encode_session_list([], none, none))) if state.parent != "" and state.parent != "null"
+
+  case Sessions.list(sessions)
+    ok(summaries) ->
+      ordered = ordered_summaries(summaries, state)
+      page = page_of(ordered, state.start, limit).map { |summary| Translate.session_info(summary) }
+      previous = cursor_at(state, previous_start(state.start, limit))
+      next = cursor_at(state, next_start(state.start, limit, ordered.size))
+      ok(json(conn, 200, Wire.encode_session_list(page, previous, next)))
+
+    error(_) -> ok(unknown_error(conn))
+  end
+end
+
+def ordered_summaries(
+  summaries: List[Protocol.SessionSummary],
+  state: Types.SessionCursor,
+) -> List[Protocol.SessionSummary]
+  filtered = filter_summaries(summaries, state)
+  return reverse_of(filtered) if state.order == "asc"
+
+  filtered
+end
+
+def filter_summaries(
+  summaries: List[Protocol.SessionSummary],
+  state: Types.SessionCursor,
+) -> List[Protocol.SessionSummary]
+  search = state.search.downcase
+  filtered: List[Protocol.SessionSummary] = []
+  for summary in summaries
+    if directory_matches(summary, state.directory, state.project) and search_matches(summary, search)
+      filtered = filtered.push(summary)
+    end
+  end
+
+  filtered
+end
+
+def directory_matches(summary: Protocol.SessionSummary, directory: String, project: String) -> Bool
+  return false if not directory.empty? and summary.cwd != directory
+
+  project.empty? or Translate.project_id(summary.cwd) == project
+end
+
+def search_matches(summary: Protocol.SessionSummary, search: String) -> Bool
+  search.empty? or summary.title.downcase.include?(search)
+end
+
+def active_sessions(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.Conn]
+  case Sessions.running_ids(sessions)
+    ok(ids) ->
+      entries = ids.map { |id| "#{Wire.quoted(Translate.session_id(id))}:{\"type\":\"running\"}" }
+      ok(json(conn, 200, "{\"data\":{#{entries.join(",")}}}"))
+
+    error(_) -> ok(unknown_error(conn))
+  end
+end
+
+def get_session(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.Conn]
+  oc_id = try Bond.param(conn, "sessionID")
+  case Sessions.snapshot(sessions, Translate.finn_session_id(oc_id))
+    ok(snapshot) ->
+      info = Translate.snapshot_info(
+        snapshot,
+        updated_s_of(sessions, snapshot.id),
+        Sessions.created_ms(sessions, snapshot.id),
+      )
+
+      ok(json(conn, 200, "{\"data\":#{Wire.encode_session_info(info)}}"))
+
+    error(e) -> ok(session_error(conn, oc_id, e))
+  end
+end
+
+def list_messages(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.Conn]
+  oc_id = try Bond.param(conn, "sessionID")
+  case Sessions.snapshot(sessions, Translate.finn_session_id(oc_id))
+    ok(snapshot) -> ok(messages_answer(sessions, conn, snapshot))
+    error(e) -> ok(session_error(conn, oc_id, e))
+  end
+end
+
+def messages_answer(sessions: Sessions.Sessions, conn: Bond.Conn, snapshot: Protocol.Session) -> Bond.Conn
+  limit = 50
+  limit_text = query_text(conn, "limit")
+  if not limit_text.empty?
+    case limit_text.to_i
+      ok(parsed) if parsed > 0 and parsed <= 200 -> limit = parsed
+      _ -> return invalid_request(conn, "limit must be a number from 1 to 200", "limit")
+    end
+  end
+
+  state = Types.MessagesCursor(order: "desc", start: 0, kind: query_text(conn, "type"))
+  order_param = query_text(conn, "order")
+  if not order_param.empty?
+    state = state.with(order: order_param)
+  end
+
+  cursor = query_text(conn, "cursor")
+  if not cursor.empty?
+    case decode_messages_cursor(cursor)
+      ok(decoded) -> state = decoded
+      error(_) -> return invalid_cursor(conn)
+    end
+  end
+
+  return invalid_request(conn, "order must be asc or desc", "order") if state.order != "asc" and state.order != "desc"
+
+  if not state.kind.empty? and not MESSAGE_TYPES.include?(state.kind)
+    return invalid_request(conn, "type is not a message type", "type")
+  end
+
+  provider = Translate.provider_of(snapshot.provider, snapshot.api)
+  model_id = message_model_id(sessions, snapshot)
+  fallback_ms = updated_s_of(sessions, snapshot.id) * 1000
+  # The catalog offers only `build` in this phase, so messages name it whatever Finn profile the session has.
+  groups = Translate.groups_of(snapshot.history, 0)
+  filtered = filter_groups(groups, state.kind)
+  ordered = filtered
+  if state.order != "asc"
+    ordered = reverse_of(filtered)
+  end
+
+  page_groups = page_of(ordered, state.start, limit)
+  page = page_groups.map { |group|
+    Translate.encode_group(group, snapshot.id, "build", model_id, provider, fallback_ms).text
+  }
+
+  previous = messages_cursor_at(state, previous_start(state.start, limit))
+  next = messages_cursor_at(state, next_start(state.start, limit, ordered.size))
+  json(conn, 200, "{\"data\":[#{page.join(",")}],\"cursor\":#{Wire.encode_cursor(previous, next)}}")
+end
+
+def list_models(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.Conn]
+  directory = directory_or_cwd(conn)
+  models = Catalog.models(Sessions.providers(sessions).providers)
+  ok(json(conn, 200, Wire.encode_model_list(directory, models)))
+end
+
+def default_model(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.Conn]
+  directory = directory_or_cwd(conn)
+  list = Sessions.providers(sessions)
+  named = Catalog.model_named(
+    list,
+    list.provider,
+    Sessions.default_model(sessions.options, list.provider, api_of(list)),
+  )
+
+  case named
+    some(model) -> return ok(json(conn, 200, Wire.encode_location_response(directory, Wire.encode_model(model))))
+    none -> nil
+  end
+
+  case Catalog.default_model(list)
+    some(model) -> ok(json(conn, 200, Wire.encode_location_response(directory, Wire.encode_model(model))))
+    none -> ok(json(conn, 200, "{\"location\":{\"directory\":#{Wire.quoted(directory)}}}"))
+  end
+end
+
+def api_of(list: Protocol.ProviderList) -> String
+  for provider in list.providers
+    return provider.api if provider.name == list.provider
+  end
+
+  ""
+end
+
+def list_providers(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.Conn]
+  directory = directory_or_cwd(conn)
+  providers = Catalog.providers(Sessions.providers(sessions))
+  ok(json(conn, 200, Wire.encode_provider_list(directory, providers)))
+end
+
+def get_provider(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.Conn]
+  id = try Bond.param(conn, "providerID")
+  for provider in Catalog.providers(Sessions.providers(sessions))
+    if provider.id == id
+      directory = directory_or_cwd(conn)
+      return ok(json(conn, 200, Wire.encode_location_response(directory, Wire.encode_provider(provider))))
+    end
+  end
+
+  message = "no such provider: #{id}"
+  body = "{\"_tag\":\"ProviderNotFoundError\",\"providerID\":#{Wire.quoted(id)},\"message\":#{Wire.quoted(message)}}"
+  ok(json(conn, 404, body))
+end
+
+def list_agents(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.Conn]
+  directory = directory_or_cwd(conn)
+  ok(json(conn, 200, Wire.encode_agent_list(directory, [Catalog.agent()])))
+end
+
+def get_agent(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.Conn]
+  id = try Bond.param(conn, "agentID")
+  case Catalog.agent_by_id(id)
+    some(agent) ->
+      directory = directory_or_cwd(conn)
+      ok(json(conn, 200, Wire.encode_location_response(directory, Wire.encode_agent(agent))))
+
+    none ->
+      message = "no such agent: #{id}"
+      body = "{\"_tag\":\"AgentNotFoundError\",\"agentID\":#{Wire.quoted(id)},\"message\":#{Wire.quoted(message)}}"
+      ok(json(conn, 404, body))
+  end
+end
+
+def get_location(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.Conn]
+  directory = directory_or_cwd(conn)
+  ok(json(conn, 200, Wire.encode_location(Catalog.location(directory))))
+end
+
+def list_projects(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.Conn]
+  case Sessions.list(sessions)
+    ok(summaries) ->
+      directories: List[String] = []
+      requested = directory_of(conn)
+      if not requested.empty?
+        directories = directories.push(requested)
+      end
+
+      for summary in summaries
+        directories = directories.push(summary.cwd)
+      end
+
+      ok(json(conn, 200, Wire.encode_project_list(Catalog.projects(directories))))
+
+    error(_) -> ok(unknown_error(conn))
+  end
+end
+
+def get_config(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.Conn]
+  ok(json(conn, 200, Wire.encode_config_entries(Catalog.config_entries())))
 end
 
 private
@@ -102,4 +431,221 @@ def preflight?(conn: Bond.Conn) -> Bool
   return false if Auth.header(conn, "origin").empty?
 
   not Auth.header(conn, "access-control-request-method").empty?
+end
+
+def json(conn: Bond.Conn, status: Int, text: String) -> Bond.Conn
+  Bond.header(Bond.text(conn, status, text), "content-type", "application/json")
+end
+
+## A snapshot failure as the OpenCode error it is: not found, or unavailable while the session loads.
+## Messages stay generic: the underlying error can carry filesystem paths.
+def session_error(conn: Bond.Conn, oc_id: String, e: Error) -> Bond.Conn
+  if e.kind == Protocol.KIND_SESSION_UNAVAILABLE
+    return json(conn, 503, Wire.encode_error("ServiceUnavailableError", "the session is not available yet"))
+  end
+
+  if e.kind == Protocol.KIND_SESSION_NOT_FOUND
+    message = "no such session: #{oc_id}"
+    body = (
+      "{\"_tag\":\"SessionNotFoundError\",\"sessionID\":#{Wire.quoted(oc_id)},\"message\":#{Wire.quoted(message)}}"
+    )
+
+    return json(conn, 404, body)
+  end
+
+  unknown_error(conn)
+end
+
+def unknown_error(conn: Bond.Conn) -> Bond.Conn = json(conn, 500, Wire.encode_error("UnknownError", "internal error"))
+
+def invalid_cursor(conn: Bond.Conn) -> Bond.Conn
+  json(conn, 400, Wire.encode_error("InvalidCursorError", "the cursor is not valid"))
+end
+
+def invalid_request(conn: Bond.Conn, message: String, field: String) -> Bond.Conn
+  body = "{\"_tag\":\"InvalidRequestError\",\"message\":#{Wire.quoted(message)},\"field\":#{Wire.quoted(field)}}"
+  json(conn, 400, body)
+end
+
+def query_text(conn: Bond.Conn, name: String) -> String
+  case Bond.query_all(conn, name)
+    ok(values) ->
+      for value in values
+        return value if not value.empty?
+      end
+
+      ""
+
+    error(_) -> ""
+  end
+end
+
+## The directory a read is about: the `location[directory]` query, else the `x-opencode-directory` header
+## (percent-encoded by clients), else none.
+def directory_of(conn: Bond.Conn) -> String
+  from_query = query_text(conn, "location[directory]")
+  return from_query if not from_query.empty?
+
+  header_text = Auth.header(conn, "x-opencode-directory")
+  return "" if header_text.empty?
+
+  case URI.decode_uri_component(header_text)
+    ok(decoded) -> decoded
+    error(_) -> header_text
+  end
+end
+
+def directory_or_cwd(conn: Bond.Conn) -> String
+  directory = directory_of(conn)
+  return directory if not directory.empty?
+
+  Path.cwd().unwrap_or("/")
+end
+
+def updated_s_of(sessions: Sessions.Sessions, finn_id: String) -> Int = Sessions.updated_s(sessions, finn_id)
+
+## The model a session's messages name: its own when it has one, else the resolved default (the `default`
+## sentinel is resolved per turn, never stored), else the catalog's first of the provider.
+def message_model_id(sessions: Sessions.Sessions, snapshot: Protocol.Session) -> String
+  case Translate.model_of(snapshot.model)
+    some(model) -> model
+    none ->
+      provider = Translate.provider_of(snapshot.provider, snapshot.api)
+      resolved = Sessions.default_model(Config.now(sessions.options), provider, snapshot.api)
+      case Translate.model_of(resolved)
+        some(model) -> model
+        none ->
+          case Catalog.default_model(Sessions.providers(sessions))
+            some(model) -> model.model_id
+            none -> resolved
+          end
+      end
+  end
+end
+
+## The cursors carry their page's order and filters (upstream's contract), so following one needs no
+## other parameter: a present cursor replaces the query's order and filters entirely.
+def cursor_at(state: Types.SessionCursor, start: Optional[Int]) -> Optional[String]
+  case start
+    some(offset) -> some(encode_session_cursor(state.with(start: offset)))
+    none -> none
+  end
+end
+
+def messages_cursor_at(state: Types.MessagesCursor, start: Optional[Int]) -> Optional[String]
+  case start
+    some(offset) -> some(encode_messages_cursor(state.with(start: offset)))
+    none -> none
+  end
+end
+
+def previous_start(start: Int, limit: Int) -> Optional[Int]
+  return none if start == 0
+
+  before = start - limit
+  if before < 0
+    before = 0
+  end
+
+  some(before)
+end
+
+def next_start(start: Int, limit: Int, size: Int) -> Optional[Int]
+  return none if start + limit >= size
+
+  some(start + limit)
+end
+
+def encode_session_cursor(state: Types.SessionCursor) -> String
+  fields = [
+    state.order,
+    "#{state.start}",
+    escape_field(state.directory),
+    escape_field(state.project),
+    escape_field(state.search),
+    escape_field(state.archived),
+    escape_field(state.parent),
+  ]
+
+  fields.join("|")
+end
+
+def decode_session_cursor(text: String) -> Result[Types.SessionCursor]
+  parts = text.split("|")
+  return error("the cursor is not valid") if parts.size != 7
+
+  return error("the cursor is not valid") if parts[0] != "asc" and parts[0] != "desc"
+
+  case parts[1].to_i
+    ok(start) if start >= 0 ->
+      ok(
+        Types.SessionCursor(
+          order: parts[0],
+          start: start,
+          directory: unescape_field(parts[2]),
+          project: unescape_field(parts[3]),
+          search: unescape_field(parts[4]),
+          archived: unescape_field(parts[5]),
+          parent: unescape_field(parts[6]),
+        ),
+      )
+
+    _ -> error("the cursor is not valid")
+  end
+end
+
+def encode_messages_cursor(state: Types.MessagesCursor) -> String
+  "#{state.order}|#{state.start}|#{escape_field(state.kind)}"
+end
+
+def decode_messages_cursor(text: String) -> Result[Types.MessagesCursor]
+  parts = text.split("|")
+  return error("the cursor is not valid") if parts.size != 3
+
+  return error("the cursor is not valid") if parts[0] != "asc" and parts[0] != "desc"
+
+  case parts[1].to_i
+    ok(start) if start >= 0 -> ok(Types.MessagesCursor(order: parts[0], start: start, kind: unescape_field(parts[2])))
+
+    _ -> error("the cursor is not valid")
+  end
+end
+
+def escape_field(text: String) -> String = text.replace("%", "%25").replace("|", "%7C")
+
+def unescape_field(text: String) -> String = text.replace("%7C", "|").replace("%25", "%")
+
+def page_of[T](items: List[T], start: Int, limit: Int) -> List[T]
+  page: List[T] = []
+  index = start
+  while index < items.size and page.size < limit
+    page = page.push(items[index])
+    index = index + 1
+  end
+
+  page
+end
+
+def reverse_of[T](items: List[T]) -> List[T]
+  reversed: List[T] = []
+  index = items.size - 1
+  while index >= 0
+    reversed = reversed.push(items[index])
+    index = index - 1
+  end
+
+  reversed
+end
+
+def filter_groups(groups: List[Translate.MessageGroup], kind: String) -> List[Translate.MessageGroup]
+  return groups if kind.empty?
+
+  filtered: List[Translate.MessageGroup] = []
+  for group in groups
+    if group.kind == kind
+      filtered = filtered.push(group)
+    end
+  end
+
+  filtered
 end

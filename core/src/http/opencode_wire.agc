@@ -1,6 +1,9 @@
-## The OpenCode v2 wire shapes the compat listener answers: `GET /api/info` and the `{_tag, message}` errors.
+## The OpenCode v2 wire shapes the compat listener answers: `GET /api/info`, the reads of phase 2 and the
+## `{_tag, message}` errors.
 ## Pure strings, no I/O. The keys are OpenCode's verbatim (camelCase `persistentPty` included), so this is
 ## encoded by hand instead of with a record codec, whose keys would be Finn's snake_case field names.
+
+import Types from "opencode_types"
 
 struct Info
   version: String
@@ -18,16 +21,152 @@ end
 
 def encode_error(tag: String, message: String) -> String = "{\"_tag\":#{quoted(tag)},\"message\":#{quoted(message)}}"
 
-private
-
 def quoted(text: String) -> String
-  escaped = ""
-  for index in (0...text.length).to_a
-    escaped = "#{escaped}#{escaped_char(text.slice(index, 1))}"
-  end
-
+  escaped = (0...text.length).to_a.map { |i| escaped_char(text.slice(i, 1)) }.join("")
   "\"#{escaped}\""
 end
+
+def encode_session_info(info: Types.SessionInfo) -> String
+  model_text = ""
+  case info.model_id
+    some(model_id) -> model_text = ",\"model\":#{encode_model_ref(model_id, info.provider_id.unwrap_or(""))}"
+    none -> nil
+  end
+
+  tokens = "{\"input\":#{info.tokens_input},\"output\":#{info.tokens_output},"
+  cache = "{\"read\":#{info.cache_read},\"write\":#{info.cache_write}}"
+  tokens = "#{tokens}\"reasoning\":#{info.tokens_reasoning},\"cache\":#{cache}}"
+
+  time = "{\"created\":#{info.created_ms},\"updated\":#{info.updated_ms}"
+  time = "#{time}#{opt_int_field("busy", info.busy_ms)}#{opt_int_field("idle", info.idle_ms)}}"
+  base = "{\"id\":#{quoted(info.id)},\"projectID\":#{quoted(info.project_id)}"
+  base = "#{base}#{opt_string_field("agent", info.agent)}#{model_text}"
+  rest = ",\"cost\":#{info.cost},\"tokens\":#{tokens},\"time\":#{time}"
+  rest = "#{rest}#{opt_string_field("title", info.title)},\"location\":{\"directory\":#{quoted(info.directory)}}}"
+  "#{base}#{rest}"
+end
+
+def encode_session_list(infos: List[Types.SessionInfo], previous: Optional[String], next: Optional[String]) -> String
+  encoded = infos.map { |info| encode_session_info(info) }.join(",")
+  "{\"data\":[#{encoded}],\"cursor\":#{encode_cursor(previous, next)}}"
+end
+
+## The `{previous, next}` cursor object of a paged list; each side is an opaque string or null.
+def encode_cursor(previous: Optional[String], next: Optional[String]) -> String
+  fields = ""
+  case previous
+    some(text) -> fields = "\"previous\":#{quoted(text)}"
+    none -> nil
+  end
+
+  case next
+    some(text) ->
+      if fields.empty?
+        fields = "\"next\":#{quoted(text)}"
+      else
+        fields = "#{fields},\"next\":#{quoted(text)}"
+      end
+
+    none -> nil
+  end
+
+  "{#{fields}}"
+end
+
+## A model reference (`Model.Ref`): `id` is the bare model id, with its provider beside it;
+## `provider/model` is only the string form `Ref.parse` accepts.
+def encode_model_ref(id: String, provider_id: String) -> String
+  "{\"id\":#{quoted(id)},\"providerID\":#{quoted(provider_id)}}"
+end
+
+def encode_location(info: Types.LocationInfo) -> String
+  base = "{\"directory\":#{quoted(info.directory)}"
+  case info.project
+    some(project) ->
+      named = "{\"id\":#{quoted(project.id)},\"directory\":#{quoted(project.directory)}"
+      named = "#{named},\"canonical\":#{quoted(project.canonical)}}"
+      "#{base},\"project\":#{named}}"
+
+    none -> "#{base}}"
+  end
+end
+
+## The `{location, data}` wrapper many reads answer with: the location is just its directory.
+def encode_location_response(directory: String, data: String) -> String
+  "{\"location\":{\"directory\":#{quoted(directory)}},\"data\":#{data}}"
+end
+
+def encode_project(project: Types.ProjectInfo) -> String
+  time = "{\"created\":#{project.created_ms},\"updated\":#{project.updated_ms}"
+  time = "#{time},\"active\":#{project.active_ms}}"
+  base = "{\"id\":#{quoted(project.id)},\"canonical\":#{quoted(project.canonical)},\"vcs\":#{quoted(project.vcs)}"
+  base = "#{base}#{opt_string_field("name", project.name)},\"time\":#{time},\"sandboxes\":[]}"
+  base
+end
+
+def encode_project_list(projects: List[Types.ProjectInfo]) -> String
+  "[#{projects.map { |project| encode_project(project) }.join(",")}]"
+end
+
+def encode_provider(provider: Types.ProviderInfo) -> String
+  base = "{\"id\":#{quoted(provider.id)}#{opt_string_field("integrationID", provider.integration_id)}"
+  base = "#{base},\"name\":#{quoted(provider.name)},\"activation\":#{quoted(provider.activation)}"
+  "#{base},\"package\":#{quoted(provider.package)}}"
+end
+
+def encode_provider_list(directory: String, providers: List[Types.ProviderInfo]) -> String
+  encoded = providers.map { |provider| encode_provider(provider) }.join(",")
+  encode_location_response(directory, "[#{encoded}]")
+end
+
+def encode_model(model: Types.ModelInfo) -> String
+  inputs = model.input_modalities.map { |each| quoted(each) }.join(",")
+  outputs = model.output_modalities.map { |each| quoted(each) }.join(",")
+  caps = "{\"tools\":#{bool_text(model.tools)},\"input\":[#{inputs}],\"output\":[#{outputs}]"
+  caps = "#{caps},\"temperature\":#{bool_text(model.temperature)}}"
+  cache_cost = "{\"read\":#{model.cache_read_cost},\"write\":#{model.cache_write_cost}}"
+  cost = "[{\"input\":#{model.cost_input},\"output\":#{model.cost_output},\"cache\":#{cache_cost}}]"
+
+  head = (
+    "{\"id\":#{quoted(model.id)},\"modelID\":#{quoted(model.model_id)},\"providerID\":#{quoted(model.provider_id)}"
+  )
+
+  head = "#{head},\"name\":#{quoted(model.name)},\"capabilities\":#{caps},\"variants\":[]"
+  tail = ",\"time\":{\"released\":#{model.released_ms}},\"cost\":#{cost},\"status\":#{quoted(model.status)}"
+  limit = "{\"context\":#{model.context},\"output\":#{model.output_limit}}"
+  tail = "#{tail},\"enabled\":#{bool_text(model.enabled)},\"limit\":#{limit}}"
+
+  "#{head}#{tail}"
+end
+
+def encode_model_list(directory: String, models: List[Types.ModelInfo]) -> String
+  encoded = models.map { |model| encode_model(model) }.join(",")
+  encode_location_response(directory, "[#{encoded}]")
+end
+
+def encode_agent(agent: Types.AgentInfo) -> String
+  rules = agent.permissions.map do |rule|
+    "{\"action\":#{quoted(rule.action)},\"resource\":#{quoted(rule.resource)},\"effect\":#{quoted(rule.effect)}}"
+  end
+
+  request = "{\"settings\":{},\"headers\":{},\"body\":{}}"
+  base = "{\"id\":#{quoted(agent.id)},\"name\":#{quoted(agent.name)},\"request\":#{request}"
+
+  base = "#{base}#{opt_string_field("description", agent.description)},\"mode\":#{quoted(agent.mode)}"
+  "#{base},\"hidden\":#{bool_text(agent.hidden)},\"permissions\":[#{rules.join(",")}]}"
+end
+
+def encode_agent_list(directory: String, agents: List[Types.AgentInfo]) -> String
+  encoded = agents.map { |agent| encode_agent(agent) }.join(",")
+  encode_location_response(directory, "[#{encoded}]")
+end
+
+def encode_config_entries(entries: List[Types.ConfigEntry]) -> String
+  encoded = entries.map { |entry| "{\"type\":#{quoted(entry.kind)},\"path\":#{quoted(entry.path)}}" }.join(",")
+  "[#{encoded}]"
+end
+
+private
 
 def escaped_char(ch: String) -> String
   return "\\\"" if ch == "\""
@@ -47,4 +186,26 @@ def escaped_char(ch: String) -> String
   end
 
   ch
+end
+
+def opt_string_field(name: String, value: Optional[String]) -> String
+  case value
+    some(text) -> ",\"#{name}\":#{quoted(text)}"
+    none -> ""
+  end
+end
+
+def opt_int_field(name: String, value: Optional[Int]) -> String
+  case value
+    some(number) -> ",\"#{name}\":#{number}"
+    none -> ""
+  end
+end
+
+def bool_text(value: Bool) -> String
+  if value
+    "true"
+  else
+    "false"
+  end
 end

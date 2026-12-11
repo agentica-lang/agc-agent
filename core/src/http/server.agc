@@ -262,7 +262,7 @@ def serve(options: Config.Options, sessions: Sessions.Sessions, lock: File.Handl
   port = Bond.local_port(http)
   case write_server_json(options.state_dir, Protocol.ServerInfo(port: port, token: token, pid: System.pid))
     ok(_) ->
-      case start_compat(options)
+      case start_compat(options, sessions)
         ok(compat_http) ->
           compat_port = 0
           case compat_http
@@ -299,14 +299,14 @@ def serve(options: Config.Options, sessions: Sessions.Sessions, lock: File.Handl
 end
 
 ## The compat listener of `serve`: none when no password is set, so its port is never opened by default.
-def start_compat(options: Config.Options) -> Result[Optional[HTTP.Server]]
+def start_compat(options: Config.Options, sessions: Sessions.Sessions) -> Result[Optional[HTTP.Server]]
   return ok(none) if options.compat_password.unwrap_or("").empty?
 
   case options.compat_password
     some(password) ->
       tmp = System.env("TMPDIR").unwrap_or("/tmp")
       case Bond.start_with(
-        OpencodeApp.app(password, options.compat_cors, tmp),
+        OpencodeApp.app(password, options.compat_cors, tmp, some(sessions)),
         options.compat_host,
         options.compat_port,
         HTTP.ServerOptions(max_body_bytes: MAX_BODY_BYTES),
