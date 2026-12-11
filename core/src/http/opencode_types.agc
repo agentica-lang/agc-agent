@@ -99,3 +99,22 @@ struct ConfigEntry
   kind: String
   path: String
 end
+
+## What a sessions-list cursor carries: the page's order and filters with its offset, so following the
+## cursor needs no other parameter (the upstream contract).
+struct SessionCursor
+  order: String
+  start: Int
+  directory: String
+  project: String
+  search: String
+  archived: String
+  parent: String
+end
+
+## What a messages cursor carries: its order and type filter with its offset.
+struct MessagesCursor
+  order: String
+  start: Int
+  kind: String
+end

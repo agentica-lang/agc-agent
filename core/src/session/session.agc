@@ -206,6 +206,23 @@ def activity(sessions: Sessions) -> Result[Activity]
   ok(Activity(sessions: all.size, running: running, busy: busy))
 end
 
+## The ids of the loaded sessions whose turn or shell command runs now: the same loaded-only scan as
+## `activity`, because a running turn implies its actor is loaded, and no session is loaded for this.
+def running_ids(sessions: Sessions) -> Result[List[String]]
+  all = try entries(sessions)
+  ids: List[String] = []
+  for entry in all
+    for session in option_list(entry.session)
+      case SessionActor.load(session.address)
+        ok(load) if load.running -> ids = ids.push(entry.summary.id)
+        _ -> nil
+      end
+    end
+  end
+
+  ok(ids)
+end
+
 ## Stops the running turn or shell command of every session: how many ran.
 def cancel_turns(sessions: Sessions) -> Result[Int]
   stopped = 0

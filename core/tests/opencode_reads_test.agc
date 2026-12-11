@@ -13,11 +13,28 @@ def body_of(response: HTTP.Response) -> Result[String] = String.from_bytes(respo
 
 def oc_session(id: String) -> String = "ses_#{id}"
 
+def cursor_next(body: String) -> String
+  case body.index_of("\"next\":\"")
+    some(start) ->
+      rest = body.slice(start + 8, body.length - start - 8)
+      case rest.index_of("\"")
+        some(end_at) -> rest.slice(0, end_at)
+        none -> ""
+      end
+
+    none -> ""
+  end
+end
+
+def in_query(token: String) -> String = token.replace("%", "%25").replace("|", "%7C")
+
 # The session list, one session and the active map answer the OpenCode shapes, translated from Finn ids.
 def test_the_session_reads_answer_the_open_code_shapes() -> Result[Void]
   H.using(H.Setup(replies: [], compat_password: "secret")) do |h|
     empty = try body_of(try compat(h, "/api/session"))
     try Test.eq(empty, "{\"data\":[],\"cursor\":{\"previous\":null,\"next\":null}}")
+    fixture = try File.read_text("tests/fixtures/opencode/session.list.json")
+    try Test.assert(fixture.include?("\"cursor\""), "the recorded phase 0 fixture")
     active = try body_of(try compat(h, "/api/session/active"))
     try Test.eq(active, "{\"data\":{}}")
 
@@ -28,6 +45,10 @@ def test_the_session_reads_answer_the_open_code_shapes() -> Result[Void]
 
     one = try body_of(try compat(h, "/api/session/#{oc_session(id)}"))
     try Test.assert(one.include?("\"location\":{\"directory\":\"#{h.work}\"}"), "the session: #{one}")
+    try Test.assert(
+      one.include?("\"model\":{\"id\":\"qwen2.5-0.5b-instruct\",\"providerID\":\"local\"}"),
+      "the session: #{one}",
+    )
 
     missing = try compat(h, "/api/session/ses_nope")
     try Test.eq(missing.status, 404)
@@ -63,9 +84,12 @@ def test_messages_group_the_turn_and_page() -> Result[Void]
     first = try body_of(try compat(h, "#{path}&limit=1"))
     try Test.assert(first.include?("\"type\":\"user\""), "the first page: #{first}")
     try Test.assert(not first.include?("\"type\":\"assistant\""), "the first page: #{first}")
-    try Test.assert(first.include?("\"next\":\"1\""), "the first page: #{first}")
-    second = try body_of(try compat(h, "#{path}&limit=1&cursor=1"))
+    next = cursor_next(first)
+    try Test.assert(not next.empty?, "the first page: #{first}")
+    base = "/api/session/#{oc_session(id)}/message"
+    second = try body_of(try compat(h, "#{base}?limit=1&cursor=#{in_query(next)}"))
     try Test.assert(second.include?("\"type\":\"assistant\""), "the second page: #{second}")
+    try Test.assert(not second.include?("\"type\":\"user\""), "the second page: #{second}")
 
     only_user = try body_of(try compat(h, "#{path}&type=user"))
     try Test.assert(not only_user.include?("\"type\":\"assistant\""), "the user page: #{only_user}")
@@ -87,10 +111,14 @@ def test_the_catalog_reads_answer_their_shapes() -> Result[Void]
 
     providers = try body_of(try compat(h, "/api/provider"))
     try Test.assert(providers.include?("\"id\":\"local\""), "the providers: #{providers}")
+    one_provider = try body_of(try compat(h, "/api/provider/local"))
+    try Test.assert(one_provider.include?("\"id\":\"local\""), "the provider: #{one_provider}")
     try Test.eq((try compat(h, "/api/provider/nope")).status, 404)
 
     agents = try body_of(try compat(h, "/api/agent"))
     try Test.assert(agents.include?("\"id\":\"build\""), "the agents: #{agents}")
+    one_agent = try body_of(try compat(h, "/api/agent/build"))
+    try Test.assert(one_agent.include?("\"id\":\"build\""), "the agent: #{one_agent}")
     try Test.eq((try compat(h, "/api/agent/nope")).status, 404)
 
     location = try body_of(try compat(h, "/api/location?location%5Bdirectory%5D=#{h.work}"))
@@ -102,5 +130,67 @@ def test_the_catalog_reads_answer_their_shapes() -> Result[Void]
 
     config = try body_of(try compat(h, "/api/config"))
     Test.eq(config, "[]")
+  end
+end
+
+# A sessions cursor carries its order: following it without repeating `order` reaches the other session.
+def test_the_session_list_pages_without_repeating_the_order() -> Result[Void]
+  H.using(H.Setup(replies: [], compat_password: "secret")) do |h|
+    try Dir.mkdir("#{h.work}/other")
+    first_id = try H.new_session(h)
+    second_id = try H.new_session_in(h, "#{h.work}/other")
+    page1 = try body_of(try compat(h, "/api/session?order=asc&limit=1"))
+    try Test.assert(
+      page1.include?(oc_session(first_id)) or page1.include?(oc_session(second_id)),
+      "the first page: #{page1}",
+    )
+
+    first_seen = oc_session(second_id)
+    if page1.include?(oc_session(first_id))
+      first_seen = oc_session(first_id)
+    end
+
+    other_seen = oc_session(first_id)
+    if page1.include?(oc_session(first_id))
+      other_seen = oc_session(second_id)
+    end
+
+    next = cursor_next(page1)
+    try Test.assert(not next.empty?, "the first page: #{page1}")
+    page2 = try body_of(try compat(h, "/api/session?limit=1&cursor=#{in_query(next)}"))
+    try Test.assert(page2.include?(other_seen), "the second page: #{page2}")
+    try Test.assert(not page2.include?(first_seen), "the second page: #{page2}")
+    Test.eq((try compat(h, "/api/session?cursor=bogus")).status, 400)
+  end
+end
+
+# While a turn waits for its approval the session is in the active map; when it ends the map is empty again.
+def test_active_lists_the_running_session() -> Result[Void]
+  H.using(H.Setup(replies: ["bash_echo.sse", "text.sse"], compat_password: "secret")) do |h|
+    id = try H.new_session(h)
+    sub = try H.subscribe(h, id)
+    _ = try H.send(h, id, "Echo it.")
+    sub = try H.until(sub, Protocol.EventKind.ApprovalRequested)
+    active = try body_of(try compat(h, "/api/session/active"))
+    try Test.assert(active.include?("\"#{oc_session(id)}\":{\"type\":\"running\"}"), "the active sessions: #{active}")
+
+    asked = try H.approval(sub)
+    _ = try H.approve(h, id, asked.approval_id, Protocol.Decision.Allow)
+    _ = try H.until(sub, Protocol.EventKind.TurnFinished)
+    done = try body_of(try compat(h, "/api/session/active"))
+    Test.eq(done, "{\"data\":{}}")
+  end
+end
+
+# A turn that does not end as asked carries its `finish`, not an empty text part for the stop item.
+def test_a_non_end_turn_finish_is_the_finish_not_an_empty_part() -> Result[Void]
+  H.using(H.Setup(replies: ["text_length.sse"], compat_password: "secret")) do |h|
+    id = try H.new_session(h)
+    sub = try H.subscribe(h, id)
+    _ = try H.send(h, id, "Write at length.")
+    _ = try H.until(sub, Protocol.EventKind.TurnFinished)
+    body = try body_of(try compat(h, "/api/session/#{oc_session(id)}/message?order=asc"))
+    try Test.assert(body.include?("\"finish\":\"length\""), "the messages: #{body}")
+    Test.assert(not body.include?("\"text\":\"\""), "the messages: #{body}")
   end
 end

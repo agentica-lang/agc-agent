@@ -1,5 +1,5 @@
-## The OpenCode-compatible app: a second Bond app, on its own listener, answering `GET /api/info` behind
-## Basic auth and CORS, and OpenCode-shaped errors everywhere else until the later phases mount the API.
+## The OpenCode-compatible app: a second Bond app, on its own listener, answering `GET /api/info` and the
+## phase 2 reads behind Basic auth and CORS, and OpenCode-shaped errors for the rest until later phases.
 ## The `/v1` app in `server` is untouched: this one shares nothing but the process.
 
 import URI from "std/uri"
@@ -10,13 +10,15 @@ import Sessions from "../session/session"
 import Auth from "opencode_auth"
 import Catalog from "opencode_catalog"
 import Translate from "opencode_sessions"
+import Types from "opencode_types"
 import Wire from "opencode_wire"
 
 CHALLENGE = "Basic realm=\"Secure Area\""
 UNAUTHORIZED_MESSAGE = "Authentication required"
 
 ## The routes: cross-site refusal, preflight and the password in `guard` (before), the CORS headers on
-## every answer in `cors_headers` (after, which also runs for halted and 404 answers), then the one route.
+## every answer in `cors_headers` (after, which also runs for halted and 404 answers), then `/api/info`
+## and, when sessions are given, the phase 2 reads.
 def app(password: String, cors: List[String], tmp: String, sessions: Optional[Sessions.Sessions] = none) -> Bond.App
   built = Bond.app()
   built = built |> Bond.before(->(conn) { ok(guard(password, cors, conn)) })
@@ -83,63 +85,76 @@ def list_sessions(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.C
     end
   end
 
-  archived = query_text(conn, "archived")
-  return ok(json(conn, 200, Wire.encode_session_list([], none, none))) if archived == "true"
+  state = Types.SessionCursor(
+    order: "desc",
+    start: 0,
+    directory: directory_of(conn),
+    project: query_text(conn, "project"),
+    search: query_text(conn, "search"),
+    archived: query_text(conn, "archived"),
+    parent: query_text(conn, "parentID"),
+  )
 
-  if archived != "" and archived != "false"
-    return ok(invalid_request(conn, "archived must be true or false", "archived"))
+  directory_param = query_text(conn, "directory")
+  if not directory_param.empty?
+    state = state.with(directory: directory_param)
   end
 
-  order = query_text(conn, "order")
-  if order != "" and order != "asc" and order != "desc"
-    return ok(invalid_request(conn, "order must be asc or desc", "order"))
+  order_param = query_text(conn, "order")
+  if not order_param.empty?
+    state = state.with(order: order_param)
   end
 
-  start = 0
   cursor = query_text(conn, "cursor")
   if not cursor.empty?
-    case offset_of(cursor)
-      ok(parsed) -> start = parsed
+    case decode_session_cursor(cursor)
+      ok(decoded) -> state = decoded
       error(_) -> return ok(invalid_cursor(conn))
     end
   end
 
-  parent = query_text(conn, "parentID")
-  return ok(json(conn, 200, Wire.encode_session_list([], none, none))) if parent != "" and parent != "null"
+  if state.order != "asc" and state.order != "desc"
+    return ok(invalid_request(conn, "order must be asc or desc", "order"))
+  end
+
+  return ok(json(conn, 200, Wire.encode_session_list([], none, none))) if state.archived == "true"
+
+  if state.archived != "" and state.archived != "false"
+    return ok(invalid_request(conn, "archived must be true or false", "archived"))
+  end
+
+  return ok(json(conn, 200, Wire.encode_session_list([], none, none))) if state.parent != "" and state.parent != "null"
 
   case Sessions.list(sessions)
     ok(summaries) ->
-      ordered = ordered_summaries(summaries, conn, order)
-      page = page_of(ordered, start, limit).map { |summary| Translate.session_info(summary) }
-      body = Wire.encode_session_list(page, previous_cursor(start, limit), next_cursor(start, limit, ordered.size))
-      ok(json(conn, 200, body))
+      ordered = ordered_summaries(summaries, state)
+      page = page_of(ordered, state.start, limit).map { |summary| Translate.session_info(summary) }
+      previous = cursor_at(state, previous_start(state.start, limit))
+      next = cursor_at(state, next_start(state.start, limit, ordered.size))
+      ok(json(conn, 200, Wire.encode_session_list(page, previous, next)))
 
-    error(e) -> ok(json(conn, 500, Wire.encode_error("UnknownError", e.message)))
+    error(_) -> ok(unknown_error(conn))
   end
 end
 
 def ordered_summaries(
   summaries: List[Protocol.SessionSummary],
-  conn: Bond.Conn,
-  order: String,
+  state: Types.SessionCursor,
 ) -> List[Protocol.SessionSummary]
-  filtered = filter_summaries(summaries, conn)
-  return reverse_of(filtered) if order == "asc"
+  filtered = filter_summaries(summaries, state)
+  return reverse_of(filtered) if state.order == "asc"
 
   filtered
 end
 
-def filter_summaries(summaries: List[Protocol.SessionSummary], conn: Bond.Conn) -> List[Protocol.SessionSummary]
-  directory = query_text(conn, "directory")
-  if directory.empty?
-    directory = directory_of(conn)
-  end
-
-  project = query_text(conn, "project")
-  search = query_text(conn, "search").downcase
+def filter_summaries(
+  summaries: List[Protocol.SessionSummary],
+  state: Types.SessionCursor,
+) -> List[Protocol.SessionSummary]
+  search = state.search.downcase
   filtered: List[Protocol.SessionSummary] = []
   for summary in summaries
-    if directory_matches(summary, directory, project) and search_matches(summary, search)
+    if directory_matches(summary, state.directory, state.project) and search_matches(summary, search)
       filtered = filtered.push(summary)
     end
   end
@@ -158,23 +173,12 @@ def search_matches(summary: Protocol.SessionSummary, search: String) -> Bool
 end
 
 def active_sessions(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.Conn]
-  case Sessions.list(sessions)
-    ok(summaries) ->
-      entries: List[String] = []
-      for summary in summaries
-        case Sessions.snapshot(sessions, summary.id)
-          ok(snapshot) ->
-            if snapshot.turn_id.some?
-              entries = entries.push("#{Wire.quoted(Translate.session_id(summary.id))}:{\"type\":\"running\"}")
-            end
-
-          error(_) -> nil
-        end
-      end
-
+  case Sessions.running_ids(sessions)
+    ok(ids) ->
+      entries = ids.map { |id| "#{Wire.quoted(Translate.session_id(id))}:{\"type\":\"running\"}" }
       ok(json(conn, 200, "{\"data\":{#{entries.join(",")}}}"))
 
-    error(e) -> ok(json(conn, 500, Wire.encode_error("UnknownError", e.message)))
+    error(_) -> ok(unknown_error(conn))
   end
 end
 
@@ -185,7 +189,7 @@ def get_session(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.Con
       info = Translate.snapshot_info(snapshot, updated_s_of(sessions, snapshot.id))
       ok(json(conn, 200, "{\"data\":#{Wire.encode_session_info(info)}}"))
 
-    error(e) -> ok(session_not_found(conn, oc_id, e.message))
+    error(e) -> ok(session_error(conn, oc_id, e))
   end
 end
 
@@ -193,16 +197,11 @@ def list_messages(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.C
   oc_id = try Bond.param(conn, "sessionID")
   case Sessions.snapshot(sessions, Translate.finn_session_id(oc_id))
     ok(snapshot) -> ok(messages_answer(sessions, conn, snapshot))
-    error(e) -> ok(session_not_found(conn, oc_id, e.message))
+    error(e) -> ok(session_error(conn, oc_id, e))
   end
 end
 
 def messages_answer(sessions: Sessions.Sessions, conn: Bond.Conn, snapshot: Protocol.Session) -> Bond.Conn
-  order = query_text(conn, "order")
-  if order != "" and order != "asc" and order != "desc"
-    return invalid_request(conn, "order must be asc or desc", "order")
-  end
-
   limit = 50
   limit_text = query_text(conn, "limit")
   if not limit_text.empty?
@@ -212,42 +211,37 @@ def messages_answer(sessions: Sessions.Sessions, conn: Bond.Conn, snapshot: Prot
     end
   end
 
-  start = 0
+  state = Types.MessagesCursor(order: "desc", start: 0, kind: query_text(conn, "type"))
+  order_param = query_text(conn, "order")
+  if not order_param.empty?
+    state = state.with(order: order_param)
+  end
+
   cursor = query_text(conn, "cursor")
   if not cursor.empty?
-    case offset_of(cursor)
-      ok(parsed) -> start = parsed
+    case decode_messages_cursor(cursor)
+      ok(decoded) -> state = decoded
       error(_) -> return invalid_cursor(conn)
     end
   end
 
+  return invalid_request(conn, "order must be asc or desc", "order") if state.order != "asc" and state.order != "desc"
+
   provider = Translate.provider_of(snapshot.provider, snapshot.api)
-  agent = "build"
-  case snapshot.profile
-    some(profile) -> agent = profile.name
-    none -> nil
-  end
-
   fallback_ms = updated_s_of(sessions, snapshot.id) * 1000
-  records = Translate.encode_messages(
-    snapshot.history,
-    0,
-    snapshot.id,
-    agent,
-    Translate.model_ref(provider, snapshot.model),
-    provider,
-    fallback_ms,
-  )
+  # The catalog offers only `build` in this phase, so messages name it whatever Finn profile the session has.
+  records = Translate.encode_messages(snapshot.history, 0, snapshot.id, "build", snapshot.model, provider, fallback_ms)
 
-  filtered = filter_records(records, query_text(conn, "type"))
+  filtered = filter_records(records, state.kind)
   ordered = filtered
-  if order != "asc"
+  if state.order != "asc"
     ordered = reverse_of(filtered)
   end
 
-  page = page_of(ordered, start, limit).map { |record| record.text }
-  cursor_body = Wire.encode_cursor(previous_cursor(start, limit), next_cursor(start, limit, ordered.size))
-  json(conn, 200, "{\"data\":[#{page.join(",")}],\"cursor\":#{cursor_body}}")
+  page = page_of(ordered, state.start, limit).map { |record| record.text }
+  previous = messages_cursor_at(state, previous_start(state.start, limit))
+  next = messages_cursor_at(state, next_start(state.start, limit, ordered.size))
+  json(conn, 200, "{\"data\":[#{page.join(",")}],\"cursor\":#{Wire.encode_cursor(previous, next)}}")
 end
 
 def list_models(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.Conn]
@@ -323,7 +317,7 @@ def list_projects(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.C
 
       ok(json(conn, 200, Wire.encode_project_list(Catalog.projects(directories))))
 
-    error(e) -> ok(json(conn, 500, Wire.encode_error("UnknownError", e.message)))
+    error(_) -> ok(unknown_error(conn))
   end
 end
 
@@ -395,10 +389,19 @@ def json(conn: Bond.Conn, status: Int, text: String) -> Bond.Conn
   Bond.header(Bond.text(conn, status, text), "content-type", "application/json")
 end
 
-def session_not_found(conn: Bond.Conn, oc_id: String, message: String) -> Bond.Conn
+## A snapshot failure as the OpenCode error it is: not found, or unavailable while the session loads.
+## Messages stay generic: the underlying error can carry filesystem paths.
+def session_error(conn: Bond.Conn, oc_id: String, e: Error) -> Bond.Conn
+  if e.kind == Protocol.KIND_SESSION_UNAVAILABLE
+    return json(conn, 503, Wire.encode_error("ServiceUnavailableError", "the session is not available yet"))
+  end
+
+  message = "no such session: #{oc_id}"
   body = "{\"_tag\":\"SessionNotFoundError\",\"sessionID\":#{Wire.quoted(oc_id)},\"message\":#{Wire.quoted(message)}}"
   json(conn, 404, body)
 end
+
+def unknown_error(conn: Bond.Conn) -> Bond.Conn = json(conn, 500, Wire.encode_error("UnknownError", "internal error"))
 
 def invalid_cursor(conn: Bond.Conn) -> Bond.Conn
   json(conn, 400, Wire.encode_error("InvalidCursorError", "the cursor is not valid"))
@@ -451,9 +454,9 @@ def first_cwd(sessions: Sessions.Sessions) -> String
         return summary.cwd
       end
 
-      ""
+      "/"
 
-    error(_) -> ""
+    error(_) -> "/"
   end
 end
 
@@ -470,14 +473,23 @@ def updated_s_of(sessions: Sessions.Sessions, finn_id: String) -> Int
   end
 end
 
-def offset_of(text: String) -> Result[Int]
-  case text.to_i
-    ok(parsed) if parsed >= 0 -> ok(parsed)
-    _ -> error("the cursor is not valid")
+## The cursors carry their page's order and filters (upstream's contract), so following one needs no
+## other parameter: a present cursor replaces the query's order and filters entirely.
+def cursor_at(state: Types.SessionCursor, start: Optional[Int]) -> Optional[String]
+  case start
+    some(offset) -> some(encode_session_cursor(state.with(start: offset)))
+    none -> none
   end
 end
 
-def previous_cursor(start: Int, limit: Int) -> Optional[String]
+def messages_cursor_at(state: Types.MessagesCursor, start: Optional[Int]) -> Optional[String]
+  case start
+    some(offset) -> some(encode_messages_cursor(state.with(start: offset)))
+    none -> none
+  end
+end
+
+def previous_start(start: Int, limit: Int) -> Optional[Int]
   return none if start == 0
 
   before = start - limit
@@ -485,14 +497,73 @@ def previous_cursor(start: Int, limit: Int) -> Optional[String]
     before = 0
   end
 
-  some("#{before}")
+  some(before)
 end
 
-def next_cursor(start: Int, limit: Int, size: Int) -> Optional[String]
+def next_start(start: Int, limit: Int, size: Int) -> Optional[Int]
   return none if start + limit >= size
 
-  some("#{start + limit}")
+  some(start + limit)
 end
+
+def encode_session_cursor(state: Types.SessionCursor) -> String
+  fields = [
+    state.order,
+    "#{state.start}",
+    escape_field(state.directory),
+    escape_field(state.project),
+    escape_field(state.search),
+    escape_field(state.archived),
+    escape_field(state.parent),
+  ]
+
+  fields.join("|")
+end
+
+def decode_session_cursor(text: String) -> Result[Types.SessionCursor]
+  parts = text.split("|")
+  return error("the cursor is not valid") if parts.size != 7
+
+  return error("the cursor is not valid") if parts[0] != "asc" and parts[0] != "desc"
+
+  case parts[1].to_i
+    ok(start) if start >= 0 ->
+      ok(
+        Types.SessionCursor(
+          order: parts[0],
+          start: start,
+          directory: unescape_field(parts[2]),
+          project: unescape_field(parts[3]),
+          search: unescape_field(parts[4]),
+          archived: unescape_field(parts[5]),
+          parent: unescape_field(parts[6]),
+        ),
+      )
+
+    _ -> error("the cursor is not valid")
+  end
+end
+
+def encode_messages_cursor(state: Types.MessagesCursor) -> String
+  "#{state.order}|#{state.start}|#{escape_field(state.kind)}"
+end
+
+def decode_messages_cursor(text: String) -> Result[Types.MessagesCursor]
+  parts = text.split("|")
+  return error("the cursor is not valid") if parts.size != 3
+
+  return error("the cursor is not valid") if parts[0] != "asc" and parts[0] != "desc"
+
+  case parts[1].to_i
+    ok(start) if start >= 0 -> ok(Types.MessagesCursor(order: parts[0], start: start, kind: unescape_field(parts[2])))
+
+    _ -> error("the cursor is not valid")
+  end
+end
+
+def escape_field(text: String) -> String = text.replace("%", "%25").replace("|", "%7C")
+
+def unescape_field(text: String) -> String = text.replace("%7C", "|").replace("%25", "%")
 
 def page_of[T](items: List[T], start: Int, limit: Int) -> List[T]
   page: List[T] = []

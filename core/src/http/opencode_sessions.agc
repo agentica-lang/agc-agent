@@ -40,13 +40,6 @@ def project_id(directory: String) -> String
   "#{PRJ_PREFIX}#{hash}"
 end
 
-## `provider/model`, the reference the app sends back; the bare model when there is no provider.
-def model_ref(provider: String, model: String) -> String
-  return model if provider.empty?
-
-  "#{provider}/#{model}"
-end
-
 def provider_of(provider: String, api: String) -> String
   return provider if not provider.empty?
 
@@ -58,7 +51,7 @@ def session_info(summary: Protocol.SessionSummary) -> Types.SessionInfo
   Types.SessionInfo(
     id: session_id(summary.id),
     project_id: project_id(summary.cwd),
-    model_id: model_ref(provider, summary.model),
+    model_id: summary.model,
     provider_id: provider,
     created_ms: summary.updated_s * 1000,
     updated_ms: summary.updated_s * 1000,
@@ -75,7 +68,7 @@ def snapshot_info(snapshot: Protocol.Session, updated_s: Int) -> Types.SessionIn
   Types.SessionInfo(
     id: session_id(snapshot.id),
     project_id: project_id(snapshot.cwd),
-    model_id: model_ref(provider, snapshot.model),
+    model_id: snapshot.model,
     provider_id: provider,
     cost: snapshot.cost.unwrap_or(0.0),
     tokens_input: tokens[0],
@@ -137,10 +130,9 @@ def encode_messages(
         assistant_at = absolute
       end
 
-      parts = parts.push(encode_part(item, part_id(session_key, absolute), fallback_ms))
       case item.stop
         some(finished) -> finish = some(finish_of(finished.stop_reason))
-        none -> nil
+        none -> parts = parts.push(encode_part(item, part_id(session_key, absolute), fallback_ms))
       end
     end
 
@@ -247,6 +239,8 @@ def message_id(session_key: String, index: Int) -> String = "#{MSG_PREFIX}#{sess
 
 def part_id(session_key: String, index: Int) -> String = "#{PRT_PREFIX}#{session_key}_#{index}"
 
+## From the last model call: `input` and caches are that call's, `output` is the session sum, and
+## `reasoning` stays 0 because Finn's usage has no reasoning split.
 def tokens_of(snapshot: Protocol.Session) -> List[Int]
   case snapshot.usage
     some(usage) -> [usage.input, usage.output, 0, usage.cache_read, usage.cache_write]

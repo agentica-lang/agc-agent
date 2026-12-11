@@ -71,6 +71,7 @@ def location(directory: String) -> Types.LocationInfo
   Types.LocationInfo(directory: directory, project: some(project))
 end
 
+## Finn does not tell a project's VCS or age here: `git` and zero times are the documented approximation.
 def project(directory: String) -> Types.ProjectInfo
   Types.ProjectInfo(id: OpencodeSessions.project_id(directory), canonical: directory)
 end
