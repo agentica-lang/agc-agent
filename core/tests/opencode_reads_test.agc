@@ -48,7 +48,7 @@ def in_query(token: String) -> String = token.replace("%", "%25").replace("|", "
 def test_the_session_reads_answer_the_open_code_shapes() -> Result[Void]
   H.using(H.Setup(replies: ["text.sse"], compat_password: "secret")) do |h|
     empty = try body_of(try compat(h, "/api/session"))
-    try Test.eq(empty, "{\"data\":[],\"cursor\":{\"previous\":null,\"next\":null}}")
+    try Test.eq(empty, "{\"data\":[],\"cursor\":{}}")
     fixture = try File.read_text("tests/fixtures/opencode/session.list.json")
     try Test.assert(fixture.include?("\"cursor\""), "the recorded phase 0 fixture")
     active = try body_of(try compat(h, "/api/session/active"))
@@ -88,7 +88,7 @@ def test_the_session_reads_answer_the_open_code_shapes() -> Result[Void]
     projected = try body_of(try compat(h, "/api/session?project=#{Translate.project_id(h.work)}"))
     try Test.assert(projected.include?(oc_session(id)), "the project filter: #{projected}")
     archived = try body_of(try compat(h, "/api/session?archived=true"))
-    try Test.eq(archived, "{\"data\":[],\"cursor\":{\"previous\":null,\"next\":null}}")
+    try Test.eq(archived, "{\"data\":[],\"cursor\":{}}")
     try Test.eq((try compat(h, "/api/session?limit=0")).status, 400)
     try Test.eq((try compat(h, "/api/session?order=sideways")).status, 400)
     Test.eq((try compat(h, "/api/session?archived=yes")).status, 400)
@@ -114,6 +114,7 @@ def test_messages_group_the_turn_and_page() -> Result[Void]
     try Test.assert(all.include?("\"type\":\"tool\""), "the messages: #{all}")
     try Test.assert(all.include?("\"name\":\"bash\""), "the messages: #{all}")
     try Test.assert(all.include?("Hello"), "the messages: #{all}")
+    try Test.assert(not all.include?("\"type\":\"text\",\"id\""), "the messages: #{all}")
 
     again = try body_of(try compat(h, path))
     try Test.eq(again, all)
@@ -270,7 +271,10 @@ def test_the_default_model_is_never_the_sentinel() -> Result[Void]
     models = try body_of(try compat(h, "/api/model"))
     try Test.assert(not models.include?("\"id\":\"default\""), "the models: #{models}")
     default = try body_of(try compat(h, "/api/model/default"))
-    Test.assert(not default.include?("\"id\":\"default\""), "the default model: #{default}")
+    try Test.assert(not default.include?("\"id\":\"default\""), "the default model: #{default}")
+    id = try H.new_session(h)
+    one = try body_of(try compat(h, "/api/session/#{oc_session(id)}"))
+    Test.assert(not one.include?("\"model\":{"), "the session: #{one}")
   end
 end
 
@@ -305,5 +309,6 @@ def test_a_tool_part_keeps_the_diff() -> Result[Void]
   end
 
   joined = encoded.join("\n")
+  try Test.assert(joined.include?("\"summary\":\"edit a file\""), "the messages: #{joined}")
   Test.assert(joined.include?("+ added line"), "the messages: #{joined}")
 end

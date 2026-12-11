@@ -27,7 +27,12 @@ def quoted(text: String) -> String
 end
 
 def encode_session_info(info: Types.SessionInfo) -> String
-  model = "{\"id\":#{quoted(info.model_id)},\"providerID\":#{quoted(info.provider_id)}}"
+  model_text = ""
+  case info.model_id
+    some(model_id) -> model_text = ",\"model\":#{encode_model_ref(model_id, info.provider_id.unwrap_or(""))}"
+    none -> nil
+  end
+
   tokens = "{\"input\":#{info.tokens_input},\"output\":#{info.tokens_output},"
   cache = "{\"read\":#{info.cache_read},\"write\":#{info.cache_write}}"
   tokens = "#{tokens}\"reasoning\":#{info.tokens_reasoning},\"cache\":#{cache}}"
@@ -35,7 +40,7 @@ def encode_session_info(info: Types.SessionInfo) -> String
   time = "{\"created\":#{info.created_ms},\"updated\":#{info.updated_ms}"
   time = "#{time}#{opt_int_field("busy", info.busy_ms)}#{opt_int_field("idle", info.idle_ms)}}"
   base = "{\"id\":#{quoted(info.id)},\"projectID\":#{quoted(info.project_id)}"
-  base = "#{base}#{opt_string_field("agent", info.agent)},\"model\":#{model}"
+  base = "#{base}#{opt_string_field("agent", info.agent)}#{model_text}"
   rest = ",\"cost\":#{info.cost},\"tokens\":#{tokens},\"time\":#{time}"
   rest = "#{rest}#{opt_string_field("title", info.title)},\"location\":{\"directory\":#{quoted(info.directory)}}}"
   "#{base}#{rest}"
@@ -48,7 +53,24 @@ end
 
 ## The `{previous, next}` cursor object of a paged list; each side is an opaque string or null.
 def encode_cursor(previous: Optional[String], next: Optional[String]) -> String
-  "{\"previous\":#{cursor_text(previous)},\"next\":#{cursor_text(next)}}"
+  fields = ""
+  case previous
+    some(text) -> fields = "\"previous\":#{quoted(text)}"
+    none -> nil
+  end
+
+  case next
+    some(text) ->
+      if fields.empty?
+        fields = "\"next\":#{quoted(text)}"
+      else
+        fields = "#{fields},\"next\":#{quoted(text)}"
+      end
+
+    none -> nil
+  end
+
+  "{#{fields}}"
 end
 
 ## A model reference (`Model.Ref`): `id` is the bare model id, with its provider beside it;
@@ -177,13 +199,6 @@ def opt_int_field(name: String, value: Optional[Int]) -> String
   case value
     some(number) -> ",\"#{name}\":#{number}"
     none -> ""
-  end
-end
-
-def cursor_text(value: Optional[String]) -> String
-  case value
-    some(text) -> quoted(text)
-    none -> "null"
   end
 end
 

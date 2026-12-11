@@ -200,7 +200,12 @@ def get_session(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.Con
   oc_id = try Bond.param(conn, "sessionID")
   case Sessions.snapshot(sessions, Translate.finn_session_id(oc_id))
     ok(snapshot) ->
-      info = Translate.snapshot_info(snapshot, updated_s_of(sessions, snapshot.id))
+      info = Translate.snapshot_info(
+        snapshot,
+        updated_s_of(sessions, snapshot.id),
+        Sessions.created_ms(sessions, snapshot.id),
+      )
+
       ok(json(conn, 200, "{\"data\":#{Wire.encode_session_info(info)}}"))
 
     error(e) -> ok(session_error(conn, oc_id, e))

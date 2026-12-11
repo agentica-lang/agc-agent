@@ -6,8 +6,6 @@
 struct SessionInfo
   id: String
   project_id: String
-  model_id: String
-  provider_id: String
   cost: Float = 0.0
   tokens_input: Int = 0
   tokens_output: Int = 0
@@ -21,6 +19,8 @@ struct SessionInfo
   busy_ms: Optional[Int] = none
   idle_ms: Optional[Int] = none
   title: Optional[String] = none
+  model_id: Optional[String] = none
+  provider_id: Optional[String] = none
 end
 
 ## The project a location belongs to (`Location.Info.project`).

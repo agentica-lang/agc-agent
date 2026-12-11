@@ -273,6 +273,20 @@ def updated_s(sessions: Sessions, id: String) -> Int
   end
 end
 
+## When a session began, from its file header; 0 when there is no such session.
+def created_ms(sessions: Sessions, id: String) -> Int
+  case entries(sessions)
+    ok(all) ->
+      for entry in all
+        return entry.header.created_ms if entry.summary.id == id
+      end
+
+      0
+
+    error(_) -> 0
+  end
+end
+
 ## The pending approvals of the loaded children of `id`, each stamped with its owner, so a client that attaches
 ## while a child asks recovers it from the snapshot with its provenance (the replay shows the same events).
 def children_pending(sessions: Sessions, id: String) -> List[Protocol.ApprovalRequested]
