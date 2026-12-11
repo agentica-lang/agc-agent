@@ -44,13 +44,20 @@ def challenge?(conn: Bond.Conn) -> Bool
   mode.empty? or mode == "navigate"
 end
 
+## Whether the path is the API's, as upstream compares it: lowercased and cut at `;` or `#`, so `/API/info`
+## and `/api;/info` are the API too (Bond canonicalizes `//` and `%XX`, but not case).
+def api_path?(conn: Bond.Conn) -> Bool
+  path = conn.path.downcase.split(";")[0].split("#")[0]
+  path == "/api" or path.start_with?("/api/")
+end
+
 ## Whether to refuse the request before CORS, as OpenCode's request-site guard does: a cross-site or
 ## same-site browser request to `/api` from an origin that may not call it, navigations included.
 def cross_site?(conn: Bond.Conn, extras: List[String]) -> Bool
   site = header(conn, "sec-fetch-site")
   return false if site != "cross-site" and site != "same-site"
 
-  return false if conn.path != "/api" and not conn.path.start_with?("/api/")
+  return false if not api_path?(conn)
 
   return true if header(conn, "sec-fetch-mode") == "navigate"
 
@@ -82,8 +89,14 @@ def credential(conn: Bond.Conn) -> Optional[String]
     error(_) -> nil
   end
 
-  parts = header(conn, "authorization").split(" ")
-  return decode64_text(parts[1]) if parts.size >= 2 and parts[0].downcase == "basic"
+  fields: List[String] = []
+  for part in header(conn, "authorization").replace("\t", " ").split(" ")
+    if not part.empty?
+      fields = fields.push(part)
+    end
+  end
+
+  return decode64_text(fields[1]) if fields.size == 2 and fields[0].downcase == "basic"
 
   none
 end

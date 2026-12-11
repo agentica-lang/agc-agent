@@ -69,6 +69,20 @@ def test_info_requires_the_password_and_answers_it() -> Result[Void]
   navigate = Testing.request(app, "GET", "/api/info", [HTTP.Header(name: "Sec-Fetch-Mode", value: "navigate")])
   try Test.eq(header_value(navigate, "www-authenticate"), ["Basic realm=\"Secure Area\""])
 
+  tabbed = Testing.request(app, "GET", "/api/info", [HTTP.Header(name: "Authorization", value: "Basic\t#{GOOD}")])
+  try Test.eq(tabbed.status, 200)
+  extra = Testing.request(app, "GET", "/api/info", [HTTP.Header(name: "Authorization", value: "Basic #{GOOD} extra")])
+  try Test.eq(extra.status, 401)
+  spaced = Testing.request(app, "GET", "/api/info", [HTTP.Header(name: "Authorization", value: "Basic  #{GOOD}")])
+  try Test.eq(spaced.status, 200)
+  alphabet = OpencodeApp.app("a?>~", [], "/tmp")
+  try Test.eq(Testing.request(alphabet, "GET", "/api/info", basic("b3BlbmNvZGU6YT8+fg==")).status, 200)
+  blocked = Testing.request(app, "GET", "/api/info?auth_token=!!!", basic(GOOD))
+  try Test.eq(blocked.status, 401)
+  quoted_app = OpencodeApp.app("secret", [], "/tmp/a\"b")
+  quoted_body = try text(Testing.request(quoted_app, "GET", "/api/info", basic(GOOD)))
+  try Test.assert(quoted_body.include?("\"tmp\":\"/tmp/a\\\"b\""), "the info body: #{quoted_body}")
+
   token = Testing.request(app, "GET", "/api/info?auth_token=#{GOOD}", [])
   try Test.eq(token.status, 200)
   padded = Testing.request(app, "GET", "/api/info?auth_token=#{GOOD}=", [])
@@ -137,6 +151,29 @@ def test_cors_preflight_and_cross_site_refusal() -> Result[Void]
   try Test.eq(Testing.request(app, "GET", "/api/info", same_site).status, 403)
   try Test.eq(Testing.request(app, "GET", "//api/info", evil).status, 403)
   try Test.eq(Testing.request(app, "GET", "/%61pi/info", evil).status, 403)
+
+  navigating = basic(GOOD)
+    .push(HTTP.Header(name: "Origin", value: "https://evil.example"))
+    .push(HTTP.Header(name: "Sec-Fetch-Site", value: "cross-site"))
+    .push(HTTP.Header(name: "Sec-Fetch-Mode", value: "navigate"))
+
+  try Test.eq(Testing.request(app, "GET", "/api/info", navigating).status, 403)
+  try Test.eq(Testing.request(app, "GET", "/API/info", navigating).status, 403)
+
+  extra = OpencodeApp.app("secret", ["https://extra.example"], "/tmp")
+  extra_denied = Testing.request(
+    extra,
+    "GET",
+    "/api/info",
+    [
+      HTTP.Header(name: "Origin", value: "https://extra.example"),
+      HTTP.Header(name: "Sec-Fetch-Site", value: "cross-site"),
+      HTTP.Header(name: "Sec-Fetch-Mode", value: "cors"),
+    ],
+  )
+
+  try Test.eq(extra_denied.status, 401)
+  try Test.eq(header_value(extra_denied, "access-control-allow-origin"), ["https://extra.example"])
   Test.eq(Testing.request(app, "GET", "/api/session", basic(GOOD)).status, 404)
 end
 
@@ -161,6 +198,7 @@ end
 def test_compat_settings_come_from_the_environment() -> Result[Void]
   values = {
     "FINN_COMPAT_PASSWORD": "secret",
+    "FINN_COMPAT_HOST": "0.0.0.0",
     "FINN_COMPAT_PORT": "4100",
     "FINN_COMPAT_CORS": "https://a.example, https://b.example",
   }
@@ -168,6 +206,7 @@ def test_compat_settings_come_from_the_environment() -> Result[Void]
   options = try Config.from_env(reader_of(values))
   try Test.eq(options.compat_password, some("secret"))
   try Test.eq(options.compat_port, 4100)
+  try Test.eq(options.compat_host, "0.0.0.0")
   try Test.eq(options.compat_cors, ["https://a.example", "https://b.example"])
 
   empty = try Config.from_env(reader_of({"FINN_COMPAT_PASSWORD": ""}))

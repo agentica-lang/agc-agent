@@ -98,10 +98,8 @@ end
 ## `OPTIONS` goes through auth and the routes like every other method.
 def preflight?(conn: Bond.Conn) -> Bool
   return false if conn.method != "OPTIONS"
-  return false if not api_path?(conn.path)
+  return false if not Auth.api_path?(conn)
   return false if Auth.header(conn, "origin").empty?
 
   not Auth.header(conn, "access-control-request-method").empty?
 end
-
-def api_path?(path: String) -> Bool = path == "/api" or path.start_with?("/api/")

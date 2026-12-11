@@ -286,6 +286,7 @@ def serve(options: Config.Options, sessions: Sessions.Sessions, lock: File.Handl
 
         error(e) ->
           Bond.stop(http)
+          _ = Bond.wait(http)
           _ = Path.remove("#{options.state_dir}/#{SERVER_JSON}")
           bind = "#{options.compat_host}:#{options.compat_port}"
           error("the OpenCode compat listener did not start on #{bind}: #{e.message}")
