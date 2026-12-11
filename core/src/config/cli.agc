@@ -21,8 +21,10 @@ USAGE = <<~TEXT
   logged; its default model is claude-opus-5-5, and it caches the prompt. A new session may name another model and API
   (finn --model, --api), kept in its file. FINN_MAX_TOKENS limits a reply, thinking included (default: the model's
   output limit in the models.dev catalog, else none on the OpenAI APIs and 64000 on Anthropic).
-  Past 80 % of the model's window (FINN_CONTEXT_WINDOW, else llama-server's
-  /props for a local server, else the catalog, else /props, else GET /models), the history after the first task becomes
+  Past 95 % of the model's window (FINN_COMPACT_PERCENT, else "compact_percent" of the user's config file, sets the
+  percent; the window is FINN_CONTEXT_WINDOW, else llama-server's /props for a local server, else the catalog, else
+  /props, else GET /models), or past FINN_COMPACT_AT tokens (else "compact_at" of the user's config file) when that
+  is set and does not pass the window, the history after the first task becomes
   a summary by FINN_COMPACT_MODEL (a model of FINN_API; else the session's model), whose tokens are not in `usage` and
   are not costed; the last round of the running turn is kept whole. On Anthropic the history folds only between turns:
   past the limit inside a turn, the rest of the turn sends no thinking blocks. Code mode (run_script; off with

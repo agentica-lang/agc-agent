@@ -236,6 +236,45 @@ def test_the_confinement_of_the_file_tools_is_off_unless_asked() -> Result[Void]
   Test.assert(said.include?("mouse must be true or false"), "its own key is named: #{said}")
 end
 
+# Past a fixed context the history compacts whatever the window: `compact_at` of the user's config file, with
+# `FINN_COMPACT_AT` over it; no key leaves it at 0 (only the percent counts). The percent is `compact_percent` of
+# the file, with `FINN_COMPACT_PERCENT` over it, and no key leaves it at 0 (the default, 95). A value that is not
+# a number of tokens over 0, or a percent from 1 to 100, stops the start.
+def test_compaction_compacts_at_a_fixed_context_from_the_config_or_the_variable() -> Result[Void]
+  dir = "#{System.env("TMPDIR").unwrap_or("/tmp")}/core-compact-at-#{Random.int(0, 999999999)}"
+  try Dir.mkdir_private(dir)
+  try File.write_text("#{dir}/fixed.json", "{\"compact_at\": 400000, \"compact_percent\": 40}")
+  try File.write_text("#{dir}/words.json", "{\"compact_at\": \"400k\"}")
+  try File.write_text("#{dir}/zero.json", "{\"compact_at\": 0}")
+  try File.write_text("#{dir}/many.json", "{\"compact_percent\": 101}")
+  bare = try Config.from_env(->(n) { located({}, n) })
+  from_file = try Config.from_env(->(n) { located({"FINN_CONFIG": "#{dir}/fixed.json"}, n) })
+  from_env = try Config.from_env(->(n) { located({"FINN_COMPACT_AT": "123456"}, n) })
+  over = try Config.from_env(->(n) { located({"FINN_CONFIG": "#{dir}/fixed.json", "FINN_COMPACT_AT": "123456"}, n) })
+  percent_env = try Config.from_env(->(n) { located({"FINN_COMPACT_PERCENT": "50"}, n) })
+  percent_over = try Config.from_env(
+    ->(n) { located({"FINN_CONFIG": "#{dir}/fixed.json", "FINN_COMPACT_PERCENT": "50"}, n) },
+  )
+
+  words = Config.from_env(->(n) { located({"FINN_CONFIG": "#{dir}/words.json"}, n) })
+  zero = Config.from_env(->(n) { located({"FINN_CONFIG": "#{dir}/zero.json"}, n) })
+  bad_env = Config.from_env(->(n) { located({"FINN_COMPACT_AT": "lots"}, n) })
+  many = Config.from_env(->(n) { located({"FINN_CONFIG": "#{dir}/many.json"}, n) })
+  bad_percent = Config.from_env(->(n) { located({"FINN_COMPACT_PERCENT": "0"}, n) })
+  _ = Path.remove(dir)
+  try Test.eq(
+    [bare.compact_at, from_file.compact_at, from_env.compact_at, over.compact_at],
+    [0, 400_000, 123_456, 123_456],
+  )
+
+  try Test.eq(
+    [bare.compact_percent, from_file.compact_percent, percent_env.compact_percent, percent_over.compact_percent],
+    [0, 40, 50, 50],
+  )
+
+  Test.eq([words.ok?, zero.ok?, bad_env.ok?, many.ok?, bad_percent.ok?], [false, false, false, false, false])
+end
+
 # `"mouse": false` in the user's config leaves the mouse to the terminal; no key or file leaves it on, and the status
 # of the server says which.
 def test_the_mouse_is_on_unless_the_user_config_turns_it_off() -> Result[Void]

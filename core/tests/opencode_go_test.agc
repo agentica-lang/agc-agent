@@ -262,7 +262,14 @@ end
 # The summary of a fold is a call of its own, and OpenCode refuses it without the session header too.
 def test_the_summary_call_of_a_fold_names_the_session_too() -> Result[Void]
   replies = ["text.sse", "summary.sse", "text.sse"]
-  setup = H.Setup(replies: replies, presets: ["opencode-go"], approvals: false, context_window: 27)
+  setup = H.Setup(
+    replies: replies,
+    presets: ["opencode-go"],
+    approvals: false,
+    context_window: 27,
+    compact_percent: 80,
+  )
+
   H.using(setup) do |h|
     id = try H.new_session_in(h, h.work, provider: some("opencode-go"))
     _ = try H.send(h, id, "Hello.")

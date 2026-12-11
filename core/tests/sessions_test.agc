@@ -144,7 +144,7 @@ end
 # A fold of the round that wrote the todo list gives the model the list again after the summary.
 def test_a_fold_gives_the_model_its_todo_list_again() -> Result[Void]
   replies = ["todo_write.sse", "bash_echo.sse", "summary.sse", "text.sse"]
-  H.using(H.Setup(replies: replies, context_window: 120)) do |h|
+  H.using(H.Setup(replies: replies, context_window: 120, compact_percent: 80)) do |h|
     id = try H.new_session(h)
     a = try H.subscribe(h, id)
     _ = try H.send(h, id, "Plan, then echo.")
@@ -177,7 +177,7 @@ def test_a_second_fold_gives_the_todo_list_once() -> Result[Void]
     "text.sse",
   ]
 
-  H.using(H.Setup(replies: replies, context_window: 120)) do |h|
+  H.using(H.Setup(replies: replies, context_window: 120, compact_percent: 80)) do |h|
     id = try H.new_session(h)
     a = try H.subscribe(h, id)
     _ = try H.send(h, id, "Plan, echo twice, then read.")
@@ -199,7 +199,7 @@ end
 # A list that a script wrote comes back after a fold too.
 def test_a_fold_gives_back_a_list_a_script_wrote() -> Result[Void]
   replies = ["run_script_todo.sse", "bash_echo.sse", "summary.sse", "text.sse"]
-  H.using(H.Setup(replies: replies, context_window: 120, monty: "todo.json")) do |h|
+  H.using(H.Setup(replies: replies, context_window: 120, monty: "todo.json", compact_percent: 80)) do |h|
     id = try H.new_session(h)
     a = try H.subscribe(h, id)
     _ = try H.send(h, id, "Plan with a script, then echo.")

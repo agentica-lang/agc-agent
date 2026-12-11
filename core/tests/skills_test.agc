@@ -378,7 +378,9 @@ end
 def test_a_fold_puts_back_the_skill_it_folded() -> Result[Void]
   replies = ["activate_skill.sse", "bash_echo.sse", "summary.sse", "text.sse"]
   registry = Core.registry() |> Core.on(Core.Event.Fold(->(staying: List[String]) { "kept: #{staying.join("|")}" }))
-  H.using(H.Setup(replies: replies, context_window: 120, skills: true, registry: some(registry))) do |h|
+  H.using(
+    H.Setup(replies: replies, context_window: 120, skills: true, registry: some(registry), compact_percent: 80),
+  ) do |h|
     try write("#{h.base}/home/.agents/skills/release/SKILL.md", RELEASE)
     id = try H.new_session(h)
     a = try H.subscribe(h, id)

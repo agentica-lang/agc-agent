@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- The automatic compaction is fully configurable, and its default percent is now 95 % of the model's window instead of 80 %: `FINN_COMPACT_PERCENT` (or `"compact_percent"` in the user's config file, with the variable over it) sets the percent, from 1 to 100, and `FINN_COMPACT_AT=400000` (or `"compact_at"`, likewise) folds the history past that fixed context, even when the provider does not give the window; a fixed context past the window itself does not count, and the percent limits instead.
+
 - With `FINN_COMPAT_PASSWORD` set, the server also opens an opt-in listener compatible with the OpenCode app (`FINN_COMPAT_PORT`, default 4096; `FINN_COMPAT_HOST`): Basic auth with user `opencode` answers `GET /api/info` and OpenCode-shaped errors for the rest of `/api/*` for now; `FINN_COMPAT_CORS` adds allowed origins. Without the password nothing changes.
 - When the provider refuses a request as too long (HTTP 413, or its context-overflow error), Finn folds the history into a summary and asks again, once per turn, so a long session goes on without `/compact`; if the second request is refused too, or there is nothing to fold, the turn ends with an error that suggests `/compact` or `/tree`. A refusal after text was streamed is not retried.
 - **Breaking:** Finn needs Agentica 0.42.1 or later: 0.42 gives an actor message an `Actor.Reply` in place of a `Channel`, and Finn moves to `http-client` 0.9.0, `mcp` 0.5.0 and `web-fetch` 0.5.0, which follow it. Nothing else changes for the user.
