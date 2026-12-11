@@ -1,0 +1,180 @@
+## Basic auth (user `opencode`), CORS origins and cross-site rejection for the compat listener, mirroring
+## OpenCode's `middleware/authorization.ts`, `cors.ts` and `request-site.ts`. Decisions over a `Bond.Conn`
+## only: no I/O and no state, so the wiring in `opencode_app` stays thin.
+
+import HTTP from "std/http"
+import Bond from "pkg/bond/bond"
+
+OPENCODE_USER = "opencode"
+LABEL_CHARS = "abcdefghijklmnopqrstuvwxyz0123456789-"
+
+## Whether the request carries the password, by `Authorization: Basic` or by the `auth_token` query
+## parameter (base64 of `user:password`, as OpenCode's media and socket clients send it).
+def authorized?(conn: Bond.Conn, password: String) -> Bool
+  case credential(conn)
+    some(text) -> matches?(text, password)
+    none -> false
+  end
+end
+
+## Whether the request's `Origin` may call the API: absent, the server's own host, or an allowed CORS origin.
+def allowed_origin?(conn: Bond.Conn, extras: List[String]) -> Bool
+  origin = header(conn, "origin")
+  return true if origin.empty?
+
+  same_host?(origin, header(conn, "host")) or allowed_cors_origin?(origin, extras)
+end
+
+## The CORS allowlist: localhost and loopback on any port, the OpenCode app's own origins, the desktop
+## shells, and the origins the user asked for (`FINN_COMPAT_CORS`).
+def allowed_cors_origin?(origin: String, extras: List[String]) -> Bool
+  return true if extras.include?(origin)
+  return true if origin.start_with?("http://localhost:") or origin.start_with?("http://127.0.0.1:")
+  return true if origin == "oc://renderer"
+
+  return true if ["tauri://localhost", "http://tauri.localhost", "https://tauri.localhost"].include?(origin)
+
+  opencode_origin?(origin)
+end
+
+## Whether a 401 to this request carries the `WWW-Authenticate` challenge: only browser-less clients and
+## page navigations get it, so a fetch from the app is not stalled by the browser's own credentials prompt.
+def challenge?(conn: Bond.Conn) -> Bool
+  mode = header(conn, "sec-fetch-mode")
+  mode.empty? or mode == "navigate"
+end
+
+## Whether to refuse the request before CORS, as OpenCode's request-site guard does: a cross-site or
+## same-site browser request to `/api` from an origin that may not call it, navigations included.
+def cross_site?(conn: Bond.Conn, extras: List[String]) -> Bool
+  site = header(conn, "sec-fetch-site")
+  return false if site != "cross-site" and site != "same-site"
+
+  return false if conn.path != "/api" and not conn.path.start_with?("/api/")
+
+  return true if header(conn, "sec-fetch-mode") == "navigate"
+
+  origin = header(conn, "origin")
+  return false if origin.empty?
+
+  not allowed_origin?(conn, extras)
+end
+
+## A request header; a repeated one reads as absent, as `server`'s guard does.
+def header(conn: Bond.Conn, name: String) -> String
+  values = HTTP.header_values(conn.headers, name)
+  return "" if values.size != 1
+
+  values[0]
+end
+
+private
+
+## The decoded `user:password` text of the request's credential, if it carries one.
+def credential(conn: Bond.Conn) -> Optional[String]
+  case Bond.query_all(conn, "auth_token")
+    ok(values) ->
+      for value in values
+        return decode64_text(value) if not value.empty?
+      end
+
+    error(_) -> nil
+  end
+
+  parts = header(conn, "authorization").split(" ")
+  return decode64_text(parts[1]) if parts.size >= 2 and parts[0].downcase == "basic"
+
+  none
+end
+
+## OpenCode sends standard base64 (`btoa`, `Buffer`); tolerate the urlsafe alphabet and missing padding too.
+def decode64_text(encoded: String) -> Optional[String]
+  urlsafe = encoded.replace("+", "-").replace("/", "_")
+  for candidate in [encoded, urlsafe, without_padding(urlsafe)]
+    case Base64.urlsafe_decode64(candidate)
+      ok(bytes) ->
+        case String.from_bytes(bytes)
+          ok(text) -> return some(text)
+          error(_) -> nil
+        end
+
+      error(_) -> nil
+    end
+  end
+
+  none
+end
+
+def without_padding(text: String) -> String
+  trimmed = text
+  while trimmed.ends_with?("=")
+    trimmed = trimmed.slice(0, trimmed.length - 1)
+  end
+
+  trimmed
+end
+
+## The user must be `opencode` and the password must match, in constant time.
+def matches?(text: String, password: String) -> Bool
+  case split_user_pass(text)
+    some(parts) ->
+      return false if parts[0] != OPENCODE_USER
+
+      OpenSSL.HMAC.secure_compare(parts[1].bytes, password.bytes)
+
+    none -> false
+  end
+end
+
+## Splits at the first colon; a password may carry more colons.
+def split_user_pass(text: String) -> Optional[List[String]]
+  case text.index_of(":")
+    some(at) -> some([text.slice(0, at), text.slice(at + 1, text.length - at - 1)])
+    none -> none
+  end
+end
+
+def same_host?(origin: String, host: String) -> Bool
+  case origin.index_of("://")
+    some(at) ->
+      rest = origin.slice(at + 3, origin.length - at - 3)
+      rest.split("/")[0] == host
+
+    none -> false
+  end
+end
+
+## `https://` followed by `opencode.ai` or a subdomain of it with plain DNS labels.
+def opencode_origin?(origin: String) -> Bool
+  return false if not origin.start_with?("https://")
+
+  host = origin.slice(8, origin.length - 8)
+  return false if host.empty? or host.include?("/") or host.include?(":")
+
+  return true if host == "opencode.ai"
+
+  return valid_labels?(host.slice(0, host.length - ".opencode.ai".length)) if host.end_with?(".opencode.ai")
+
+  false
+end
+
+def valid_labels?(labels: String) -> Bool
+  for label in labels.split(".")
+    return false if not label_ok?(label)
+  end
+
+  true
+end
+
+def label_ok?(label: String) -> Bool
+  return false if label.empty?
+
+  for index in (0...label.length).to_a
+    case LABEL_CHARS.index_of(label.slice(index, 1))
+      some(_) -> nil
+      none -> return false
+    end
+  end
+
+  true
+end
