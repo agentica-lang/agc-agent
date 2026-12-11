@@ -1146,6 +1146,8 @@ def entry(
     approval_timeout_ms: options.approval_timeout_ms,
     file: file,
     window: options.context_window.unwrap_or(0),
+    compact_at: options.compact_at,
+    compact_percent: options.compact_percent,
     code_mode: options.code_mode,
     max_tokens: options.max_tokens,
     catalog: options.catalog,

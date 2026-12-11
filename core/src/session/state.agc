@@ -45,6 +45,11 @@ struct Setup
   window: Int = 0
   ## The model that writes a compaction's summary; the session's model when empty.
   compact_model: String = ""
+  ## A fixed context in tokens past which the history compacts; 0 compacts only past `compact_percent` of the
+  ## window, and so does a `compact_at` past it.
+  compact_at: Int = 0
+  ## The percent of the window past which the history compacts; 0 takes the default, 95.
+  compact_percent: Int = 0
   props_url: String = ""
   api_key: String = ""
   extra: Map[String, JSON.Value] = {}

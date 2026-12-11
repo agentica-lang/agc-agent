@@ -61,8 +61,10 @@ A turn stops after 500 tool rounds (`max_rounds`), and the loop guard (`loop_gua
 
 ## Compaction
 
-Past 80 % of the model's context window, the history after the first task becomes one summary. The last round of the running turn stays whole, with its tool call and result. `/compact` folds the history now.
+Past the limit — a percent of the model's context window (95 % by default), or a fixed context when one is set (below), whichever comes first — the history after the first task becomes one summary. The last round of the running turn stays whole, with its tool call and result. `/compact` folds the history now.
 
+- `FINN_COMPACT_PERCENT` (else `compact_percent` of the user's config file, [Configuration](config.md#the-users-config-file)) sets that percent, from 1 to 100.
+- `FINN_COMPACT_AT` (else `compact_at` of the user's config file) sets a fixed context in tokens, such as 400000, at which the history compacts, even when the window is not known; a fixed context past the window itself does not count, and the percent of the window limits instead.
 - The window is `FINN_CONTEXT_WINDOW` when set. Else, for a local server: llama-server's `/props`, then the provider's `GET /models`, then the models.dev catalog. For the other providers: the catalog, then `GET /models`.
 - `FINN_COMPACT_MODEL` names the model that writes the summary, for the sessions on the server's own provider and API. Else, and for the other sessions, it is the session's model. Its tokens are not in the session's usage or cost.
 - On Anthropic, the history folds only between turns. Past the limit inside a turn, the rest of the turn sends no thinking blocks; only a refusal of the provider (below) folds inside a turn, and the kept messages lose their thinking blocks.
