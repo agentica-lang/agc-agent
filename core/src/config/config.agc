@@ -2,8 +2,11 @@
 ## `~/.local/state/finn`), `FINN_DATA_DIR` for the sessions (else `$XDG_DATA_HOME/finn`, else `~/.local/share/finn`),
 ## and the model API: `FINN_API` (`openai`, chat completions, by default, or `openai_responses`), `FINN_BASE_URL` (a
 ## local llama-server by default), `FINN_API_KEY` and `FINN_MODEL`; `FINN_MAX_TOKENS` (the most tokens of a reply; by
-## default the model's own limit in the catalog, else the API's); `FINN_CONTEXT_WINDOW` and `FINN_COMPACT_MODEL` for
-## compaction; `FINN_WAKES_MAX` (how often an extension may wake a session per user message, 100; 0 for no cap);
+## default the model's own limit in the catalog, else the API's); `FINN_CONTEXT_WINDOW`, `FINN_COMPACT_MODEL`,
+## `FINN_COMPACT_AT` (else `compact_at` of the user's config file: a fixed context in tokens past which the history
+## compacts) and `FINN_COMPACT_PERCENT` (else `compact_percent` of the file: the percent of the window, 95 by
+## default) for compaction; `FINN_WAKES_MAX` (how often an extension may wake a session per
+## user message, 100; 0 for no cap);
 ## `FINN_SUBAGENTS_MAX` (how many subagents of one session run at once, 0 for no cap) and `FINN_SUBAGENT_TIMEOUT_MS`
 ## (how long a subagent's turn runs before it is stopped, 0 for no timeout);
 ## `FINN_DRAIN_MS` (how long a stop waits for the turns, 60000); `FINN_MODELS_URL` (the models.dev catalog
@@ -123,6 +126,12 @@ struct Options
   subagent_timeout_ms: Int = 0
   ## The model that writes the summary of a compaction; empty is the session's model.
   compact_model: String = ""
+  ## A fixed context in tokens past which the history compacts (`FINN_COMPACT_AT`, else `compact_at` of the user's
+  ## config file); 0 compacts only past `compact_percent` of the window, and so does a `compact_at` past it.
+  compact_at: Int = 0
+  ## The percent of the window past which the history compacts (`FINN_COMPACT_PERCENT`, else `compact_percent` of
+  ## the user's config file); 0 takes the default, 95.
+  compact_percent: Int = 0
   ## llama-server's `/props`, asked for the window before `GET /models`; empty for another API.
   props_url: String = ""
   ## The key `/props` takes, as the provider's.
@@ -388,6 +397,8 @@ def from_env_with(
       subagent_timeout_ms: try subagent_timeout_ms(read),
       drain_ms: try drain_ms(read),
       compact_model: set(read, "FINN_COMPACT_MODEL").unwrap_or(""),
+      compact_at: try compact_at(read, user_file),
+      compact_percent: try compact_percent(read, user_file),
       props_url: props_url(server.base_url),
       api_key: api_key,
       code_mode: try code_mode(read),
@@ -725,6 +736,44 @@ def confine_files(read: Fn[String, Result[String]], found: UserFile) -> Result[B
     some(other) -> error("FINN_CONFINE_FILES must be 0 or 1, not #{other.inspect}")
     none -> flag(found, "confine_files", false)
   end
+end
+
+# `FINN_COMPACT_AT`, else `compact_at` of the user's config file: a fixed context in tokens (400000, say) past which
+# the history compacts, whatever the model's window (a `compact_at` past the window compacts at the percent); no
+# key compacts only past the percent.
+def compact_at(read: Fn[String, Result[String]], found: UserFile) -> Result[Int]
+  for at in option_list(try tokens_of(read, "FINN_COMPACT_AT"))
+    return ok(at)
+  end
+
+  for value in option_list(setting(found, "compact_at"))
+    case JSON.int(value)
+      ok(at) if at > 0 -> return ok(at)
+      _ -> return error("#{found.path}: compact_at must be a number of tokens over 0")
+    end
+  end
+
+  ok(0)
+end
+
+# `FINN_COMPACT_PERCENT`, else `compact_percent` of the user's config file: the percent of the model's window past
+# which the history compacts; no key leaves the default (95, in the compaction settings).
+def compact_percent(read: Fn[String, Result[String]], found: UserFile) -> Result[Int]
+  for text in option_list(set(read, "FINN_COMPACT_PERCENT"))
+    case text.to_i
+      ok(percent) if percent >= 1 and percent <= 100 -> return ok(percent)
+      _ -> return error("FINN_COMPACT_PERCENT must be a percent from 1 to 100, not #{text.inspect}")
+    end
+  end
+
+  for value in option_list(setting(found, "compact_percent"))
+    case JSON.int(value)
+      ok(percent) if percent >= 1 and percent <= 100 -> return ok(percent)
+      _ -> return error("#{found.path}: compact_percent must be a percent from 1 to 100")
+    end
+  end
+
+  ok(0)
 end
 
 # A warning when `FINN_TRUSTED_DIRS` names folders but trust is not required, so the list limits nothing.

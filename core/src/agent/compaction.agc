@@ -12,7 +12,7 @@ import RequestBudget from "request_budget"
 import Exchange from "../providers/exchange"
 import Spill from "../tools/spill"
 
-PERCENT = 80
+PERCENT = 95
 ## The most tokens of a summary, thinking included: a limit that most models take.
 SUMMARY_MAX_TOKENS = 16_384
 ## The provider name of Anthropic Messages.
@@ -42,10 +42,14 @@ struct Compaction
 end
 
 struct Settings
-  ## The model's window in tokens: 0 when it is not asked yet, -1 when the API does not say (no compaction then).
+  ## The model's window in tokens: 0 when it is not asked yet, -1 when the API does not say (no percent then).
   window: Int
   ## The model that writes the summary.
   model: String
+  ## A fixed context in tokens past which the history compacts, whatever the window; 0 compacts only past
+  ## `percent` of it, and so does a `compact_at` past the window.
+  compact_at: Int = 0
+  ## The percent of the window past which the history compacts.
   percent: Int = PERCENT
   ## llama-server's `/props`, whose `n_ctx` is the window of one slot; empty for another API.
   props_url: String = ""
@@ -62,7 +66,11 @@ struct Settings
 end
 
 def due?(settings: Settings, context: Int) -> Bool
-  settings.window > 0 and context * 100 >= settings.window * settings.percent
+  return true if settings.window > 0 and context * 100 >= settings.window * settings.percent
+  return false if settings.compact_at <= 0
+  return false if settings.window > 0 and settings.compact_at > settings.window
+
+  context >= settings.compact_at
 end
 
 ## The messages to fold: after the first task, up to the running turn (whose user message is the last one with text),

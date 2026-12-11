@@ -22,7 +22,7 @@ def test_past_the_window_the_history_is_compacted_and_keeps_the_first_task() -> 
     "text.sse",
   ]
 
-  setup = H.Setup(replies: replies, context_window: 0, compact_model: "cheap", props: true)
+  setup = H.Setup(replies: replies, context_window: 0, compact_model: "cheap", props: true, compact_percent: 80)
   H.using(setup) do |h|
     id = try H.new_session(h)
     a = try H.subscribe(h, id)
@@ -74,7 +74,7 @@ end
 # reasoning asked back encrypted.
 def test_the_summary_request_on_the_responses_format_stores_nothing() -> Result[Void]
   replies = ["text.sse", "write_file.sse", "summary.sse", "text.sse"]
-  H.using(H.Setup(api: "openai_responses", replies: replies, context_window: 120)) do |h|
+  H.using(H.Setup(api: "openai_responses", replies: replies, context_window: 120, compact_percent: 80)) do |h|
     id = try H.new_session(h)
     a = try H.subscribe(h, id)
     _ = try H.send(h, id, "Say hello.")
@@ -135,12 +135,73 @@ def test_a_turn_compacts_at_its_start() -> Result[Void]
   end
 end
 
+# With a fixed `compact_at` the limit is that context, not the window: the window here is a million tokens (95 %
+# would be 950000), but the context of 100 tokens past 96 folds the history before the next turn, as above.
+def test_a_turn_compacts_at_a_fixed_context_before_the_window_limit() -> Result[Void]
+  replies = ["write_file.sse", "text.sse", "text_cached.sse", "summary.sse", "text.sse"]
+  H.using(H.Setup(replies: replies, compact_at: 96)) do |h|
+    id = try H.new_session(h)
+    a = try H.subscribe(h, id)
+    _ = try H.send(h, id, "Write hello.txt.")
+    a = try H.until(a, Protocol.EventKind.ApprovalRequested)
+    _ = try H.approve(h, id, (try H.approval(a)).approval_id, Protocol.Decision.Allow)
+    a = try H.until(a, Protocol.EventKind.TurnFinished)
+    _ = try H.send(h, id, "Hi again.")
+    a = try H.until(a, Protocol.EventKind.TurnFinished)
+    _ = try H.send(h, id, "Go on.")
+    a = try H.until(a, Protocol.EventKind.TurnFinished)
+    H.close(a)
+    try Test.eq(failures(a.seen), [])
+    _ = try H.next_request(h)
+    _ = try body(h)
+    _ = try H.next_request(h)
+    summary_request = try body(h)
+    try Test.eq(JSON.get(summary_request, "max_tokens"), ok(JSON.from(16_384)))
+    after = try body(h)
+    try Test.eq(roles(after), ["system", "user", "assistant", "user"])
+    try Test.eq(contents(after).drop(1), ["Write hello.txt.", summary(), "Go on."])
+    shown = H.said((try H.session(h, id)).history)
+    Test.assert(shown.last.text.start_with?("Hello!"), "the answer of the compacted turn is not shown")
+  end
+end
+
+# With no window (`GET /models` gives none) and a fixed `compact_at`, the history still folds past it and no
+# `compaction.no_window` error is told: with a fixed context there is compaction.
+def test_a_fixed_context_compacts_without_a_window_and_without_the_no_window_error() -> Result[Void]
+  replies = ["models_none.json", "write_file.sse", "text.sse", "text_cached.sse", "summary.sse", "text.sse"]
+  H.using(H.Setup(replies: replies, context_window: 0, compact_at: 96)) do |h|
+    id = try H.new_session(h)
+    a = try H.subscribe(h, id)
+    _ = try H.send(h, id, "Write hello.txt.")
+    a = try H.until(a, Protocol.EventKind.ApprovalRequested)
+    _ = try H.approve(h, id, (try H.approval(a)).approval_id, Protocol.Decision.Allow)
+    a = try H.until(a, Protocol.EventKind.TurnFinished)
+    _ = try H.send(h, id, "Hi again.")
+    a = try H.until(a, Protocol.EventKind.TurnFinished)
+    _ = try H.send(h, id, "Go on.")
+    a = try H.until(a, Protocol.EventKind.TurnFinished)
+    H.close(a)
+    try Test.eq(failures(a.seen).include?(Compaction.KIND_NO_WINDOW), false)
+    _ = try H.next_request(h)
+    _ = try H.next_request(h)
+    _ = try body(h)
+    _ = try H.next_request(h)
+    summary_request = try body(h)
+    try Test.eq(JSON.get(summary_request, "max_tokens"), ok(JSON.from(16_384)))
+    after = try body(h)
+    try Test.eq(roles(after), ["system", "user", "assistant", "user"])
+    try Test.eq(contents(after).drop(1), ["Write hello.txt.", summary(), "Go on."])
+    shown = H.said((try H.session(h, id)).history)
+    Test.assert(shown.last.text.start_with?("Hello!"), "the answer of the compacted turn is not shown")
+  end
+end
+
 # One long turn of tool rounds compacts too: past the limit, its older rounds become the summary, and the last round
 # stays whole, its tool call with its result, after a user message that goes on with the task. After a restart the
 # history is the same.
 def test_the_older_rounds_of_the_running_turn_are_compacted() -> Result[Void]
   replies = ["write_file.sse", "bash_echo.sse", "summary.sse", "text.sse", "text.sse"]
-  setup = H.Setup(replies: replies, context_window: 120)
+  setup = H.Setup(replies: replies, context_window: 120, compact_percent: 80)
   H.using(setup) do |h|
     id = try H.new_session(h)
     a = try H.subscribe(h, id)
@@ -179,7 +240,7 @@ end
 # and the turn goes on.
 def test_a_fold_that_does_not_help_is_not_repeated_in_the_turn() -> Result[Void]
   replies = ["write_file.sse", "bash_echo.sse", "summary.sse", "bash_echo.sse", "text.sse"]
-  H.using(H.Setup(replies: replies, context_window: 120)) do |h|
+  H.using(H.Setup(replies: replies, context_window: 120, compact_percent: 80)) do |h|
     id = try H.new_session(h)
     a = try H.subscribe(h, id)
     _ = try H.send(h, id, "Write hello.txt, then echo twice.")
@@ -203,7 +264,7 @@ end
 # of the round committed after the fold, each once.
 def test_a_cut_turn_keeps_the_text_of_its_folded_rounds() -> Result[Void]
   replies = ["write_file.sse", "long_text_then_write.sse", "summary.sse", "write_file.sse", "long_text_then_write.sse"]
-  setup = H.Setup(replies: replies, context_window: 120)
+  setup = H.Setup(replies: replies, context_window: 120, compact_percent: 80)
   H.using(setup) do |h|
     id = try H.new_session(h)
     a = try H.subscribe(h, id)
@@ -236,7 +297,7 @@ def test_a_turn_folds_again_after_a_round_under_the_limit() -> Result[Void]
     "text.sse",
   ]
 
-  H.using(H.Setup(replies: replies, context_window: 120)) do |h|
+  H.using(H.Setup(replies: replies, context_window: 120, compact_percent: 80)) do |h|
     id = try H.new_session(h)
     a = try H.subscribe(h, id)
     _ = try H.send(h, id, "Write hello.txt, echo twice, then read.")
@@ -270,6 +331,23 @@ def test_a_span_into_a_later_turn_keeps_its_task_after_the_summary() -> Result[V
 
   try Test.eq(Compaction.span(history.take(5)).map { |c| c.to }, some(2))
   Test.eq(Compaction.span([user("only"), said("call"), result("1")]), none)
+end
+
+# Past a fixed `compact_at` the history compacts whatever the window (known or not), unless the fixed context
+# passes the window, when the percent of it counts instead; without a fixed context, past the percent of the
+# window (95 by default, the one given), and never past a percent while the window is not known.
+def test_compaction_is_due_at_a_fixed_context_or_at_the_percent_of_the_window() -> Result[Void]
+  by_window = Compaction.Settings(window: 200, model: "m")
+  by_percent = Compaction.Settings(window: 200, model: "m", percent: 40)
+  fixed = Compaction.Settings(window: 1_000_000, model: "m", compact_at: 400_000)
+  past_window = Compaction.Settings(window: 200, model: "m", compact_at: 400)
+  unknown = Compaction.Settings(window: -1, model: "m", compact_at: 400_000)
+  try Test.eq([Compaction.due?(by_window, 189), Compaction.due?(by_window, 190)], [false, true])
+  try Test.eq([Compaction.due?(by_percent, 79), Compaction.due?(by_percent, 80)], [false, true])
+  try Test.eq([Compaction.due?(fixed, 399_999), Compaction.due?(fixed, 400_000)], [false, true])
+  try Test.eq([Compaction.due?(past_window, 189), Compaction.due?(past_window, 190)], [false, true])
+  try Test.eq([Compaction.due?(unknown, 399_999), Compaction.due?(unknown, 400_000)], [false, true])
+  Test.eq(Compaction.due?(Compaction.Settings(window: -1, model: "m"), 999_999), false)
 end
 
 # On Anthropic the kept round loses its thinking blocks, which were bound to the history the fold replaced: its text
@@ -331,7 +409,7 @@ def test_a_failed_or_empty_summary_is_an_error_and_not_asked_again_in_the_turn()
     "text.sse",
   ]
 
-  H.using(H.Setup(replies: replies, context_window: 120)) do |h|
+  H.using(H.Setup(replies: replies, context_window: 120, compact_percent: 80)) do |h|
     id = try H.new_session(h)
     a = try H.subscribe(h, id)
     _ = try H.send(h, id, "Say hello.")

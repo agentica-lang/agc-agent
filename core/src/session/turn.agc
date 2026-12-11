@@ -312,6 +312,8 @@ def compaction_of(setup: Session.Setup, window: Int) -> Compaction.Settings
   settings = Compaction.Settings(
     window: window,
     model: asked.model,
+    compact_at: setup.compact_at,
+    percent: compact_percent(setup),
     props_url: setup.props_url,
     api_key: setup.api_key,
     extra: setup.extra,
@@ -852,6 +854,12 @@ def compact_model(setup: Session.Setup) -> String
   return setup.model if setup.compact_model.empty?
 
   setup.compact_model
+end
+
+def compact_percent(setup: Session.Setup) -> Int
+  return setup.compact_percent if setup.compact_percent > 0
+
+  Compaction.PERCENT
 end
 
 def answer_so_far(state: Session.State) -> Session.State

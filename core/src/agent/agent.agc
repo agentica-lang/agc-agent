@@ -371,7 +371,7 @@ def known_window(turn: Turn, asked: Result[Int]) -> Int
   case asked
     ok(tokens) ->
       turn.link.window.call(tokens)
-      if tokens < 0
+      if tokens < 0 and turn.compaction.compact_at == 0
         message = "the API does not give the model's window: no compaction (set FINN_CONTEXT_WINDOW)"
         turn.link.emit.call(Protocol.Event.Error(Protocol.Failure(kind: Compaction.KIND_NO_WINDOW, message: message)))
       end

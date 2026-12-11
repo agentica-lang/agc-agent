@@ -66,6 +66,10 @@ struct Setup
   ## 0 asks the fake (`GET /models`), which takes a reply.
   context_window: Int = 1_000_000
   compact_model: String = ""
+  ## A fixed context past which the history compacts; 0 compacts only past `compact_percent` of the window.
+  compact_at: Int = 0
+  ## The percent of the window past which the history compacts; 0 takes the default, 95.
+  compact_percent: Int = 0
   ## The server asks the fake's `/props` for the window first.
   props: Bool = false
   before_load: Optional[Fn[String, Void]] = none
@@ -378,6 +382,8 @@ def start(setup: Setup, base: String, fake: Fake.Fake) -> Result[Harness]
     drain_ms: setup.drain_ms,
     context_window: window(setup.context_window),
     compact_model: setup.compact_model,
+    compact_at: setup.compact_at,
+    compact_percent: setup.compact_percent,
     props_url: props_url(setup, fake),
     before_load: setup.before_load,
     after_load: setup.after_load,
