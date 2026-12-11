@@ -24,6 +24,14 @@ port=$(jq .port "$state"); token=$(jq -r .token "$state")
 curl -s -H "Authorization: Bearer $token" "http://127.0.0.1:$port/v1/sessions"
 ```
 
+## OpenCode app compatibility
+
+With `FINN_COMPAT_PASSWORD` set, the server also opens a second listener speaking the OpenCode v2 API, so the OpenCode app can add this server by URL and password: user `opencode`, the password of that variable; `FINN_COMPAT_HOST` (default `127.0.0.1`) and `FINN_COMPAT_PORT` (default `4096`) choose where it listens, `FINN_COMPAT_CORS` lists extra browser origins allowed to call it, comma-separated, and without `FINN_COMPAT_PASSWORD` there is no such listener and the `/v1` API above is unchanged.
+
+For now the compat listener answers `GET /api/info` (with CORS preflight) and OpenCode-shaped errors for the rest of `/api/*`; sessions, prompts and events arrive in later phases.
+
+If the compat port is already taken the server does not start at all, and outside loopback this listener is plain HTTP, so anyone on the path can read the password: reach it from another device through a tunnel, not in cleartext, keep the password long, leave the listener on loopback unless you mean to reach it from another device, and turn approvals on (`--approvals`) when it leaves this machine.
+
 ## Routes
 
 | Method and path | What it does |

@@ -62,7 +62,10 @@ USAGE = <<~TEXT
   {"provider", "model"} moves a session to another. Logins: finn login (or /login in finn) checks a key with GET
   /models at the provider and stores it in $XDG_CONFIG_HOME/finn/auth.json (else ~/.config/finn/auth.json), mode 0600;
   a file others may read, or of another user, is not used. The key variable wins over a stored key. finn logout [NAME]
-  removes stored keys.
+  removes stored keys. OpenCode compatibility (the `/api` listener for the OpenCode app): FINN_COMPAT_PASSWORD
+  turns on a second listener on FINN_COMPAT_HOST (default 127.0.0.1) and FINN_COMPAT_PORT (default 4096), with
+  Basic auth (user `opencode`) and that password; FINN_COMPAT_CORS lists extra allowed origins, comma-separated.
+  Without FINN_COMPAT_PASSWORD there is no such listener.
 TEXT
 
 enum Command

@@ -16,6 +16,7 @@ import Providers from "../providers/providers"
 import Extensions from "../config/registry"
 import Folders from "../config/folders"
 import Sessions from "../session/session"
+import OpencodeApp from "opencode_app"
 import Log from "../log"
 
 SERVER_JSON = "server.json"
@@ -53,6 +54,9 @@ struct Server
   control: Control
   ## The services of the extensions that started: they run while the server holds its lock.
   services: List[Extensions.Running] = []
+  ## The OpenCode compat listener, none when `FINN_COMPAT_PASSWORD` is not set; `compat_port` is its bound port.
+  compat_http: Optional[HTTP.Server] = none
+  compat_port: Int = 0
 end
 
 ## Starts the server in the calling task, which owns it: call it from the task that keeps it.
@@ -122,6 +126,11 @@ def shutdown(server: Server, now: Bool, http_ms: Int = SHUTDOWN_MS) -> Void
   asked(server.control, now)
   drain(server.sessions, server.control)
   Sessions.stop(server.sessions)
+  case server.compat_http
+    some(listener) -> HTTP.shutdown(listener, http_ms)
+    none -> nil
+  end
+
   HTTP.shutdown(server.http, http_ms)
   Extensions.stop_services(server.services)
   for stop in server.sessions.options.stops
@@ -133,6 +142,14 @@ def shutdown(server: Server, now: Bool, http_ms: Int = SHUTDOWN_MS) -> Void
 end
 
 def stop(server: Server) -> Void
+  case server.compat_http
+    some(listener) ->
+      Bond.stop(listener)
+      _ = Bond.wait(listener)
+
+    none -> nil
+  end
+
   Bond.stop(server.http)
   _ = Bond.wait(server.http)
   Sessions.stop(server.sessions)
@@ -245,20 +262,60 @@ def serve(options: Config.Options, sessions: Sessions.Sessions, lock: File.Handl
   port = Bond.local_port(http)
   case write_server_json(options.state_dir, Protocol.ServerInfo(port: port, token: token, pid: System.pid))
     ok(_) ->
-      ok(
-        Server(
-          http: http,
-          port: port,
-          token: token,
-          sessions: sessions,
-          lock: lock,
-          state_dir: options.state_dir,
-          control: control,
-        ),
-      )
+      case start_compat(options)
+        ok(compat_http) ->
+          compat_port = 0
+          case compat_http
+            some(listener) -> compat_port = Bond.local_port(listener)
+            none -> nil
+          end
+
+          ok(
+            Server(
+              http: http,
+              port: port,
+              token: token,
+              sessions: sessions,
+              lock: lock,
+              state_dir: options.state_dir,
+              control: control,
+              compat_http: compat_http,
+              compat_port: compat_port,
+            ),
+          )
+
+        error(e) ->
+          Bond.stop(http)
+          _ = Bond.wait(http)
+          _ = Path.remove("#{options.state_dir}/#{SERVER_JSON}")
+          bind = "#{options.compat_host}:#{options.compat_port}"
+          error("the OpenCode compat listener did not start on #{bind}: #{e.message}")
+      end
+
     error(e) ->
       Bond.stop(http)
       error(e)
+  end
+end
+
+## The compat listener of `serve`: none when no password is set, so its port is never opened by default.
+def start_compat(options: Config.Options) -> Result[Optional[HTTP.Server]]
+  return ok(none) if options.compat_password.unwrap_or("").empty?
+
+  case options.compat_password
+    some(password) ->
+      tmp = System.env("TMPDIR").unwrap_or("/tmp")
+      case Bond.start_with(
+        OpencodeApp.app(password, options.compat_cors, tmp),
+        options.compat_host,
+        options.compat_port,
+        HTTP.ServerOptions(max_body_bytes: MAX_BODY_BYTES),
+      )
+        ok(server) -> ok(some(server))
+        error(e) -> error(e)
+      end
+
+    none -> ok(none)
   end
 end
 
