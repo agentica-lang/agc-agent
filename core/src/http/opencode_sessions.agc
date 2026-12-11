@@ -12,7 +12,6 @@ PRJ_PREFIX = "prj_"
 
 ## One encoded message and its OpenCode type (`user` or `assistant`), for filtering and paging by the routes.
 struct EncodedMessage
-  kind: String
   text: String
 end
 
@@ -165,21 +164,7 @@ def encode_group(
   id = message_id(session_key, group.first_index)
   head = "{\"id\":#{Wire.quoted(id)},\"time\":{\"created\":#{fallback_ms}},\"type\":\"assistant\""
   head = "#{head},\"agent\":#{Wire.quoted(agent)},\"model\":#{model},\"content\":[#{parts.join(",")}]"
-  EncodedMessage(kind: "assistant", text: "#{head}#{finish_text}}")
-end
-
-def encode_messages(
-  history: List[Protocol.Message],
-  first_index: Int,
-  session_key: String,
-  agent: String,
-  model_ref_id: String,
-  provider_id: String,
-  fallback_ms: Int,
-) -> List[EncodedMessage]
-  groups_of(history, first_index).map do |group|
-    encode_group(group, session_key, agent, model_ref_id, provider_id, fallback_ms)
-  end
+  EncodedMessage(text: "#{head}#{finish_text}}")
 end
 
 def encode_user(id: String, text: String, created_ms: Int) -> EncodedMessage
@@ -187,7 +172,7 @@ def encode_user(id: String, text: String, created_ms: Int) -> EncodedMessage
     "{\"id\":#{Wire.quoted(id)},\"time\":{\"created\":#{created_ms}},\"type\":\"user\",\"text\":#{Wire.quoted(text)}}"
   )
 
-  EncodedMessage(kind: "user", text: body)
+  EncodedMessage(text: body)
 end
 
 def encode_part(item: Protocol.Message, id: String, fallback_ms: Int) -> String
@@ -218,6 +203,11 @@ end
 
 def tool_state(done: Protocol.ToolFinished, fallback_ms: Int) -> String
   text = done.output.unwrap_or(done.summary)
+  case done.diff
+    some(diff) -> text = "#{text}\n#{diff}"
+    none -> nil
+  end
+
   content = "[{\"type\":\"text\",\"text\":#{Wire.quoted(text)}}]"
   time = "\"time\":{\"created\":#{fallback_ms},\"completed\":#{fallback_ms}}"
   return "{\"status\":\"completed\",\"input\":{},\"content\":#{content},#{time}}" if done.ok
@@ -261,9 +251,14 @@ def first_user_text(history: List[Protocol.Message]) -> String
 end
 
 def title_of(text: String) -> Optional[String]
-  if text.empty?
+  trimmed = text
+  if trimmed.length > 200
+    trimmed = trimmed.slice(0, 200)
+  end
+
+  if trimmed.empty?
     none
   else
-    some(text)
+    some(trimmed)
   end
 end

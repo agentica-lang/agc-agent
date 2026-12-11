@@ -51,7 +51,8 @@ def encode_cursor(previous: Optional[String], next: Optional[String]) -> String
   "{\"previous\":#{cursor_text(previous)},\"next\":#{cursor_text(next)}}"
 end
 
-## A model reference (`Model.Ref`): `id` is `provider/model`, as the app sends it back.
+## A model reference (`Model.Ref`): `id` is the bare model id, with its provider beside it;
+## `provider/model` is only the string form `Ref.parse` accepts.
 def encode_model_ref(id: String, provider_id: String) -> String
   "{\"id\":#{quoted(id)},\"providerID\":#{quoted(provider_id)}}"
 end

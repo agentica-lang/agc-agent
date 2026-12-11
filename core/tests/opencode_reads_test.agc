@@ -3,6 +3,7 @@ import Testing from "pkg/bond/testing"
 import Protocol from "pkg/protocol/protocol"
 import Exchange from "../src/providers/exchange"
 import OpencodeApp from "../src/http/opencode_app"
+import Translate from "../src/http/opencode_sessions"
 import H from "support/harness"
 
 def good() -> List[HTTP.Header] = [HTTP.Header(name: "Authorization", value: "Basic b3BlbmNvZGU6c2VjcmV0")]
@@ -45,7 +46,7 @@ def in_query(token: String) -> String = token.replace("%", "%25").replace("|", "
 
 # The session list, one session and the active map answer the OpenCode shapes, translated from Finn ids.
 def test_the_session_reads_answer_the_open_code_shapes() -> Result[Void]
-  H.using(H.Setup(replies: [], compat_password: "secret")) do |h|
+  H.using(H.Setup(replies: ["text.sse"], compat_password: "secret")) do |h|
     empty = try body_of(try compat(h, "/api/session"))
     try Test.eq(empty, "{\"data\":[],\"cursor\":{\"previous\":null,\"next\":null}}")
     fixture = try File.read_text("tests/fixtures/opencode/session.list.json")
@@ -54,6 +55,9 @@ def test_the_session_reads_answer_the_open_code_shapes() -> Result[Void]
     try Test.eq(active, "{\"data\":{}}")
 
     id = try H.new_session(h)
+    sub = try H.subscribe(h, id)
+    _ = try H.send(h, id, "Alpha title.")
+    _ = try H.until(sub, Protocol.EventKind.TurnFinished)
     listed = try body_of(try compat(h, "/api/session?location%5Bdirectory%5D=#{h.work}"))
     try Test.assert(listed.include?("\"id\":\"#{oc_session(id)}\""), "the list: #{listed}")
     try Test.assert(listed.include?("\"projectID\":\"prj_"), "the list: #{listed}")
@@ -65,10 +69,28 @@ def test_the_session_reads_answer_the_open_code_shapes() -> Result[Void]
       "the session: #{one}",
     )
 
+    parsed = try JSON.parse(one)
+    data = JSON.get(parsed, "data").unwrap_or(JSON.object({}))
+    model = JSON.get(data, "model").unwrap_or(JSON.object({}))
+    try Test.eq(JSON.string(JSON.get(model, "id").unwrap_or(JSON.from(""))).unwrap_or(""), "qwen2.5-0.5b-instruct")
+    try Test.eq(JSON.string(JSON.get(model, "providerID").unwrap_or(JSON.from(""))).unwrap_or(""), "local")
+    tokens = JSON.get(data, "tokens").unwrap_or(JSON.object({}))
+    try Test.assert(JSON.get(tokens, "input").ok?, "the tokens: #{one}")
+
     missing = try compat(h, "/api/session/ses_nope")
     try Test.eq(missing.status, 404)
     missing_body = try body_of(missing)
     try Test.assert(missing_body.include?("SessionNotFoundError"), "the 404: #{missing_body}")
+    searched = try body_of(try compat(h, "/api/session?search=Alpha"))
+    try Test.assert(searched.include?(oc_session(id)), "the search: #{searched}")
+    unsearched = try body_of(try compat(h, "/api/session?search=Beta"))
+    try Test.assert(not unsearched.include?(oc_session(id)), "the search: #{unsearched}")
+    projected = try body_of(try compat(h, "/api/session?project=#{Translate.project_id(h.work)}"))
+    try Test.assert(projected.include?(oc_session(id)), "the project filter: #{projected}")
+    archived = try body_of(try compat(h, "/api/session?archived=true"))
+    try Test.eq(archived, "{\"data\":[],\"cursor\":{\"previous\":null,\"next\":null}}")
+    try Test.eq((try compat(h, "/api/session?limit=0")).status, 400)
+    try Test.eq((try compat(h, "/api/session?order=sideways")).status, 400)
     Test.eq((try compat(h, "/api/session?archived=yes")).status, 400)
   end
 end
@@ -115,6 +137,9 @@ def test_messages_group_the_turn_and_page() -> Result[Void]
     try Test.assert(back.include?("\"type\":\"user\""), "the previous page: #{back}")
     try Test.assert(not back.include?("\"type\":\"assistant\""), "the previous page: #{back}")
 
+    only_assistant = try body_of(try compat(h, "#{base}?type=assistant"))
+    try Test.assert(only_assistant.include?("\"type\":\"assistant\""), "the assistant page: #{only_assistant}")
+    try Test.assert(not only_assistant.include?("\"type\":\"user\""), "the assistant page: #{only_assistant}")
     try Test.eq((try compat(h, "#{base}?type=bogus")).status, 400)
     try Test.eq((try compat(h, "#{base}?limit=201")).status, 400)
     Test.eq((try compat(h, "/api/session/ses_nope/message")).status, 404)
@@ -135,6 +160,15 @@ def test_the_catalog_reads_answer_their_shapes() -> Result[Void]
 
     providers = try body_of(try compat(h, "/api/provider"))
     try Test.assert(providers.include?("\"id\":\"local\""), "the providers: #{providers}")
+    denied = try Exchange.whole(
+      "GET",
+      "#{h.compat_url}/api/provider",
+      "".bytes,
+      [],
+      HTTP.ClientOptions(timeout_ms: 10000),
+    )
+
+    try Test.eq(denied.status, 401)
     one_provider = try body_of(try compat(h, "/api/provider/local"))
     try Test.assert(one_provider.include?("\"id\":\"local\""), "the provider: #{one_provider}")
     try Test.eq((try compat(h, "/api/provider/nope")).status, 404)
@@ -148,6 +182,17 @@ def test_the_catalog_reads_answer_their_shapes() -> Result[Void]
     location = try body_of(try compat(h, "/api/location?location%5Bdirectory%5D=#{h.work}"))
     try Test.assert(location.include?("\"directory\":\"#{h.work}\""), "the location: #{location}")
     try Test.assert(location.include?("\"project\":{\"id\":\"prj_"), "the location: #{location}")
+    located = try body_of(
+      try Exchange.whole(
+        "GET",
+        "#{h.compat_url}/api/location",
+        "".bytes,
+        good().push(HTTP.Header(name: "x-opencode-directory", value: h.work)),
+        HTTP.ClientOptions(timeout_ms: 10000),
+      ),
+    )
+
+    try Test.assert(located.include?("\"directory\":\"#{h.work}\""), "the header location: #{located}")
 
     projects = try body_of(try compat(h, "/api/project"))
     try Test.assert(projects.include?("\"canonical\":\"#{h.work}\""), "the projects: #{projects}")
@@ -236,4 +281,29 @@ def test_info_escapes_the_tmp_path() -> Result[Void]
   try Test.eq(response.status, 200)
   body = try body_of(response)
   Test.assert(body.include?("\"tmp\":\"/tmp/a\\\"b\\\\c\\td\""), "the info body: #{body}")
+end
+
+# A tool part keeps the finished call's diff in its content, not just the output's first lines.
+def test_a_tool_part_keeps_the_diff() -> Result[Void]
+  tool = Protocol.ToolStarted(call_id: "call_1", name: "apply_patch", summary: "edit a file")
+  done = Protocol.ToolFinished(
+    call_id: "call_1",
+    ok: true,
+    summary: "edited",
+    duration_ms: 3,
+    output: some("edited"),
+    diff: some("+ added line"),
+  )
+
+  history = [
+    Protocol.Message(role: Protocol.Role.User, text: "Edit it."),
+    Protocol.Message(role: Protocol.Role.Assistant, text: "", tool: some(tool), done: some(done)),
+  ]
+
+  encoded = Translate.groups_of(history, 0).map do |group|
+    Translate.encode_group(group, "s1", "build", "model", "local", 0).text
+  end
+
+  joined = encoded.join("\n")
+  Test.assert(joined.include?("+ added line"), "the messages: #{joined}")
 end

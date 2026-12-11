@@ -30,7 +30,7 @@ def model_info(provider_id: String, model: String) -> Types.ModelInfo
     model_id: model,
     provider_id: provider_id,
     name: model,
-    input_modalities: ["text", "image"],
+    input_modalities: ["text"],
     output_modalities: ["text"],
   )
 end
@@ -50,9 +50,9 @@ def default_model(list: Protocol.ProviderList) -> Optional[Types.ModelInfo]
 end
 
 ## The listed model of this name, if the catalog offers it.
-def model_named(list: Protocol.ProviderList, name: String) -> Optional[Types.ModelInfo]
+def model_named(list: Protocol.ProviderList, provider_id: String, name: String) -> Optional[Types.ModelInfo]
   for model in models(list.providers)
-    return some(model) if model.model_id == name
+    return some(model) if model.provider_id == provider_id and model.model_id == name
   end
 
   none

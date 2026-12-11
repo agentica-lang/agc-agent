@@ -30,7 +30,7 @@ With `FINN_COMPAT_PASSWORD` set, the server also opens a second listener speakin
 
 For now the compat listener answers `GET /api/info` (with CORS preflight), the session reads (list, one, active and its messages) and the model, provider, agent, location, project and config reads, with OpenCode-shaped errors for the rest of `/api/*`; prompts and events arrive in later phases.
 
-Known limits at this stage: the `parentID` and `subpath` session filters are not honored (an explicit `parentID` answers empty because child sessions are not listed), search is a plain substring match without `%`/`_` wildcards, message times are the session's last-update time because Finn's history carries none, `GET /api/config` answers no entries, and list cursors are offsets, so a session updated between pages can shift a page.
+Known limits at this stage: the `parentID` and `subpath` session filters are not honored (an explicit `parentID` answers empty because child sessions are not listed), search is a plain substring match without `%`/`_` wildcards, message times are the session's last-update time because Finn's history carries none, `GET /api/config` answers no entries, and list cursors are offsets, so a session updated between pages can shift a page, and models are synthesized with default capabilities, context limits and zero costs.
 
 If the compat port is already taken the server does not start at all, and outside loopback this listener is plain HTTP, so anyone on the path can read the password: reach it from another device through a tunnel, not in cleartext, keep the password long, leave the listener on loopback unless you mean to reach it from another device, and turn approvals on (`--approvals`) when it leaves this machine.
 

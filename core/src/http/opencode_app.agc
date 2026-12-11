@@ -89,6 +89,7 @@ def answer_405_as_404(conn: Bond.Conn) -> Result[Bond.Conn]
 end
 
 def list_sessions(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.Conn]
+  # No limit cap here: unlike messages, the sessions query has none upstream, and the page is bounded by the list.
   limit = 50
   limit_text = query_text(conn, "limit")
   if not limit_text.empty?
@@ -273,7 +274,12 @@ end
 def default_model(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.Conn]
   directory = directory_or_cwd(conn)
   list = Sessions.providers(sessions)
-  named = Catalog.model_named(list, Sessions.default_model(sessions.options, list.provider, api_of(list)))
+  named = Catalog.model_named(
+    list,
+    list.provider,
+    Sessions.default_model(sessions.options, list.provider, api_of(list)),
+  )
+
   case named
     some(model) -> return ok(json(conn, 200, Wire.encode_location_response(directory, Wire.encode_model(model))))
     none -> nil
@@ -489,18 +495,7 @@ def directory_or_cwd(conn: Bond.Conn) -> String
   Path.cwd().unwrap_or("/")
 end
 
-def updated_s_of(sessions: Sessions.Sessions, finn_id: String) -> Int
-  case Sessions.list(sessions)
-    ok(summaries) ->
-      for summary in summaries
-        return summary.updated_s if summary.id == finn_id
-      end
-
-      0
-
-    error(_) -> 0
-  end
-end
+def updated_s_of(sessions: Sessions.Sessions, finn_id: String) -> Int = Sessions.updated_s(sessions, finn_id)
 
 ## The cursors carry their page's order and filters (upstream's contract), so following one needs no
 ## other parameter: a present cursor replaces the query's order and filters entirely.
