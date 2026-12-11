@@ -165,6 +165,37 @@ def test_a_turn_compacts_at_a_fixed_context_before_the_window_limit() -> Result[
   end
 end
 
+# With no window (`GET /models` gives none) and a fixed `compact_at`, the history still folds past it and no
+# `compaction.no_window` error is told: with a fixed context there is compaction.
+def test_a_fixed_context_compacts_without_a_window_and_without_the_no_window_error() -> Result[Void]
+  replies = ["models_none.json", "write_file.sse", "text.sse", "text_cached.sse", "summary.sse", "text.sse"]
+  H.using(H.Setup(replies: replies, context_window: 0, compact_at: 96)) do |h|
+    id = try H.new_session(h)
+    a = try H.subscribe(h, id)
+    _ = try H.send(h, id, "Write hello.txt.")
+    a = try H.until(a, Protocol.EventKind.ApprovalRequested)
+    _ = try H.approve(h, id, (try H.approval(a)).approval_id, Protocol.Decision.Allow)
+    a = try H.until(a, Protocol.EventKind.TurnFinished)
+    _ = try H.send(h, id, "Hi again.")
+    a = try H.until(a, Protocol.EventKind.TurnFinished)
+    _ = try H.send(h, id, "Go on.")
+    a = try H.until(a, Protocol.EventKind.TurnFinished)
+    H.close(a)
+    try Test.eq(failures(a.seen).include?(Compaction.KIND_NO_WINDOW), false)
+    _ = try H.next_request(h)
+    _ = try H.next_request(h)
+    _ = try body(h)
+    _ = try H.next_request(h)
+    summary_request = try body(h)
+    try Test.eq(JSON.get(summary_request, "max_tokens"), ok(JSON.from(16_384)))
+    after = try body(h)
+    try Test.eq(roles(after), ["system", "user", "assistant", "user"])
+    try Test.eq(contents(after).drop(1), ["Write hello.txt.", summary(), "Go on."])
+    shown = H.said((try H.session(h, id)).history)
+    Test.assert(shown.last.text.start_with?("Hello!"), "the answer of the compacted turn is not shown")
+  end
+end
+
 # One long turn of tool rounds compacts too: past the limit, its older rounds become the summary, and the last round
 # stays whole, its tool call with its result, after a user message that goes on with the task. After a restart the
 # history is the same.
