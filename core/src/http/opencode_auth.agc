@@ -70,7 +70,8 @@ end
 
 private
 
-## The decoded `user:password` text of the request's credential, if it carries one.
+## The decoded `user:password` text of the request's credential, if it carries one. As upstream, a present
+## `auth_token` is the credential even when it does not decode; the header is then not tried.
 def credential(conn: Bond.Conn) -> Optional[String]
   case Bond.query_all(conn, "auth_token")
     ok(values) ->

@@ -1038,8 +1038,9 @@ def compat_cors(read: Fn[String, Result[String]]) -> List[String]
   origins: List[String] = []
   for text in option_list(set(read, "FINN_COMPAT_CORS"))
     for origin in text.split(",")
-      if not origin.empty?
-        origins = origins.push(origin)
+      trimmed = origin.strip
+      if not trimmed.empty?
+        origins = origins.push(trimmed)
       end
     end
   end

@@ -15,6 +15,7 @@ UNAUTHORIZED_MESSAGE = "Authentication required"
 def app(password: String, cors: List[String], tmp: String) -> Bond.App
   Bond.app()
     |> Bond.before(->(conn) { ok(guard(password, cors, conn)) })
+    |> Bond.after(->(conn) { answer_405_as_404(conn) })
     |> Bond.after(->(conn) { ok(cors_headers(cors, conn)) })
     |> Bond.get("/api/info", ->(conn) { ok(info(conn, tmp)) })
     |> Bond.not_found(->(conn) { ok(no_route(conn)) })
@@ -36,14 +37,23 @@ def no_route(conn: Bond.Conn) -> Bond.Conn
   Bond.header(Bond.text(conn, 404, Wire.encode_error("NotFoundError", message)), "content-type", "application/json")
 end
 
+## A wrong method on `/api/info` is a 404 in the OpenCode shape, not Bond's plain-text 405.
+def answer_405_as_404(conn: Bond.Conn) -> Result[Bond.Conn]
+  return ok(no_route(conn)) if conn.status == 405
+
+  ok(conn)
+end
+
 private
 
+## Unlike the `/v1` guard, any `Host` is accepted here and echoed in `/api/info`: the app reaches this
+## listener by the URL the user typed, and the password is the credential, checked after the site guard.
 def guard(password: String, cors: List[String], conn: Bond.Conn) -> Bond.Conn
   if Auth.cross_site?(conn, cors)
     return refuse(conn, 403, "ForbiddenError", "Cross-site requests to the API are not allowed")
   end
 
-  return Bond.halt(conn, 204, "") if conn.method == "OPTIONS" and api_path?(conn.path)
+  return Bond.halt(conn, 204, "") if preflight?(conn)
 
   return conn if Auth.authorized?(conn, password)
 
@@ -82,6 +92,16 @@ def cors_headers(cors: List[String], conn: Bond.Conn) -> Bond.Conn
   end
 
   answered
+end
+
+## A real CORS preflight: `OPTIONS` to the API with an `Origin` and a requested method. Any other
+## `OPTIONS` goes through auth and the routes like every other method.
+def preflight?(conn: Bond.Conn) -> Bool
+  return false if conn.method != "OPTIONS"
+  return false if not api_path?(conn.path)
+  return false if Auth.header(conn, "origin").empty?
+
+  not Auth.header(conn, "access-control-request-method").empty?
 end
 
 def api_path?(path: String) -> Bool = path == "/api" or path.start_with?("/api/")

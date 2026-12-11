@@ -2,6 +2,7 @@ import HTTP from "std/http"
 import Testing from "pkg/bond/testing"
 import Exchange from "../src/providers/exchange"
 import OpencodeApp from "../src/http/opencode_app"
+import Config from "../src/config/config"
 import H from "support/harness"
 
 # `opencode:secret`, `opencode:wrong` and `bob:secret`, base64 as a client sends them.
@@ -14,6 +15,23 @@ def basic(encoded: String) -> List[HTTP.Header] = [HTTP.Header(name: "Authorizat
 def header_value(response: HTTP.Response, name: String) -> List[String] = HTTP.header_values(response.headers, name)
 
 def text(response: HTTP.Response) -> Result[String] = String.from_bytes(response.body)
+
+def reader_of(values: Map[String, String]) -> Fn[String, Result[String]]
+  ->(name) {
+    case values.get(name)
+      some(value) -> ok(value)
+      none -> fallback_env(name)
+    end
+  }
+end
+
+def fallback_env(name: String) -> Result[String]
+  case name
+    "FINN_STATE_DIR" -> ok("/state")
+    "FINN_DATA_DIR" -> ok("/data")
+    _ -> error("not set")
+  end
+end
 
 # `GET /api/info` needs the password (user `opencode`), by header or by `auth_token`, and answers the
 # OpenCode info without a socket.
@@ -35,8 +53,26 @@ def test_info_requires_the_password_and_answers_it() -> Result[Void]
 
   try Test.eq(Testing.request(app, "GET", "/api/info", basic(WRONG)).status, 401)
   try Test.eq(Testing.request(app, "GET", "/api/info", basic(BOB)).status, 401)
+  hosted = Testing.request(
+    app,
+    "GET",
+    "/api/info",
+    basic(GOOD).push(HTTP.Header(name: "Host", value: "finn.example:4096")),
+  )
+
+  hosted_body = try text(hosted)
+  try Test.assert(hosted_body.include?("\"urls\":[\"http://finn.example:4096\"]"), "the info body: #{hosted_body}")
+  colon = OpencodeApp.app("p@ss:word", [], "/tmp")
+  try Test.eq(Testing.request(colon, "GET", "/api/info", basic("b3BlbmNvZGU6cEBzczp3b3Jk")).status, 200)
+  duplicate = basic(GOOD).push(HTTP.Header(name: "Authorization", value: "Basic #{GOOD}"))
+  try Test.eq(Testing.request(app, "GET", "/api/info", duplicate).status, 401)
+  navigate = Testing.request(app, "GET", "/api/info", [HTTP.Header(name: "Sec-Fetch-Mode", value: "navigate")])
+  try Test.eq(header_value(navigate, "www-authenticate"), ["Basic realm=\"Secure Area\""])
+
   token = Testing.request(app, "GET", "/api/info?auth_token=#{GOOD}", [])
-  Test.eq(token.status, 200)
+  try Test.eq(token.status, 200)
+  padded = Testing.request(app, "GET", "/api/info?auth_token=#{GOOD}=", [])
+  Test.eq(padded.status, 200)
 end
 
 # A browser preflight from the app's origin gets 204 and its CORS headers; a cross-site call from another
@@ -86,6 +122,21 @@ def test_cors_preflight_and_cross_site_refusal() -> Result[Void]
   try Test.eq(denied.status, 401)
   try Test.eq(header_value(denied, "www-authenticate"), [])
   try Test.eq(header_value(denied, "access-control-allow-origin"), ["https://app.opencode.ai"])
+
+  wrong_method = Testing.request(app, "POST", "/api/info", basic(GOOD))
+  try Test.eq(wrong_method.status, 404)
+  wrong_body = try text(wrong_method)
+  try Test.assert(wrong_body.include?("NotFoundError"), "the 404 body: #{wrong_body}")
+  try Test.eq(Testing.request(app, "OPTIONS", "/api/info", basic(GOOD)).status, 404)
+
+  same_site = basic(GOOD)
+    .push(HTTP.Header(name: "Origin", value: "https://evil.example"))
+    .push(HTTP.Header(name: "Sec-Fetch-Site", value: "same-site"))
+    .push(HTTP.Header(name: "Sec-Fetch-Mode", value: "cors"))
+
+  try Test.eq(Testing.request(app, "GET", "/api/info", same_site).status, 403)
+  try Test.eq(Testing.request(app, "GET", "//api/info", evil).status, 403)
+  try Test.eq(Testing.request(app, "GET", "/%61pi/info", evil).status, 403)
   Test.eq(Testing.request(app, "GET", "/api/session", basic(GOOD)).status, 404)
 end
 
@@ -105,4 +156,28 @@ end
 
 def test_no_compat_listener_without_a_password() -> Result[Void]
   H.using(H.Setup(replies: [])) do |h| Test.eq(h.server.compat_port, 0) end
+end
+
+def test_compat_settings_come_from_the_environment() -> Result[Void]
+  values = {
+    "FINN_COMPAT_PASSWORD": "secret",
+    "FINN_COMPAT_PORT": "4100",
+    "FINN_COMPAT_CORS": "https://a.example, https://b.example",
+  }
+
+  options = try Config.from_env(reader_of(values))
+  try Test.eq(options.compat_password, some("secret"))
+  try Test.eq(options.compat_port, 4100)
+  try Test.eq(options.compat_cors, ["https://a.example", "https://b.example"])
+
+  empty = try Config.from_env(reader_of({"FINN_COMPAT_PASSWORD": ""}))
+  Test.eq(empty.compat_password, none)
+end
+
+def test_a_bad_compat_port_fails_the_start() -> Result[Void]
+  for bad in ["lots", "-1", "70000"]
+    try Test.error?(Config.from_env(reader_of({"FINN_COMPAT_PORT": bad})))
+  end
+
+  ok()
 end

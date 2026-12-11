@@ -299,6 +299,8 @@ end
 
 ## The compat listener of `serve`: none when no password is set, so its port is never opened by default.
 def start_compat(options: Config.Options) -> Result[Optional[HTTP.Server]]
+  return ok(none) if options.compat_password.unwrap_or("").empty?
+
   case options.compat_password
     some(password) ->
       tmp = System.env("TMPDIR").unwrap_or("/tmp")

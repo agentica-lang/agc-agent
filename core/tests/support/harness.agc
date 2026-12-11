@@ -34,7 +34,7 @@ struct Harness
   data_dir: String
   url: String
   token: String
-  compat_url: String
+  compat_url: String = ""
   providers: Map[String, Config.Provider]
   provider: String
 end
