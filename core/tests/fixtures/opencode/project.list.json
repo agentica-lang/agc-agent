@@ -1,0 +1,13 @@
+[
+  {
+    "id": "global",
+    "canonical": "/fixture-work",
+    "vcs": "git",
+    "time": {
+      "created": 1700000000000,
+      "updated": 1700000000000,
+      "active": 1797012651970
+    },
+    "sandboxes": []
+  }
+]
