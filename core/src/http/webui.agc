@@ -255,6 +255,8 @@ APP_BODY = <<~HTML
   let streamAbort = null;
   let subscribedSession = null;
   let sending = false;
+  let stopping = false;
+  let backoffMs = 1000;
   let textBlock = null;
   let thinkingBlock = null;
   const tools = new Map();
@@ -290,7 +292,7 @@ APP_BODY = <<~HTML
   }
   function addMessage(cls, text) {
     const stick = nearBottom();
-    const div = el("div", text);
+    const div = el("div", stripText(text));
     div.className = "msg " + cls;
     $("messages").appendChild(div);
     scrollDown(stick);
@@ -304,15 +306,15 @@ APP_BODY = <<~HTML
   function toolBlock(d) {
     const div = el("div");
     div.className = "tool";
-    div.appendChild(el("div", d.name + ": " + d.summary));
+    div.appendChild(el("div", stripText(d.name) + ": " + stripText(d.summary)));
     tools.set(d.call_id, div);
     $("messages").appendChild(div);
     return div;
   }
   function finishToolBlock(div, d) {
-    div.appendChild(el("div", (d.ok ? "ok: " : "failed: ") + d.summary));
-    if (d.output) { div.appendChild(el("pre", d.output)); }
-    if (d.diff) { div.appendChild(el("pre", d.diff)); }
+    div.appendChild(el("div", (d.ok ? "ok: " : "failed: ") + stripText(d.summary)));
+    if (d.output) { div.appendChild(el("pre", stripText(d.output))); }
+    if (d.diff) { div.appendChild(el("pre", stripText(d.diff))); }
   }
   function renderHistory(m) {
     if (m.tool) {
@@ -329,16 +331,26 @@ APP_BODY = <<~HTML
       addMessage(m.role === "user" ? "user" : "assistant", m.text);
     }
   }
-  function stripControls(text) {
-    return text.replace(/[\\u0000-\\u001f\\u007f-\\u009f\\u061c\\u202a-\\u202e\\u2066-\\u2069]/g, "");
+  // Two strictnesses, deliberately: what the user approves is stripped hardest (zero-width marks and line
+  // separators too, so nothing invisible rides along), while general rendered text keeps tab/newline and
+  // legitimate joiners (emoji ZWJ sequences, marks in names and prose) and loses only controls that can
+  // forge lines (ESC and other C0/C1) or reorder what is read (bidi overrides/isolates/marks).
+  function stripApproval(text) {
+    const pattern = "[" +
+      "\\\\u0000-\\\\u0008\\\\u000b-\\\\u001f\\\\u007f-\\\\u009f\\\\u061c" +
+      "\\\\u200e\\\\u200f\\\\u200b-\\\\u200d\\\\u2028\\\\u2029\\\\u202a-\\\\u202e\\\\u2066-\\\\u2069\\\\ufeff]";
+    return text.replace(new RegExp(pattern, "g"), "");
+  }
+  function stripText(text) {
+    return text.replace(/[\\u0000-\\u0008\\u000b-\\u001f\\u007f-\\u009f\\u061c\\u202a-\\u202e\\u2066-\\u2069]/g, "");
   }
   function renderApproval(d) {
     if (approvalCards.has(d.approval_id)) { return; }
     const card = el("div");
     card.className = "approval";
     card.id = "approval-" + d.approval_id;
-    card.appendChild(el("div", d.tool + ": " + stripControls(d.preview)));
-    if (d.detail) { card.appendChild(el("pre", stripControls(d.detail))); }
+    card.appendChild(el("pre", stripApproval(d.tool) + ": " + stripApproval(d.preview)));
+    if (d.detail) { card.appendChild(el("pre", stripApproval(d.detail))); }
     const allow = el("button", "Approve");
     allow.type = "button";
     const deny = el("button", "Deny");
@@ -357,6 +369,7 @@ APP_BODY = <<~HTML
     card.replaceChildren(el("div", "approval " + d.decision + " (" + d.source + ")"));
   }
   async function answerApproval(approvalId, decision, buttons) {
+    const mine = sessionId;
     buttons.forEach((button) => { button.disabled = true; });
     const pathId = encodeURIComponent(approvalId).replaceAll("%3A", ":");
     let reply;
@@ -368,12 +381,24 @@ APP_BODY = <<~HTML
       });
     } catch (e) {
       buttons.forEach((button) => { button.disabled = false; });
-      addMessage("error", "error: the approval was not answered: " + e.message);
+      if (mine === sessionId) {
+        addMessage("error", "error: the approval was not answered: " + e.message);
+      }
       return;
     }
     if (!reply.ok) {
+      const bodyText = await reply.text();
+      let kind = "";
+      try { kind = JSON.parse(bodyText).kind || ""; } catch (e) { kind = ""; }
+      if (reply.status === 404 || reply.status === 409 || kind === "approval.resolved" || kind === "approval.not_found") {
+        const card = approvalCards.get(approvalId);
+        if (card) { card.replaceChildren(el("div", "approval no longer pending")); }
+        return;
+      }
       buttons.forEach((button) => { button.disabled = false; });
-      addMessage("error", "error: the approval was not answered (" + reply.status + "): " + (await reply.text()));
+      if (mine === sessionId) {
+        addMessage("error", "error: the approval was not answered (" + reply.status + "): " + bodyText);
+      }
     }
   }
   function renderUsage(d) {
@@ -394,7 +419,7 @@ APP_BODY = <<~HTML
       setRunning(true);
     } else if (name === "text_delta") {
       if (!textBlock) { textBlock = addMessage("assistant", ""); }
-      textBlock.textContent += d.text;
+      textBlock.textContent += stripText(d.text);
     } else if (name === "thinking_delta") {
       if (!thinkingBlock) {
         const details = el("details");
@@ -403,7 +428,7 @@ APP_BODY = <<~HTML
         details.appendChild(thinkingBlock);
         $("messages").appendChild(details);
       }
-      thinkingBlock.textContent += d.text;
+      thinkingBlock.textContent += stripText(d.text);
     } else if (name === "tool_started") {
       textBlock = null;
       thinkingBlock = null;
@@ -456,6 +481,11 @@ APP_BODY = <<~HTML
     try { parsed = JSON.parse(data); } catch (e) { return; }
     handleEvent(name, parsed);
   }
+  function scheduleReconnect(mine, generation, delay) {
+    setTimeout(() => {
+      if (mine === sessionId && generation === openGeneration) { subscribe(); }
+    }, delay);
+  }
   async function subscribe() {
     if (!sessionId) { return; }
     if (streaming && subscribedSession === sessionId) { return; }
@@ -463,6 +493,8 @@ APP_BODY = <<~HTML
     // clears no flags this subscription owns — see the finally).
     if (streaming) { stopStream(); }
     const mine = sessionId;
+    const generation = openGeneration;
+    const cursor = lastEventId;
     subscribedSession = mine;
     const mineAbort = new AbortController();
     streaming = true;
@@ -470,7 +502,7 @@ APP_BODY = <<~HTML
     let aborted = false;
     try {
       const reply = await fetch(sessionPath("/events"), {
-        headers: {"Last-Event-ID": String(lastEventId), "Accept": "text/event-stream"},
+        headers: {"Last-Event-ID": String(cursor), "Accept": "text/event-stream"},
         signal: mineAbort.signal,
       });
       if (reply.status === 401) { location.reload(); return; }
@@ -478,17 +510,25 @@ APP_BODY = <<~HTML
         addMessage("error", "error: events refused (" + reply.status + ")");
         return;
       }
+      if (reply.status >= 500) {
+        addMessage("error", "error: events failed (" + reply.status + "), retrying");
+        scheduleReconnect(mine, generation, backoffMs);
+        backoffMs = Math.min(backoffMs * 2, 30000);
+        return;
+      }
       if (!reply.ok || !reply.body) { throw new Error("events " + reply.status); }
+      backoffMs = 1000;
       const reader = reply.body.getReader();
       const decoder = new TextDecoder();
       let buffer = "";
       for (;;) {
         const piece = await reader.read();
         if (piece.done) { break; }
-        if (mine !== sessionId) { return; }
+        if (mine !== sessionId || generation !== openGeneration) { return; }
         buffer += decoder.decode(piece.value, {stream: true});
         let cut = buffer.indexOf("\\n\\n");
         while (cut >= 0) {
+          if (mine !== sessionId || generation !== openGeneration) { return; }
           handleFrame(buffer.slice(0, cut));
           buffer = buffer.slice(cut + 2);
           cut = buffer.indexOf("\\n\\n");
@@ -500,12 +540,18 @@ APP_BODY = <<~HTML
       if (streamAbort === mineAbort) {
         streaming = false;
         streamAbort = null;
+        subscribedSession = null;
       }
     }
-    if (mine === sessionId && !aborted) { setTimeout(subscribe, 1000); }
+    if (mine === sessionId && generation === openGeneration && !aborted) {
+      scheduleReconnect(mine, generation, 1000);
+    }
   }
   function stopStream() {
     if (streamAbort) { streamAbort.abort(); }
+    streaming = false;
+    streamAbort = null;
+    subscribedSession = null;
   }
   async function openSession(id, title) {
     const generation = ++openGeneration;
@@ -523,10 +569,21 @@ APP_BODY = <<~HTML
     $("todos").replaceChildren();
     setRunning(true);
     $("stop").disabled = true;
-    const reply = await api(sessionPath(""));
+    backoffMs = 1000;
+    let reply;
+    try {
+      reply = await api(sessionPath(""));
+    } catch (e) {
+      if (generation !== openGeneration) { return; }
+      sessionId = null;
+      setRunning(false);
+      addMessage("error", "error: the session was not loaded: " + e.message);
+      return;
+    }
     if (generation !== openGeneration) { return; }
     if (!reply.ok) {
       sessionId = null;
+      setRunning(false);
       addMessage("error", "error: the session was not loaded (" + reply.status + ")");
       return;
     }
@@ -549,8 +606,17 @@ APP_BODY = <<~HTML
     subscribe();
   }
   async function loadSessions() {
-    const reply = await api("/v1/sessions");
-    if (!reply.ok) { return; }
+    let reply;
+    try {
+      reply = await api("/v1/sessions");
+    } catch (e) {
+      addMessage("error", "error: the session list was not loaded: " + e.message);
+      return;
+    }
+    if (!reply.ok) {
+      addMessage("error", "error: the session list was not loaded (" + reply.status + ")");
+      return;
+    }
     const data = await reply.json();
     const list = $("sessions");
     list.replaceChildren();
@@ -609,24 +675,34 @@ APP_BODY = <<~HTML
       addMessage("error", "error: the message may not have been sent: " + e.message);
       return;
     }
-    sending = false;
-    if (mine !== sessionId) { return; }
+    if (mine !== sessionId) {
+      sending = false;
+      return;
+    }
     if (!reply.ok) {
+      let bodyText = "";
+      try { bodyText = await reply.text(); } catch (e) { bodyText = ""; }
+      sending = false;
+      if (mine !== sessionId) { return; }
       setRunning(!!turnId);
       restoreText(text);
-      addMessage("error", "error: the message was not sent (" + reply.status + "): " + (await reply.text()));
+      addMessage("error", "error: the message was not sent (" + reply.status + "): " + bodyText);
       return;
     }
     if ($("input").value === text) { $("input").value = ""; }
     addMessage("user", text);
-    const accepted = await reply.json();
+    let accepted = null;
+    try { accepted = await reply.json(); } catch (e) { accepted = null; }
+    sending = false;
     if (mine !== sessionId) { return; }
-    turnId = accepted.turn_id || turnId;
+    turnId = (accepted && accepted.turn_id) || turnId;
     setRunning(true);
     subscribe();
   }
   async function stopTurn() {
-    if (!sessionId) { return; }
+    if (!sessionId || stopping) { return; }
+    const mine = sessionId;
+    stopping = true;
     const body = turnId ? {turn_id: turnId} : {};
     let reply;
     try {
@@ -636,23 +712,34 @@ APP_BODY = <<~HTML
         body: JSON.stringify(body),
       });
     } catch (e) {
-      addMessage("error", "error: the stop was not sent: " + e.message);
+      stopping = false;
+      if (mine === sessionId) {
+        addMessage("error", "error: the stop was not sent: " + e.message);
+      }
       return;
     }
+    stopping = false;
+    if (mine !== sessionId) { return; }
     if (!reply.ok) {
       addMessage("error", "error: the stop was not sent (" + reply.status + "): " + (await reply.text()));
       return;
     }
     const stopped = await reply.json().catch(() => ({}));
+    if (mine !== sessionId) { return; }
     if (!stopped.stopped) { addMessage("stop", "the turn had already ended"); }
   }
   loadSessions();
   $("new-session").addEventListener("click", newSession);
   $("logout").addEventListener("click", async () => {
+    let reply;
     try {
-      await fetch("/webui/logout", {method: "POST"});
+      reply = await fetch("/webui/logout", {method: "POST"});
     } catch (e) {
       addMessage("error", "error: logout was not sent: " + e.message);
+      return;
+    }
+    if (!reply.ok) {
+      addMessage("error", "error: logout was not sent (" + reply.status + ")");
       return;
     }
     location.reload();

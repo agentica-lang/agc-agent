@@ -27,6 +27,13 @@ def test_the_page_and_a_turn_over_the_cookie() -> Result[Void]
     # The served JavaScript must carry literal `\n` escapes (two characters), not real newlines inside its
     # string literals: the heredoc that serves it processes escapes, so a single backslash in the source
     # would ship an unterminated literal and a dead page.
+    try Test.assert(page_text.include?("function stripApproval"), "the served strict strip is missing")
+    try Test.assert(page_text.include?("function stripText"), "the served general strip is missing")
+    try Test.assert(
+      page_text.include?("[\\u0000-\\u0008\\u000b-\\u001f"),
+      "the served approval strip class is not pinned",
+    )
+
     try Test.assert(page_text.include?("split(\"\\n\")"), "the served split is not a JS newline escape")
     try Test.assert(page_text.include?("indexOf(\"\\n\\n\")"), "the served frame separator is not a JS newline escape")
     try Test.eq(page_text.split("indexOf(\"\\n\\n\")").size - 1, 2)
