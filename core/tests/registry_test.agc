@@ -12,7 +12,7 @@ import H from "support/harness"
 HOOKED = "echo hooked | tee other.txt"
 ## What the script of `run_script_refused.sse` prints, as the fake worker replays it.
 SCRIPT_OUTPUT = (
-  "type: read_file() takes keyword arguments only, as read_file(path='a.txt')\nrule: denied by a rule of the config\n"
+  "type: read_file() takes keyword arguments only, as read_file(path='a.txt')\nrule: blocked by an extension: no rm\n"
 )
 
 # The model gets the prompt of the extension after the system prompt, and the message as the handler changed it; the

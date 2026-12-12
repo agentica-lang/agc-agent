@@ -18,7 +18,8 @@ The model works through tools. Each call shows in the client: the file it reads 
 | `edit_file` | replace `old_string` with `new_string`; it must occur once, unless `replace_all` |
 | `glob` | list the files whose path matches a pattern such as `**/*.py` |
 | `grep` | find the lines that match a regex, in the files a `glob` picks |
-| `bash` | run a command with bash in the session folder |
+| `bash` | run a command with bash in the session folder (2 minutes by default, 10 at most; longer work goes to a background job, see [Background jobs](#background-jobs)) |
+| `job` | list, read, wait for or kill the session's background jobs, see [Background jobs](#background-jobs) |
 | `web_fetch` | fetch an `http://` or `https://` URL on the public internet, see [web_fetch](#web_fetch) |
 | `todo_write` | keep a todo list for a task of several steps: each call gives the whole list, at most 100 items of at most 500 characters, each `pending`, `in_progress` or `completed` and one in progress at most; the clients show it, the session keeps it, and a compaction gives it back to the model |
 | `apply_patch` | add, delete and change files with one patch, in the format of Codex; offered on the OpenAI Responses API only |
@@ -29,6 +30,18 @@ The model works through tools. Each call shows in the client: the file it reads 
 Skills add `activate_skill` ([Skills](skills.md)), MCP servers add their own tools ([MCP](mcp.md)), and an [extension](extensions.md) can add more. Which calls ask before they run is on [Approvals and security](security.md#what-asks).
 
 Tool results over 8192 bytes (65536 for `activate_skill`) go to a private session artifact. The model gets a preview, the byte count and an ID it can give to `read_tool_output`. A tool's own capture limits still apply. Calls inside a `run_script` keep their normal output limits; the script's final result can spill. If the profile hides readback, the result exceeds the 1 MiB artifact limit, or saving fails, Finn gives a bounded preview and says the rest was not saved.
+
+## Background jobs
+
+A `bash` call with `background: true` answers at once with a job id: the command runs in its own process group in the session folder, with no time limit unless the call gives `timeout_ms`, and the same approvals as a normal call.
+
+Its output (stdout and stderr together) goes to a file in the state folder, one per job, and the `job` tool reads it: `output` gives the tail, or only the new part from the byte offset a previous call answered with.
+
+`job` also lists the session's jobs (id, command, state, start and run time), waits for one to end (at most `timeout_ms`, with the same limits as a normal `bash` call; timing out leaves it running) and kills one's whole process group, children included.
+
+When a job ends, the session gets a note with its exit status, run time and last output lines: it starts a new turn when the agent is idle, and joins the running turn before its next step otherwise.
+
+A job outlives the turn that started it and a client that quits; stopping the server stops its jobs (and says so in its log). A restart does not bring a job back: it shows as lost, with its output file kept. The output files are removed with their session.
 
 ## web_fetch
 
