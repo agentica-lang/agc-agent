@@ -241,8 +241,8 @@ APP_BODY = <<~HTML
   <div id="todos"></div>
   <div id="usage"></div>
   <form id="composer">
-  <textarea id="input" rows="3"></textarea>
-  <button id="send" type="submit">Send</button>
+  <textarea id="input" rows="3" disabled></textarea>
+  <button id="send" type="submit" disabled>Send</button>
   <button id="stop" type="button" disabled>Stop</button>
   </form>
   </div>
@@ -256,9 +256,12 @@ APP_BODY = <<~HTML
   let subscribedSession = null;
   let sending = false;
   let stopping = false;
+  let creating = false;
   let backoffMs = 1000;
   let textBlock = null;
+  let textNode = null;
   let thinkingBlock = null;
+  let thinkingNode = null;
   const tools = new Map();
   const approvalCards = new Map();
   let openGeneration = 0;
@@ -323,7 +326,7 @@ APP_BODY = <<~HTML
     } else if (m.thinking) {
       const details = el("details");
       details.appendChild(el("summary", "thinking"));
-      details.appendChild(el("pre", m.text));
+      details.appendChild(el("pre", stripText(m.text)));
       $("messages").appendChild(details);
     } else if (m.stop) {
       addMessage("stop", "turn finished: " + m.stop.stop_reason);
@@ -338,7 +341,7 @@ APP_BODY = <<~HTML
   function stripApproval(text) {
     const pattern = "[" +
       "\\\\u0000-\\\\u0008\\\\u000b-\\\\u001f\\\\u007f-\\\\u009f\\\\u061c" +
-      "\\\\u200e\\\\u200f\\\\u200b-\\\\u200d\\\\u2028\\\\u2029\\\\u202a-\\\\u202e\\\\u2066-\\\\u2069\\\\ufeff]";
+      "\\\\u200e\\\\u200f\\\\u200b-\\\\u200d\\\\u2028\\\\u2029\\\\u202a-\\\\u202e\\\\u2066-\\\\u2069\\\\u2060\\\\u2061-\\\\u2065\\\\ufeff]";
     return text.replace(new RegExp(pattern, "g"), "");
   }
   function stripText(text) {
@@ -349,6 +352,9 @@ APP_BODY = <<~HTML
     const card = el("div");
     card.className = "approval";
     card.id = "approval-" + d.approval_id;
+    if (d.session && d.session !== sessionId) {
+      card.appendChild(el("div", "child " + stripApproval(d.session)));
+    }
     card.appendChild(el("pre", stripApproval(d.tool) + ": " + stripApproval(d.preview)));
     if (d.detail) { card.appendChild(el("pre", stripApproval(d.detail))); }
     const allow = el("button", "Approve");
@@ -408,30 +414,40 @@ APP_BODY = <<~HTML
   function renderTodos(d) {
     const box = $("todos");
     box.replaceChildren();
-    for (const t of d.todos) { box.appendChild(el("div", t.status + ": " + t.content)); }
+    for (const t of d.todos) { box.appendChild(el("div", stripText(t.status + ": " + t.content))); }
   }
   function handleEvent(name, d) {
     const stick = nearBottom();
     if (name === "turn_started") {
       turnId = d.turn_id;
       textBlock = null;
+      textNode = null;
       thinkingBlock = null;
+      thinkingNode = null;
       setRunning(true);
     } else if (name === "text_delta") {
-      if (!textBlock) { textBlock = addMessage("assistant", ""); }
-      textBlock.textContent += stripText(d.text);
+      if (!textBlock) {
+        textBlock = addMessage("assistant", "");
+        textNode = document.createTextNode("");
+        textBlock.appendChild(textNode);
+      }
+      textNode.appendData(stripText(d.text));
     } else if (name === "thinking_delta") {
       if (!thinkingBlock) {
         const details = el("details");
         details.appendChild(el("summary", "thinking"));
         thinkingBlock = el("pre", "");
+        thinkingNode = document.createTextNode("");
+        thinkingBlock.appendChild(thinkingNode);
         details.appendChild(thinkingBlock);
         $("messages").appendChild(details);
       }
-      thinkingBlock.textContent += stripText(d.text);
+      thinkingNode.appendData(stripText(d.text));
     } else if (name === "tool_started") {
       textBlock = null;
+      textNode = null;
       thinkingBlock = null;
+      thinkingNode = null;
       toolBlock(d);
     } else if (name === "tool_finished") {
       const div = tools.get(d.call_id);
@@ -446,7 +462,9 @@ APP_BODY = <<~HTML
       addMessage("stop", "turn finished: " + d.stop_reason);
       turnId = null;
       textBlock = null;
+      textNode = null;
       thinkingBlock = null;
+      thinkingNode = null;
       setRunning(false);
     } else if (name === "error") {
       addMessage("error", "error: " + (d.message || d.kind || "unknown"));
@@ -510,13 +528,12 @@ APP_BODY = <<~HTML
         addMessage("error", "error: events refused (" + reply.status + ")");
         return;
       }
-      if (reply.status >= 500) {
+      if (!reply.ok || !reply.body) {
         addMessage("error", "error: events failed (" + reply.status + "), retrying");
         scheduleReconnect(mine, generation, backoffMs);
         backoffMs = Math.min(backoffMs * 2, 30000);
         return;
       }
-      if (!reply.ok || !reply.body) { throw new Error("events " + reply.status); }
       backoffMs = 1000;
       const reader = reply.body.getReader();
       const decoder = new TextDecoder();
@@ -559,7 +576,9 @@ APP_BODY = <<~HTML
     sessionId = id;
     turnId = null;
     textBlock = null;
+    textNode = null;
     thinkingBlock = null;
+    thinkingNode = null;
     tools.clear();
     approvalCards.clear();
     $("session-title").textContent = "";
@@ -587,9 +606,18 @@ APP_BODY = <<~HTML
       addMessage("error", "error: the session was not loaded (" + reply.status + ")");
       return;
     }
-    const session = await reply.json();
+    let session;
+    try {
+      session = await reply.json();
+    } catch (e) {
+      if (generation !== openGeneration) { return; }
+      sessionId = null;
+      setRunning(false);
+      addMessage("error", "error: the session was not loaded: " + e.message);
+      return;
+    }
     if (generation !== openGeneration) { return; }
-    $("session-title").textContent = title || session.id;
+    $("session-title").textContent = stripText(title || session.id);
     $("messages").replaceChildren();
     $("approvals").replaceChildren();
     $("usage").textContent = "";
@@ -617,12 +645,18 @@ APP_BODY = <<~HTML
       addMessage("error", "error: the session list was not loaded (" + reply.status + ")");
       return;
     }
-    const data = await reply.json();
+    let data;
+    try {
+      data = await reply.json();
+    } catch (e) {
+      addMessage("error", "error: the session list was not loaded: " + e.message);
+      return;
+    }
     const list = $("sessions");
     list.replaceChildren();
     for (const s of data.sessions) {
       const item = el("li");
-      const button = el("button", s.title || s.id);
+      const button = el("button", stripText(s.title || s.id));
       button.type = "button";
       button.addEventListener("click", () => openSession(s.id, s.title || s.id));
       item.appendChild(button);
@@ -630,31 +664,50 @@ APP_BODY = <<~HTML
     }
   }
   async function newSession() {
-    let reply;
+    if (creating) { return; }
+    creating = true;
+    $("new-session").disabled = true;
     try {
-      reply = await api("/v1/sessions", {
-        method: "POST",
-        headers: {"content-type": "application/json"},
-        body: JSON.stringify({cwd: "."}),
-      });
-    } catch (e) {
-      addMessage("error", "error: the session was not created: " + e.message);
-      return;
+      let reply;
+      try {
+        reply = await api("/v1/sessions", {
+          method: "POST",
+          headers: {"content-type": "application/json"},
+          body: JSON.stringify({cwd: "."}),
+        });
+      } catch (e) {
+        addMessage("error", "error: the session was not created: " + e.message);
+        return;
+      }
+      if (!reply.ok) {
+        addMessage("error", "error: the session was not created (" + reply.status + "): " + (await reply.text()));
+        return;
+      }
+      let data;
+      try {
+        data = await reply.json();
+      } catch (e) {
+        addMessage("error", "error: the session was created but not opened: " + e.message);
+        await loadSessions();
+        return;
+      }
+      await loadSessions();
+      openSession(data.id);
+    } finally {
+      creating = false;
+      $("new-session").disabled = false;
     }
-    if (!reply.ok) {
-      addMessage("error", "error: the session was not created (" + reply.status + "): " + (await reply.text()));
-      return;
-    }
-    const data = await reply.json();
-    await loadSessions();
-    openSession(data.id);
   }
   function restoreText(text) {
     if (!$("input").value) { $("input").value = text; }
   }
   async function sendMessage(event) {
     event.preventDefault();
-    if (!sessionId || sending) { return; }
+    if (!sessionId) {
+      addMessage("error", "error: open a session first");
+      return;
+    }
+    if (sending) { return; }
     const text = $("input").value;
     if (!text.trim()) { return; }
     const mine = sessionId;
