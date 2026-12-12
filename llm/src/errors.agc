@@ -62,15 +62,17 @@ def overflow?(text: String) -> Bool
   OVERFLOW_MARKERS.any? { |marker| lower.include?(marker) }
 end
 
-## The kind of an error inside a stream, from the code, type and message of the API's error object:
-## `llm.context_overflow` when it says the prompt does not fit, `llm.overloaded` or `llm.server` when it names
-## a failure of the provider's own (`STREAM_OVERLOADED_MARKERS`, `STREAM_SERVER_MARKERS`), else `llm.api`.
-def stream_kind(text: String) -> String
+## The kind of an error inside a stream. `text` is the code, type and message of the API's error object:
+## `llm.context_overflow` when it says the prompt does not fit. `names` is the error's code and type alone:
+## `llm.overloaded` or `llm.server` when one of them names a failure of the provider's own
+## (`STREAM_OVERLOADED_MARKERS`, `STREAM_SERVER_MARKERS`, matched whole), else `llm.api`. The message never
+## decides the last two: a refusal that mentions them in words stays `llm.api`.
+def stream_kind(text: String, names: List[String]) -> String
   return KIND_CONTEXT_OVERFLOW if overflow?(text)
 
-  lower = text.downcase
-  return KIND_OVERLOADED if STREAM_OVERLOADED_MARKERS.any? { |marker| lower.include?(marker) }
-  return KIND_SERVER if STREAM_SERVER_MARKERS.any? { |marker| lower.include?(marker) }
+  named = names.map { |name| name.strip.downcase }
+  return KIND_OVERLOADED if STREAM_OVERLOADED_MARKERS.any? { |marker| named.include?(marker) }
+  return KIND_SERVER if STREAM_SERVER_MARKERS.any? { |marker| named.include?(marker) }
 
   KIND_API
 end

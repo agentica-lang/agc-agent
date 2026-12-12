@@ -37,6 +37,8 @@ Written by hand, since llama-server does not send them on demand:
   the stream, as llama-server sends one when decoding fails.
 - `stream_server_error.sse`: an error object (`server_error`) in the stream,
   before any chunk of the answer.
+- `stream_invalid_error.sse`: an error object (`invalid_request_error`) whose
+  message names provider failures in words only.
 - `tool_calls_no_index.sse`: two whole tool calls with no `index`, as some
   compatible APIs (Gemini's OpenAI layer) send them.
 - `bad_arguments.sse`: a tool call whose arguments are not JSON.

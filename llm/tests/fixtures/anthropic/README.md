@@ -22,6 +22,8 @@ Written by hand, from the documented shapes of the Anthropic API:
   (`overloaded_error`).
 - `stream_overloaded_error.sse`: `message_start`, then an `error` event
   (`overloaded_error`) before any delta.
+- `stream_invalid_error.sse`: an `error` event (`invalid_request_error`) whose
+  message names provider failures in words only.
 - `prompt_too_long.json` and `context_limit.json`: 400 bodies (`invalid_request_error`) when the prompt does not
   fit: `prompt is too long: N tokens > M maximum`, and `input length and \`max_tokens\` exceed context limit`.
 - `request_too_large.json`: the 413 body of a request over the byte limit (`request_too_large`).

@@ -21,6 +21,10 @@ Changed or written by hand, from the documented event shapes:
 - `stream_error.sse`: the first events of `text.sse`, then `response.failed`.
 - `stream_server_error.sse`: `response.failed` with the code `server_error`,
   before any delta of the answer.
+- `stream_server_error_type.sse`: `response.failed` with the type
+  `server_error` and no code, before any delta.
+- `stream_invalid_error.sse`: `response.failed` (`invalid_request_error`)
+  whose message names provider failures in words only.
 - `encrypted_reasoning.sse`: as OpenAI and Codex stream it: a reasoning item
   with a summary of two parts and `encrypted_content`, a message with `phase:
   "commentary"`, then a `function_call` in two pieces; usage with cached and

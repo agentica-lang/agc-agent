@@ -158,10 +158,9 @@ end
 
 def api_error[T](json: JSON.Value) -> Result[T]
   err = Body.json_at(json, "error").unwrap_or(json)
-  message = Body.text_at(err, "message")
-  code = Body.text_at(err, "code")
-  text = "#{code} #{message}".strip
-  error("llm: the API failed in the stream: #{text}", kind: Errors.stream_kind(text))
+  text = Errors.error_fields(err)
+  names = [Body.text_at(err, "code"), Body.text_at(err, "type")]
+  error("llm: the API failed in the stream: #{text}", kind: Errors.stream_kind(text, names))
 end
 
 def tool_choice(choice: Types.ToolChoice) -> String

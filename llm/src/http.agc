@@ -180,11 +180,11 @@ private
 struct Job[S]
   config: Config
   wire: Wire[S]
-  ## The stream of the first try, the one `start_stream` opened: a retry opens its own and reads it in the
-  ## reader task. `fresh` says the first try has not read it yet; `shown` says an event with output reached
-  ## the client. `tried` counts the opens of `start_stream`, so the tries of both stages add up to the
-  ## configured ones.
-  http: Client.Stream
+  ## The stream of the try in flight, in a channel of one: `start_stream` puts the stream it opened, a retry
+  ## replaces it (cancelling the old). `read` and `stop` always act on the stream found here. `fresh` says
+  ## the first try has not read it yet; `shown` says an event with output reached the client. `tried` counts
+  ## the opens of `start_stream`, so the tries of both stages add up to the configured ones.
+  current: Channel[Client.Stream]
   fresh: ATS[String, Bool]
   shown: ATS[String, Bool]
   tried: ATS[String, Int]
@@ -227,6 +227,8 @@ def start_stream[S](config: Config, wire: Wire[S], request: Types.Request) -> Re
       error(e)
     ok(http) ->
       events: Channel[Types.Event] = Channel.new(EVENTS_CAPACITY)
+      current: Channel[Client.Stream] = Channel.new(1)
+      _ = current.send(http, 0)
       fresh: ATS[String, Bool] = ATS.new()
       fresh.put(FRESH_KEY, true)
       shown: ATS[String, Bool] = ATS.new()
@@ -234,7 +236,7 @@ def start_stream[S](config: Config, wire: Wire[S], request: Types.Request) -> Re
       job = Job(
         config: config,
         wire: wire,
-        http: http,
+        current: current,
         fresh: fresh,
         shown: shown,
         tried: tried,
@@ -251,7 +253,10 @@ end
 
 def stop[S](job: Job[S], lease: Lease, reader: Task[Result[Types.Response]]) -> Void
   Task.cancel(reader)
-  Client.cancel(job.http)
+  for http in option_list(current_stream(job))
+    Client.cancel(http)
+  end
+
   job.events.close
   _ = Task.await(reader)
   close_lease(lease)
@@ -261,12 +266,37 @@ def read[S](job: Job[S], lease: Lease) -> Result[Types.Response]
   result = read_events(job)
   job.events.close
   if result.ok?
-    _ = drain(job.http, TAIL_WAIT_MS)
+    for http in option_list(current_stream(job))
+      _ = drain(http, TAIL_WAIT_MS)
+    end
   end
 
-  cancel_unread(job.http)
+  for http in option_list(current_stream(job))
+    cancel_unread(http)
+  end
+
   close_lease(lease)
   result
+end
+
+## The stream of the try in flight: what `current` holds now, put back for the next reader of it.
+def current_stream[S](job: Job[S]) -> Optional[Client.Stream]
+  case job.current.recv(0)
+    ok(http) ->
+      _ = job.current.send(http, 0)
+      some(http)
+    error(_) -> none
+  end
+end
+
+## Puts `http` in `current` as the stream of the try in flight, cancelling the one it replaces.
+def replace_current[S](job: Job[S], http: Client.Stream) -> Void
+  case job.current.recv(0)
+    ok(old) -> cancel_unread(old)
+    error(_) -> nil
+  end
+
+  _ = job.current.send(http, 0)
 end
 
 def cancel_unread(http: Client.Stream) -> Void
@@ -326,13 +356,19 @@ def read_events[S](job: Job[S]) -> Result[Types.Response]
 end
 
 ## The retry of the stream stage: the tries `start_stream` already used to open the first stream leave the
-## ones that stay for it (the opened stream is its first try), each wait as configured.
+## ones that stay for it (the opened stream is its first try), and its first wait continues the doubling of
+## the waits already slept (`base_ms` doubled once per try spent), capped as configured.
 def stream_retry[S](job: Job[S]) -> Errors.Retry
   configured = retry(job.config)
   used = job.tried.get(TRIES_KEY).unwrap_or(1)
+  wait_ms = configured.base_ms
+  for _ in 1..(used - 1)
+    wait_ms = [wait_ms * 2, configured.max_ms].min.unwrap!
+  end
+
   Errors.Retry(
     tries: [configured.tries - used + 1, 1].max.unwrap!,
-    base_ms: configured.base_ms,
+    base_ms: wait_ms,
     max_ms: configured.max_ms,
     retry_after_max_ms: configured.retry_after_max_ms,
   )
@@ -346,18 +382,30 @@ def attempt[S](job: Job[S]) -> Result[Types.Response]
   http = try stream_of(job, pristine)
   result = read_once(job, http)
   case result
-    error(_) -> cancel_unread(http)
+    error(_) ->
+      for current in option_list(current_stream(job))
+        cancel_unread(current)
+      end
+
     ok(_) -> nil
   end
 
   result
 end
 
-## The stream of a try: the one `start_stream` opened for the first, a new one for a later try.
+## The stream of a try: the one in `current` for the first, a new one for a later try, which replaces it
+## (cancelling the old) before returning.
 def stream_of[S](job: Job[S], pristine: Bool) -> Result[Client.Stream]
-  return ok(job.http) if pristine
+  if pristine
+    case current_stream(job)
+      some(http) -> return ok(http)
+      none -> return error("llm: the stream was cancelled", kind: "llm.cancelled")
+    end
+  end
 
-  open(job.lease, job.config, job.wire, job.body, job.extra)
+  opened = try open(job.lease, job.config, job.wire, job.body, job.extra)
+  replace_current(job, opened)
+  ok(opened)
 end
 
 def read_once[S](job: Job[S], http: Client.Stream) -> Result[Types.Response]
