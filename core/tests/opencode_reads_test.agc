@@ -62,6 +62,8 @@ def array_items(json: JSON.Value) -> List[JSON.Value]
   end
 end
 
+def int_field(json: JSON.Value, key: String) -> Int = JSON.int(JSON.get(json, key).unwrap_or(JSON.null)).unwrap_or(0)
+
 ## The models.dev catalog of the fixtures, served on localhost: body runs with it started and loaded.
 def with_catalog(body: Fn[Catalog.Catalog, Result[Void]]) -> Result[Void]
   tmp = System.env("TMPDIR").unwrap_or("/tmp")
@@ -139,6 +141,12 @@ def test_the_session_reads_answer_the_open_code_shapes() -> Result[Void]
     try Test.eq(JSON.string(JSON.get(model, "providerID").unwrap_or(JSON.from(""))).unwrap_or(""), "local")
     tokens = JSON.get(data, "tokens").unwrap_or(JSON.object({}))
     try Test.assert(JSON.get(tokens, "input").ok?, "the tokens: #{one}")
+    updated_ms = int_field(field(data, "time"), "updated")
+    try Test.assert(updated_ms > 0, "the detail time: #{one}")
+    try Test.eq(updated_ms, int_field(field(server_items[0], "time"), "updated"))
+    messages = try body_of(try compat(h, "/api/session/#{oc_session(id)}/message?order=asc"))
+    try Test.assert(messages.include?("\"created\":#{updated_ms}"), "the message times: #{messages}")
+    try Test.assert(not messages.include?("\"created\":0"), "the message times: #{messages}")
 
     missing = try compat(h, "/api/session/ses_nope")
     try Test.eq(missing.status, 404)
@@ -462,7 +470,12 @@ def test_messages_name_a_model_of_the_sessions_own_provider() -> Result[Void]
     _ = try H.until(sub, Protocol.EventKind.TurnFinished)
     body = try body_of(try compat(h, "/api/session/#{oc_session(id)}/message?order=asc"))
     try Test.assert(body.include?("\"model\":{\"id\":\"m1\",\"providerID\":\"other\"}"), "the messages: #{body}")
-    Test.assert(not body.include?("qwen2.5-0.5b-instruct"), "the messages: #{body}")
+    try Test.assert(not body.include?("qwen2.5-0.5b-instruct"), "the messages: #{body}")
+    detail = try body_of(try compat(h, "/api/session/#{oc_session(id)}"))
+    try Test.assert(detail.include?("\"model\":{\"id\":\"m1\",\"providerID\":\"other\"}"), "the detail: #{detail}")
+    listed = try body_of(try compat(h, "/api/session"))
+    try Test.assert(listed.include?("\"model\":{\"id\":\"m1\",\"providerID\":\"other\"}"), "the list: #{listed}")
+    Test.assert(not listed.include?("qwen2.5-0.5b-instruct"), "the list: #{listed}")
   end
 
   H.using(H.Setup(replies: ["text.sse"], presets: ["fireworks"], compat_password: "secret")) do |h|
@@ -519,6 +532,16 @@ def test_a_named_location_scopes_detail_messages_and_active() -> Result[Void]
     try Test.assert((try body_of(detail_elsewhere)).include?("SessionNotFoundError"), "the detail elsewhere")
     try Test.eq((try compat(h, "/api/session/#{oc_session(id)}")).status, 200)
     try Test.eq((try compat(h, "/api/session/#{oc_session(id)}?location%5Bdirectory%5D=#{h.work}/other")).status, 200)
+    try Test.eq((try compat(h, "/api/session/#{oc_session(id)}?location%5Bdirectory%5D=#{h.work}/other/")).status, 200)
+    try Test.eq(
+      (try compat(h, "/api/session/#{oc_session(id)}/message?location%5Bdirectory%5D=#{h.work}/other/")).status,
+      200,
+    )
+
+    bare_here = try body_of(try compat(h, "/api/session?directory=#{h.work}/other/"))
+    try Test.assert(bare_here.include?(oc_session(id)), "the bare directory: #{bare_here}")
+    bare_elsewhere = try body_of(try compat(h, "/api/session?directory=#{h.work}/"))
+    try Test.assert(not bare_elsewhere.include?(oc_session(id)), "the bare directory: #{bare_elsewhere}")
 
     try Test.eq(
       (try compat(h, "/api/session/#{oc_session(id)}/message?location%5Bdirectory%5D=#{h.work}")).status,
@@ -572,4 +595,103 @@ def test_a_tool_part_keeps_the_diff() -> Result[Void]
   joined = encoded.join("\n")
   try Test.assert(joined.include?("\"summary\":\"edit a file\""), "the messages: #{joined}")
   Test.assert(joined.include?("+ added line"), "the messages: #{joined}")
+end
+
+# A thinking item encodes as a reasoning part with its own id.
+def test_a_thinking_item_is_a_reasoning_part_with_an_id() -> Result[Void]
+  history = [
+    Protocol.Message(role: Protocol.Role.User, text: "Think it over."),
+    Protocol.Message(role: Protocol.Role.Assistant, text: "something to consider", thinking: true),
+    Protocol.Message(role: Protocol.Role.Assistant, text: "Done thinking."),
+  ]
+
+  encoded = Translate.groups_of(history, 0).map do |group|
+    Translate.encode_group(group, "s1", "build", some("model"), "local", 7).text
+  end
+
+  joined = encoded.join("\n")
+  try Test.assert(
+    joined.include?("\"type\":\"reasoning\",\"id\":\"prt_s1_000001\",\"text\":\"something to consider\""),
+    "the messages: #{joined}",
+  )
+
+  Test.assert(
+    joined.include?("\"type\":\"text\",\"id\":\"prt_s1_000002\",\"text\":\"Done thinking.\""),
+    "the messages: #{joined}",
+  )
+end
+
+# A forged cursor past the end of the list answers InvalidCursorError, and a huge limit on a later page
+# does not overflow the next-cursor math.
+def test_forged_cursors_answer_invalid_cursor_not_a_crash() -> Result[Void]
+  H.using(H.Setup(replies: ["text.sse"], compat_password: "secret")) do |h|
+    id = try H.new_session(h)
+    _ = try H.new_session_in(h, h.work)
+    sub = try H.subscribe(h, id)
+    _ = try H.send(h, id, "Hello.")
+    _ = try H.until(sub, Protocol.EventKind.TurnFinished)
+
+    forged = try compat(h, "/api/session?cursor=#{in_query("desc|9223372036854775807|||||")}")
+    try Test.eq(forged.status, 400)
+    try Test.assert((try body_of(forged)).include?("InvalidCursorError"), "the forged session cursor")
+
+    forged_messages = try compat(
+      h,
+      "/api/session/#{oc_session(id)}/message?cursor=#{in_query("asc|9223372036854775807|")}",
+    )
+
+    try Test.eq(forged_messages.status, 400)
+    try Test.assert((try body_of(forged_messages)).include?("InvalidCursorError"), "the forged message cursor")
+
+    page1 = try body_of(try compat(h, "/api/session?order=asc&limit=1"))
+    next = cursor_next(page1)
+    try Test.assert(not next.empty?, "the first page: #{page1}")
+    huge = try compat(h, "/api/session?limit=9223372036854775807&cursor=#{in_query(next)}")
+    try Test.eq(huge.status, 200)
+    Test.assert((try body_of(huge)).include?(oc_session(id)), "the huge-limit page")
+  end
+end
+
+# A repeated `x-opencode-directory` header takes its first value, never silently unscoped.
+def test_a_repeated_directory_header_takes_its_first_value() -> Result[Void]
+  H.using(H.Setup(replies: [], compat_password: "secret")) do |h|
+    try Dir.mkdir("#{h.work}/other")
+    id = try H.new_session_in(h, "#{h.work}/other")
+
+    elsewhere_first = try Exchange.whole(
+      "GET",
+      "#{h.compat_url}/api/session/#{oc_session(id)}",
+      "".bytes,
+      good()
+        .push(HTTP.Header(name: "x-opencode-directory", value: h.work))
+        .push(HTTP.Header(name: "x-opencode-directory", value: "#{h.work}/other")),
+      HTTP.ClientOptions(timeout_ms: 10000),
+    )
+
+    try Test.eq(elsewhere_first.status, 404)
+
+    here_first = try Exchange.whole(
+      "GET",
+      "#{h.compat_url}/api/session/#{oc_session(id)}",
+      "".bytes,
+      good()
+        .push(HTTP.Header(name: "x-opencode-directory", value: "#{h.work}/other"))
+        .push(HTTP.Header(name: "x-opencode-directory", value: h.work)),
+      HTTP.ClientOptions(timeout_ms: 10000),
+    )
+
+    Test.eq(here_first.status, 200)
+  end
+end
+
+# With the server's model given as the `default` sentinel, a new session takes the first model its
+# provider lists instead of storing the sentinel.
+def test_a_default_model_takes_the_first_model_the_provider_lists() -> Result[Void]
+  H.using(
+    H.Setup(replies: [], providers: ["other"], provider: "other", model: "default", compat_password: "secret"),
+  ) do |h|
+    id = try H.new_session(h)
+    shown = try H.session(h, id)
+    Test.eq(shown.model, "m1")
+  end
 end

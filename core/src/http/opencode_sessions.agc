@@ -71,12 +71,14 @@ def provider_of(provider: String, api: String) -> String
   api
 end
 
-def session_info(summary: Protocol.SessionSummary) -> Types.SessionInfo
+## `resolved_model` is the model the routes resolved for the session (none when it has none or only the
+## `default` sentinel, which is never named).
+def session_info(summary: Protocol.SessionSummary, resolved_model: Optional[String]) -> Types.SessionInfo
   provider = provider_of(summary.provider.unwrap_or(""), summary.api)
   Types.SessionInfo(
     id: session_id(summary.id),
     project_id: project_id(summary.cwd),
-    model_id: model_of(summary.model),
+    model_id: resolved_model,
     provider_id: provider_opt(provider),
     created_ms: summary.updated_s * 1000,
     updated_ms: summary.updated_s * 1000,
@@ -85,15 +87,20 @@ def session_info(summary: Protocol.SessionSummary) -> Types.SessionInfo
   )
 end
 
-## As `session_info` from a snapshot, with the summary's `updated_s` for its times (the snapshot has none)
-## and its tokens and cost taken from the last model call.
-def snapshot_info(snapshot: Protocol.Session, updated_s: Int, created_ms: Int) -> Types.SessionInfo
+## As `session_info` from a snapshot, with the summary's `updated_s` for its times (the snapshot has none),
+## the model the routes resolved for it, and its tokens and cost taken from the last model call.
+def snapshot_info(
+  snapshot: Protocol.Session,
+  updated_s: Int,
+  created_ms: Int,
+  resolved_model: Optional[String],
+) -> Types.SessionInfo
   provider = provider_of(snapshot.provider, snapshot.api)
   tokens = tokens_of(snapshot)
   Types.SessionInfo(
     id: session_id(snapshot.id),
     project_id: project_id(snapshot.cwd),
-    model_id: model_of(snapshot.model),
+    model_id: resolved_model,
     provider_id: provider_opt(provider),
     cost: snapshot.cost.unwrap_or(0.0),
     tokens_input: tokens[0],

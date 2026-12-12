@@ -3,6 +3,7 @@
 ## The `/v1` app in `server` is untouched: this one shares nothing but the process.
 
 import URI from "std/uri"
+import HTTP from "std/http"
 import Bond from "pkg/bond/bond"
 import Protocol from "pkg/protocol/protocol"
 import Cli from "../config/cli"
@@ -112,7 +113,7 @@ def list_sessions(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.C
 
   directory_param = query_text(conn, "directory")
   if not directory_param.empty?
-    state = state.with(directory: directory_param)
+    state = state.with(directory: canonical_directory(directory_param))
   end
 
   order_param = query_text(conn, "order")
@@ -143,7 +144,15 @@ def list_sessions(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.C
   case Sessions.list(sessions)
     ok(summaries) ->
       ordered = ordered_summaries(summaries, state)
-      page = page_of(ordered, state.start, limit).map { |summary| Translate.session_info(summary) }
+      return ok(invalid_cursor(conn)) if state.start > ordered.size
+
+      page = page_of(ordered, state.start, limit).map { |summary|
+        Translate.session_info(
+          summary,
+          resolved_model_id(sessions, summary.model, summary.provider.unwrap_or(""), summary.api),
+        )
+      }
+
       previous = cursor_at(state, previous_start(state.start, limit))
       next = cursor_at(state, next_start(state.start, limit, ordered.size))
       ok(json(conn, 200, Wire.encode_session_list(page, previous, next)))
@@ -234,6 +243,7 @@ def get_session(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.Con
         snapshot,
         updated_s_of(sessions, snapshot.id),
         Sessions.created_ms(sessions, snapshot.id),
+        resolved_model_id(sessions, snapshot.model, snapshot.provider, snapshot.api),
       )
 
       ok(json(conn, 200, "{\"data\":#{Wire.encode_session_info(info)}}"))
@@ -285,7 +295,7 @@ def messages_answer(sessions: Sessions.Sessions, conn: Bond.Conn, snapshot: Prot
   end
 
   provider = Translate.provider_of(snapshot.provider, snapshot.api)
-  model_id = message_model_id(sessions, snapshot)
+  model_id = resolved_model_id(sessions, snapshot.model, snapshot.provider, snapshot.api)
   fallback_ms = updated_s_of(sessions, snapshot.id) * 1000
   # The catalog offers only `build` in this phase, so messages name it whatever Finn profile the session has.
   groups = Translate.groups_of(snapshot.history, 0)
@@ -294,6 +304,8 @@ def messages_answer(sessions: Sessions.Sessions, conn: Bond.Conn, snapshot: Prot
   if state.order != "asc"
     ordered = reverse_of(filtered)
   end
+
+  return invalid_cursor(conn) if state.start > ordered.size
 
   page_groups = page_of(ordered, state.start, limit)
   page = page_groups.map { |group|
@@ -515,19 +527,34 @@ def query_text(conn: Bond.Conn, name: String) -> String
 end
 
 ## The directory a read is about: the `location[directory]` query, else the `x-opencode-directory` header
-## (percent-encoded by clients), else none.
+## (percent-encoded by clients), else none. A repeated header takes its first value, as `query_text` does
+## for query parameters: treating repetition as absent would answer unscoped. The directory is named once,
+## canonically, so a trailing slash or a symlinked spelling still matches the folder Finn stored.
 def directory_of(conn: Bond.Conn) -> String
   from_query = query_text(conn, "location[directory]")
-  return from_query if not from_query.empty?
+  return canonical_directory(from_query) if not from_query.empty?
 
-  header_text = Auth.header(conn, "x-opencode-directory")
+  header_text = first_header(conn, "x-opencode-directory")
   return "" if header_text.empty?
 
-  case URI.decode_uri_component(header_text)
-    ok(decoded) -> decoded
+  decoded = case URI.decode_uri_component(header_text)
+    ok(text) -> text
     error(_) -> header_text
   end
+
+  canonical_directory(decoded)
 end
+
+def first_header(conn: Bond.Conn, name: String) -> String
+  for value in HTTP.header_values(conn.headers, name)
+    return value
+  end
+
+  ""
+end
+
+## The real path of a named directory, or the name itself when it is not a folder that exists.
+def canonical_directory(directory: String) -> String = Path.real(directory).unwrap_or(directory)
 
 def directory_or_cwd(conn: Bond.Conn) -> String
   directory = directory_of(conn)
@@ -538,21 +565,26 @@ end
 
 def updated_s_of(sessions: Sessions.Sessions, finn_id: String) -> Int = Sessions.updated_s(sessions, finn_id)
 
-## The model a session's messages name: its own when it has one, else the resolved default (the `default`
-## sentinel is resolved per turn, never stored), else the first model the catalog offers for the session's
-## own provider. Another provider's model is never named for it, and the sentinel never is: a provider that
-## offers no model leaves the messages without a model, as a session detail without one does.
-def message_model_id(sessions: Sessions.Sessions, snapshot: Protocol.Session) -> Optional[String]
-  case Translate.model_of(snapshot.model)
-    some(model) -> some(model)
+## The model a session read names (list, detail and messages alike): its own when it has one, else the
+## resolved default (the `default` sentinel is resolved per turn, never stored), else the first model the
+## catalog offers for the session's own provider. Another provider's model is never named for it, and the
+## sentinel never is: a provider that offers no model leaves the read without a model.
+def resolved_model_id(
+  sessions: Sessions.Sessions,
+  model: String,
+  provider_text: String,
+  api: String,
+) -> Optional[String]
+  case Translate.model_of(model)
+    some(named) -> some(named)
     none ->
-      provider = Translate.provider_of(snapshot.provider, snapshot.api)
-      resolved = Sessions.default_model(Config.now(sessions.options), provider, snapshot.api)
+      provider = Translate.provider_of(provider_text, api)
+      resolved = Sessions.default_model(Config.now(sessions.options), provider, api)
       case Translate.model_of(resolved)
-        some(model) -> some(model)
+        some(named) -> some(named)
         none ->
-          for model in Catalog.models(Sessions.providers(sessions).providers)
-            return some(model.model_id) if model.provider_id == provider
+          for offered in Catalog.models(Sessions.providers(sessions).providers)
+            return some(offered.model_id) if offered.provider_id == provider
           end
 
           none
@@ -578,17 +610,15 @@ end
 
 def previous_start(start: Int, limit: Int) -> Optional[Int]
   return none if start == 0
+  return some(0) if limit >= start
 
-  before = start - limit
-  if before < 0
-    before = 0
-  end
-
-  some(before)
+  some(start - limit)
 end
 
+## Overflow-safe: a forged start or a huge limit must not wrap `start + limit` (nor crash).
 def next_start(start: Int, limit: Int, size: Int) -> Optional[Int]
-  return none if start + limit >= size
+  return none if start >= size
+  return none if limit >= size - start
 
   some(start + limit)
 end

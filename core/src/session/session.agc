@@ -259,12 +259,13 @@ def snapshot(sessions: Sessions, id: String) -> Result[Protocol.Session]
   ok(own.with(pending_approvals: own.pending_approvals + children_pending(sessions, id)))
 end
 
-## When a session's file last changed, child sessions included; 0 when there is no such session.
+## When a session's file last changed, child sessions included; 0 when there is no such session. The stored
+## summary never carries the time, so it is the listing's, as `list` shows it.
 def updated_s(sessions: Sessions, id: String) -> Int
   case entries(sessions)
     ok(all) ->
       for entry in all
-        return entry.summary.updated_s if entry.summary.id == id
+        return summary_now(cached(entry)).updated_s if entry.summary.id == id
       end
 
       0
