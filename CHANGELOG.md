@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- The ChatGPT provider now requests the Codex 0.177.4 model catalog.
+
 - The signed-in `/webui` page is now the minimal app: session list and creation, a session's history, a composer that sends turns and disables while one runs, the live event stream (text and thinking deltas, tool blocks, errors, usage, stop reason), Stop for a running turn, and approval requests answered Approve/Deny over the existing approval route — all with the web cookie, all text rendered escaped. No settings, branch/tree, shell or compaction controls yet.
 
 - The server binds `host` (`FINN_HOST`, `finn serve --host`, else `127.0.0.1`) and serves the web UI at `/webui` behind an HTTPS-only gate: password login against `webui-users.json` (re-read at every attempt; unknown user and wrong password get the same `401`) sets an `HttpOnly; Secure; SameSite=Lax` session cookie (7 days, in memory only) that the protocol routes also accept, `POST /webui/logout` forgets it, and `GET /webui` is the login form (the app itself follows in a later phase). The page, login and cookie auth refuse `403` without HTTPS — with a loopback bind, exactly one `X-Forwarded-Proto: https` from a TLS terminator counts; a non-loopback bind is an explicit operator choice and leaves the web UI refusing until Bond has a TLS listener. Bearer-token clients are unchanged.
