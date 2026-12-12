@@ -71,10 +71,19 @@ If the compat port is already taken the server does not start at all, and outsid
 | `GET /v1/sessions/ID/profiles` | the profiles the session may take: `{"profiles": [{"name", "source", "description", "warnings"}]}`; one that does not load has an empty `source` |
 | `GET /v1/sessions/ID/files` | the files of the session folder that the deny rules do not hide, for the `@` completion: `{"files": [...], "truncated": false}`; `truncated` is true when the walk stopped at 5000 files, 2000 folders or about 2 s; with a [files command](config.md#the-files-command) they are the files of its output that the same rules let through, and `note` says why the walk listed them instead when it failed |
 | `POST /v1/sessions/ID/shell` | run `{"command": "...", "context": true}` in the session folder |
+| `GET /webui` | the web UI page: the login form, or (with a session cookie) the signed-in placeholder; over HTTPS only (see [The web UI](#the-web-ui)) |
+| `POST /webui/login` | sign in with `{"username", "password"}` against `webui-users.json`: `200` and a session cookie, or the same `401` for a wrong password and an unknown user; over HTTPS only |
+| `POST /webui/logout` | forget the cookie's session and clear the cookie; over HTTPS only |
 
 A decision is `allow`, `deny`, `allow_session`, `allow_prefix` or `allow_tool` ([Answer](security.md#answer)).
 
 A failed request answers with `{"kind": "...", "message": "..."}`. Branch on `kind`, a dotted name such as `session.busy`; the message is for people.
+
+## The web UI
+
+The server also serves a minimal web UI at `/webui` on its own port, signed in with a user of `webui-users.json` (managed with `finn user …`, beside the config file; [Configuration](config.md#the-users-file)): `GET /webui` is the login form, `POST /webui/login` checks `{"username", "password"}` and answers `200` with a session cookie (`HttpOnly; Secure; SameSite=Lax`, 7 days, kept only in the server's memory), and `POST /webui/logout` forgets it; a wrong password and an unknown user get the same `401`, and the users file is re-read at every login, so a `finn user` change needs no restart.
+
+The page and the cookie exist only over HTTPS, and Bond has no TLS listener yet, so the intended shape is a TLS terminator (a reverse proxy) in front of a loopback bind (`host`/`FINN_HOST`/`finn serve --host`, default `127.0.0.1`): the server trusts exactly one `X-Forwarded-Proto: https` header only while it is bound to loopback, and refuses the page, the login and every cookie-authenticated call with `403` otherwise — plain HTTP included, with no fallback. A non-loopback bind is an explicit operator choice (the `Host` allowlist then also allows the bind name, or any `Host` on a wildcard bind, with `Origin` and the credentials still guarding), and it leaves the web UI refusing until Bond grows a TLS listener, because there the forwarded header would be forgeable by any remote client. The Bearer-token API is unchanged by all of this, but the local clients find the server at `127.0.0.1`, so they only work while loopback is bound.
 
 ## Events
 

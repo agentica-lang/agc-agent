@@ -15,7 +15,7 @@ Finn has two clients for a session: `finn`, a full-screen one, and `finn chat`, 
 | `finn` (or `finn tui`) | chat in this folder on the full screen; it needs a terminal |
 | `finn chat` | chat in this folder, line by line |
 | `finn -p TASK` | run one task and exit; `-p -` reads it from stdin |
-| `finn serve` | run the server in the foreground |
+| `finn serve` | run the server in the foreground (`--host NAME` binds another address, over `FINN_HOST` and `host` of the config file; [The web UI](server.md#the-web-ui)) |
 | `finn login [PROVIDER]` | set up a provider with its key ([Providers](providers.md)); prints the result on the console when it ends, and Esc cancels with status 0 |
 | `finn logout [PROVIDER]` | remove a stored key, or all of them |
 | `finn user add NAME` | add a user for the web UI login ([Configuration](config.md#the-users-file)); the password is asked twice, hidden, and never an argument (`--password-stdin` reads the two lines from stdin, for scripts) |

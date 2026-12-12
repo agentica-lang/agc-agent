@@ -25,6 +25,7 @@ Finn reads environment variables when the server starts, and a few JSON files. A
 | Key | What it does |
 |---|---|
 | `approvals` | `true` makes a call of a [tool that asks](security.md#what-asks) wait for your answer, unless a rule allows it |
+| `host` | the address `finn serve` binds, over `FINN_HOST` (default `127.0.0.1`); a non-loopback bind is an explicit operator choice ([The web UI](server.md#the-web-ui)) |
 | `permission` | the rules, in order: the last one that matches a call allows it, asks or denies it; a file rule covers the file tools, and a `read_file` rule also, best effort, the files that `cat`, `grep` and the like name in `bash` ([how they check bash](security.md#how-rules-check-bash)) |
 | `providers` | OpenAI-compatible APIs of your own ([Providers](providers.md#your-own-provider)) |
 | `require_trust` | `true` lets only the [trusted folders](#trusted-folders) load their own rules, skills, commands, profiles and MCP servers, and start worktrees; by default every folder does (read when the server starts: restart it after a change) |
@@ -149,6 +150,7 @@ A config file that does not read stays as it was, with the reason as a warning: 
 | `FINN_HTTP2` | `0` or `off` keeps HTTP/1.1 to the model providers; by default an `https://` provider is reached over HTTP/2 (ALPN) and a plain `http://` one over HTTP/1.1 |
 | `FINN_TRIES`, `FINN_RETRY_BASE_MS`, `FINN_RETRY_MAX_MS`, `FINN_RETRY_AFTER_MAX_MS` | how often a failed call is tried again while nothing of its answer reached you, and the waits between tries (3, 500, 30000 and 120000 by default; `FINN_TRIES` 1 turns the retry off), over `tries`, `retry_base_ms`, `retry_max_ms` and `retry_after_max_ms` of the config file |
 | `FINN_STATE_DIR`, `FINN_DATA_DIR` | the folders above |
+| `FINN_HOST` | the address the server binds, over `host` of the config file (default `127.0.0.1`); see [The web UI](server.md#the-web-ui) |
 | `FINN_SERVER_COMMAND` | the program a client runs to start a server |
 
 The key variables of the providers are on [Providers](providers.md).
