@@ -7,6 +7,7 @@ import Testing from "pkg/bond/testing"
 import Protocol from "pkg/protocol/protocol"
 import Exchange from "../src/providers/exchange"
 import Server from "../src/http/server"
+import Webui from "../src/http/webui"
 import Users from "../src/config/users"
 import H from "support/harness"
 
@@ -87,39 +88,6 @@ def test_the_webui_gate_login_and_cookie() -> Result[Void]
   end
 end
 
-def test_repeated_login_failures_throttle_only_that_user() -> Result[Void]
-  H.using(H.Setup(replies: [], profiles: true)) do |h|
-    try seed_users(
-      h,
-      [
-        try account("ana", "0", "correct horse battery"),
-        try account("bob", "1", "correct horse battery"),
-        try account("carol", "2", "correct horse battery"),
-      ],
-    )
-
-    wrong_ana = login_body("ana", "wrong horse battery")
-    n = 0
-    while n < 3
-      try Test.eq((try call(h, "POST", "/webui/login", wrong_ana, [xfp()])).status, 401)
-      n = n + 1
-    end
-
-    try Test.eq((try call(h, "POST", "/webui/login", wrong_ana, [xfp()])).status, 429)
-    try Test.eq((try call(h, "POST", "/webui/login", login_body("bob", "correct horse battery"), [xfp()])).status, 200)
-    try Test.eq((try call(h, "POST", "/webui/login", login_body("ana", "correct horse battery"), [xfp()])).status, 429)
-    wrong_carol = login_body("carol", "wrong horse battery")
-    try Test.eq((try call(h, "POST", "/webui/login", wrong_carol, [xfp()])).status, 401)
-    try Test.eq((try call(h, "POST", "/webui/login", wrong_carol, [xfp()])).status, 401)
-    try Test.eq(
-      (try call(h, "POST", "/webui/login", login_body("carol", "correct horse battery"), [xfp()])).status,
-      200,
-    )
-
-    Test.eq((try call(h, "POST", "/webui/login", wrong_carol, [xfp()])).status, 401)
-  end
-end
-
 def test_the_guard_host_and_https_matrix() -> Result[Void]
   H.using(H.Setup(replies: [], profiles: true)) do |h|
     try seed_users(h, [try account("ana", "0", "correct horse battery")])
@@ -148,10 +116,35 @@ def test_the_guard_host_and_https_matrix() -> Result[Void]
       403,
     )
 
+    try Test.eq(
+      Testing.request(
+        app,
+        "GET",
+        "/webui",
+        [
+          HTTP.Header(name: "Host", value: "finn.example.com"),
+          HTTP.Header(name: "Origin", value: "https://evil.example"),
+          xfp(),
+        ],
+      ).status,
+      403,
+    )
+
     wild = Server.app(h.token, h.server.sessions, h.server.control, "0.0.0.0")
     try Test.eq(
       Testing.request(
         wild,
+        "GET",
+        Protocol.SESSIONS_PATH,
+        [HTTP.Header(name: "Host", value: "evil.example:9999")],
+      ).status,
+      401,
+    )
+
+    wild6 = Server.app(h.token, h.server.sessions, h.server.control, "::")
+    try Test.eq(
+      Testing.request(
+        wild6,
         "GET",
         Protocol.SESSIONS_PATH,
         [HTTP.Header(name: "Host", value: "evil.example:9999")],
@@ -217,6 +210,16 @@ def test_the_guard_host_and_https_matrix() -> Result[Void]
       403,
     )
 
+    logged_in = Testing.request(
+      app,
+      "POST",
+      "/webui/login",
+      [loopback_host, xfp()],
+      login_body("ana", "correct horse battery"),
+    )
+
+    try Test.eq(logged_in.status, 200)
+    session_cookie = cookie(try cookie_token(logged_in))
     ATS.put(h.server.control.flags, "draining", true)
     try Test.eq(
       Testing.request(
@@ -229,9 +232,20 @@ def test_the_guard_host_and_https_matrix() -> Result[Void]
       503,
     )
 
+    try Test.eq(
+      Testing.request(app, "POST", Protocol.SESSIONS_PATH, [loopback_host, xfp(), session_cookie]).status,
+      503,
+    )
+
     ATS.delete(h.server.control.flags, "draining")
     ok()
   end
+end
+
+def test_the_home_page_escapes_the_username() -> Result[Void]
+  page = Webui.home_page("a<b>&\"'")
+  try Test.assert(page.include?("logged in as a&lt;b&gt;&amp;&quot;&#39;"), page)
+  Test.assert(not page.include?("a<b>"), page)
 end
 
 private

@@ -223,7 +223,11 @@ def test_snapshot_comparison_spots_each_changed_field() -> Result[Void]
   try Test.eq(Users.changed?(base, Users.FileSnap(kind: "link", mode: 384, user_id: 1000, size_bytes: 42)), true)
   try Test.eq(Users.changed?(base, Users.FileSnap(kind: "file", mode: 420, user_id: 1000, size_bytes: 42)), true)
   try Test.eq(Users.changed?(base, Users.FileSnap(kind: "file", mode: 384, user_id: 999, size_bytes: 42)), true)
-  Test.eq(Users.changed?(base, Users.FileSnap(kind: "file", mode: 384, user_id: 1000, size_bytes: 43)), true)
+  try Test.eq(Users.changed?(base, Users.FileSnap(kind: "file", mode: 384, user_id: 1000, size_bytes: 43)), true)
+  Test.eq(
+    Users.changed?(base, Users.FileSnap(kind: "file", mode: 384, user_id: 1000, size_bytes: 42, content_hash: "abc")),
+    true,
+  )
 end
 
 def test_refusal_fails_closed_without_an_owner() -> Result[Void]

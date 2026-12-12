@@ -1,9 +1,10 @@
 # Web sessions against the users file: a login's cookie dies when the password changes or the user is removed
 # (the session revalidates fingerprint and file snapshot), and lives while the file does not change. Seeded
-# with a minimum-cost digest; the only full-cost scrypt here is the `passwd` hash and the login that verifies
-# it.
+# with a real `Password.hash` — the same length `passwd` writes — so the change is a same-size rewrite only
+# the snapshot's content hash can see.
 
 import HTTP from "std/http"
+import Password from "pkg/password/password"
 import Protocol from "pkg/protocol/protocol"
 import Exchange from "../src/providers/exchange"
 import Users from "../src/config/users"
@@ -40,15 +41,9 @@ def account(username: String, password: String) -> Result[Users.Account]
     Users.Account(
       username: username,
       user_id: "123e4567-e89b-42d3-a456-426614174000",
-      password_hash: try cheap_hash(password),
+      password_hash: try Password.hash(password),
     ),
   )
-end
-
-def cheap_hash(password: String) -> Result[String]
-  salt = "0123456789abcdef".bytes
-  key = try OpenSSL.KDF.scrypt(password.bytes, salt, 1024, 8, 1, 32)
-  ok("scrypt$1024$8$1$#{Base64.strict_encode64(salt)}$#{Base64.strict_encode64(key)}")
 end
 
 def call(h: H.Harness, method: String, path: String, body: String, headers: List[HTTP.Header]) -> Result[HTTP.Response]

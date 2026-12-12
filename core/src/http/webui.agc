@@ -7,7 +7,8 @@
 ## or a removal signs the cookie out at once. Sessions live in memory only: a restart forgets them.
 ##
 ## Logins are bounded: at most two password checks at a time (each is a ~64 MiB scrypt), per-username failures
-## back off, and every outcome is audited with the username only. HTTPS only: Bond has no TLS listener yet, so
+## back off, and every outcome is audited with the username only (a busy or malformed attempt, which parses no
+## username, as `-`). HTTPS only: Bond has no TLS listener yet, so
 ## the web UI exists only behind a TLS terminator — a loopback bind plus exactly one
 ## `X-Forwarded-Proto: https` header (`https?`). With a non-loopback bind that header would be forgeable by any
 ## remote client, so the gate stays shut there until Bond grows a TLS listener.
@@ -32,8 +33,8 @@ LOGIN_SLOTS = 2
 THROTTLE_MIN_FAILURES = 3
 THROTTLE_BASE_MS = 1000
 THROTTLE_MAX_MS = 60_000
-## Failure entries kept: at this many names the table is cleared whole (bounds the store under a spray of
-## names; a reset throttle only means guesses pay scrypt again).
+## Failure entries kept: past this many names the single oldest entry (by last failure) is evicted, so a
+## spray of junk names cannot reset another user's backoff by clearing the table.
 MAX_FAILURE_ENTRIES = 1024
 
 LOGIN_PAGE = <<~HTML
@@ -72,6 +73,9 @@ struct Store
   slots: Channel[Bool]
   ## Consecutive login failures by normalized username: `"count|last_failure_monotonic_ms"`.
   failures: ATS[String, String]
+  ## The failure-accounting lock: a channel holding one token; the check and the registration each take it for
+  ## their short read-modify-write only, never across a password verify.
+  failure_lock: Channel[Bool]
 end
 
 ## An empty session store, with both login slots free.
@@ -83,7 +87,9 @@ def new_store() -> Store
     filled = filled + 1
   end
 
-  Store(cells: ATS.new(), slots: slots, failures: ATS.new())
+  failure_lock: Channel[Bool] = Channel.new(1)
+  _ = failure_lock.send(true, 1000)
+  Store(cells: ATS.new(), slots: slots, failures: ATS.new(), failure_lock: failure_lock)
 end
 
 ## Whether the request arrived over HTTPS, as the gate in `server` reads it: the bind is loopback (this
@@ -117,9 +123,12 @@ end
 ## `finn user` edit needs no restart. At most LOGIN_SLOTS checks run at once (the rest get a busy 503),
 ## repeated failures for a username back off to a 429, an unknown user takes the same time and gets the same
 ## 401 body as a wrong password, and a file that does not load is a generic 500 here (its detail is logged).
-## Every outcome is audited with the username only.
+## Every outcome is audited with the username only (busy/malformed attempts, which parse none, as `-`).
 def login(store: Store, sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.Conn]
-  return ok(failure_conn(conn, 503, "busy", "the server is busy, try again")) if not acquire_slot(store)
+  if not acquire_slot(store)
+    audit("-", "busy")
+    return ok(failure_conn(conn, 503, "busy", "the server is busy, try again"))
+  end
 
   result = login_inner(store, sessions, conn)
   release_slot(store)
@@ -144,6 +153,45 @@ def page(store: Store, sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[B
   end
 
   ok(html(conn, LOGIN_PAGE))
+end
+
+## Whether `username` has waited out its failures yet: at THROTTLE_MIN_FAILURES consecutive failures, an
+## exponential wait (1 s doubling to 60 s) from the last one; attempts refused here do not extend it. The
+## reading is taken under the failure lock, so the count it answers on is the count of completed failures.
+def throttled?(store: Store, username: String) -> Bool
+  acquire_failure_lock(store)
+  blocked = throttled_locked(store, username)
+  release_failure_lock(store)
+  blocked
+end
+
+## Counts one more completed failure for `username` (normalized), under the failure lock. A name over the
+## username length bound (32 chars, the `username_problem` bound) is never stored: however long it is, nothing
+## is retained for it — its attempts still pay the full verify and fail generically in `check_password`. Past
+## MAX_FAILURE_ENTRIES names the oldest entry is evicted, so the table stays bounded without a spray of junk
+## names resetting everyone else's backoff.
+def register_failure(store: Store, username: String) -> Void
+  if username.length <= 32
+    acquire_failure_lock(store)
+    register_locked(store, username)
+    release_failure_lock(store)
+  end
+end
+
+## The signed-in placeholder page. The username is escaped for HTML even though a stored one is already
+## `[a-z0-9._-]` only: defense in depth, not a load-bearing validation.
+def home_page(username: String) -> String
+  [
+    "<!doctype html>",
+    "<html><head><title>Finn</title></head><body>",
+    "<p>logged in as #{html_escape(username)}</p>",
+    "<button id=\"logout\" type=\"button\">log out</button>",
+    "<script>document.getElementById('logout').addEventListener('click', async () => {",
+    "  await fetch('/webui/logout', {method: 'POST'});",
+    "  location.reload();",
+    "});</script>",
+    "</body></html>",
+  ].join("\n")
 end
 
 private
@@ -224,11 +272,11 @@ def int_of(text: String) -> Optional[Int]
   end
 end
 
-# A stored `"username|expiry|fingerprint|kind|mode|user_id|size"` that has not ended (monotonic clock: the
-# store is memory-only, so a wall-clock jump cannot resurrect or spuriously kill a session).
+# A stored `"username|expiry|fingerprint|kind|mode|user_id|size|content_hash"` that has not ended (monotonic
+# clock: the store is memory-only, so a wall-clock jump cannot resurrect or spuriously kill a session).
 def parse_session(stored: String) -> Optional[Session]
   parts = stored.split("|")
-  return none if parts.size != 7
+  return none if parts.size != 8
 
   for expiry in option_list(int_of(parts[1]))
     return none if expiry <= Time.monotonic_ms()
@@ -236,7 +284,7 @@ def parse_session(stored: String) -> Optional[Session]
     for mode in option_list(int_of(parts[4]))
       for user_id in option_list(int_of(parts[5]))
         for size in option_list(int_of(parts[6]))
-          snap = Users.FileSnap(kind: parts[3], mode: mode, user_id: user_id, size_bytes: size)
+          snap = Users.FileSnap(kind: parts[3], mode: mode, user_id: user_id, size_bytes: size, content_hash: parts[7])
           return some(Session(username: parts[0], fingerprint: parts[2], snap: snap))
         end
       end
@@ -306,7 +354,9 @@ end
 def login_inner(store: Store, sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.Conn]
   case login_request(conn)
     ok(request) -> login_named(store, sessions, conn, Users.normalize(request.username), request.password)
-    error(_) -> ok(invalid_body(conn))
+    error(_) ->
+      audit("-", "invalid")
+      ok(invalid_body(conn))
   end
 end
 
@@ -346,35 +396,81 @@ def login_with(
   end
 
   Logger.warning("webui login: no users file is configured")
+  audit(username, "users-unavailable")
   ok(users_unavailable(conn))
 end
 
+# The file as it was before the load: a login verifies against the loaded accounts but binds its session to
+# this snapshot, re-checked after the load — a file changed in between (a `passwd` landing mid-login) refuses
+# the login rather than binding the old fingerprint to the new file.
 def login_at(store: Store, conn: Bond.Conn, path: String, username: String, password: String) -> Result[Bond.Conn]
-  case Users.load(path)
-    ok(accounts) -> login_snapshot(store, conn, path, accounts, username, password)
+  case Users.snapshot(path)
+    ok(before) -> login_loaded(store, conn, path, before, username, password)
     error(e) ->
       Logger.warning("webui login: the users file did not load: #{e.message}")
+      audit(username, "users-unavailable")
       ok(users_unavailable(conn))
   end
 end
 
-def login_snapshot(
+def login_loaded(
+  store: Store,
+  conn: Bond.Conn,
+  path: String,
+  before: Optional[Users.FileSnap],
+  username: String,
+  password: String,
+) -> Result[Bond.Conn]
+  case Users.load(path)
+    ok(accounts) -> login_recheck(store, conn, path, accounts, before, username, password)
+    error(e) ->
+      Logger.warning("webui login: the users file did not load: #{e.message}")
+      audit(username, "users-unavailable")
+      ok(users_unavailable(conn))
+  end
+end
+
+def login_recheck(
   store: Store,
   conn: Bond.Conn,
   path: String,
   accounts: List[Users.Account],
+  before: Optional[Users.FileSnap],
   username: String,
   password: String,
 ) -> Result[Bond.Conn]
   case Users.snapshot(path)
-    ok(some(snap)) -> check_password(store, conn, accounts, snap, username, password)
-    ok(none) ->
-      Logger.warning("webui login: the users file vanished while loading")
-      ok(users_unavailable(conn))
+    ok(after) ->
+      if snap_changed?(before, after)
+        Logger.warning("webui login: the users file changed while loading")
+        audit(username, "users-unavailable")
+        return ok(users_unavailable(conn))
+      end
+
+      for snap in option_list(after)
+        return check_password(store, conn, accounts, snap, username, password)
+      end
+
+      # Missing at both snapshots: no account can match, but the failure still pays the nobody verify.
+      Password.verify_nobody()
+      failed_login(store, conn, username)
     error(e) ->
       Logger.warning("webui login: the users file did not load: #{e.message}")
+      audit(username, "users-unavailable")
       ok(users_unavailable(conn))
   end
+end
+
+def snap_changed?(before: Optional[Users.FileSnap], after: Optional[Users.FileSnap]) -> Bool
+  for first in option_list(before)
+    for now in option_list(after)
+      return Users.changed?(first, now)
+    end
+
+    return true
+  end
+
+  after.some?
 end
 
 def check_password(
@@ -396,7 +492,7 @@ def check_password(
     if account.username == username
       case Password.verify(password, account.password_hash)
         ok(matched) if matched ->
-          ATS.delete(store.failures, username)
+          clear_failure_entry(store, username)
           audit(username, "succeeded")
           return ok(logged_in(store, conn, username, snap, account.password_hash))
         ok(_) -> return failed_login(store, conn, username)
@@ -436,15 +532,17 @@ def logged_in(
   token = OpenSSL.Random.hex(32)
   expiry = Time.monotonic_ms() + SESSION_MS
   fingerprint = token_hash(password_hash)
-  stored = "#{username}|#{expiry}|#{fingerprint}|#{snap.kind}|#{snap.mode}|#{snap.user_id}|#{snap.size_bytes}"
+  stored = [
+    "#{username}|#{expiry}|#{fingerprint}|#{snap.kind}",
+    "#{snap.mode}|#{snap.user_id}|#{snap.size_bytes}|#{snap.content_hash}",
+  ].join("|")
+
   ATS.put(store.cells, token_hash(token), stored)
   body = JSON.encode(JSON.object({"username": JSON.from(username)}))
   Bond.header(json_conn(conn, 200, body), "set-cookie", cookie_value(token, SESSION_MS / 1000))
 end
 
-# Whether `username` has waited out its failures yet: at THROTTLE_MIN_FAILURES consecutive failures, an
-# exponential wait (1 s doubling to 60 s) from the last one; attempts refused here do not extend it.
-def throttled?(store: Store, username: String) -> Bool
+def throttled_locked(store: Store, username: String) -> Bool
   for stored in option_list(stored_in(store.failures, username))
     count = failure_count(stored)
     if count >= THROTTLE_MIN_FAILURES
@@ -456,6 +554,21 @@ def throttled?(store: Store, username: String) -> Bool
   end
 
   false
+end
+
+def register_locked(store: Store, username: String) -> Void
+  count = 1
+  fresh = true
+  for stored in option_list(stored_in(store.failures, username))
+    count = failure_count(stored) + 1
+    fresh = false
+  end
+
+  if fresh and ATS.keys(store.failures).size >= MAX_FAILURE_ENTRIES
+    evict_oldest_failure(store)
+  end
+
+  ATS.put(store.failures, username, "#{count}|#{Time.monotonic_ms()}")
 end
 
 def failure_wait_ms(count: Int) -> Int
@@ -471,21 +584,6 @@ def failure_wait_ms(count: Int) -> Int
   wait
 end
 
-def register_failure(store: Store, username: String) -> Void
-  count = 1
-  fresh = true
-  for stored in option_list(stored_in(store.failures, username))
-    count = failure_count(stored) + 1
-    fresh = false
-  end
-
-  if fresh and ATS.keys(store.failures).size >= MAX_FAILURE_ENTRIES
-    clear_failures(store)
-  end
-
-  ATS.put(store.failures, username, "#{count}|#{Time.monotonic_ms()}")
-end
-
 def failure_count(stored: String) -> Int
   parts = stored.split("|")
   return 0 if parts.size != 2
@@ -493,14 +591,66 @@ def failure_count(stored: String) -> Int
   int_of(parts[0]).unwrap_or(0)
 end
 
-def clear_failures(store: Store) -> Void
+def failure_last(stored: String) -> Int
+  parts = stored.split("|")
+  return 0 if parts.size != 2
+
+  int_of(parts[1]).unwrap_or(0)
+end
+
+# The one entry with the oldest last failure (the name itself breaks ties, deterministically).
+def evict_oldest_failure(store: Store) -> Void
+  oldest_key: Optional[String] = none
+  oldest_last = 0
   for key in ATS.keys(store.failures)
+    last = 0
+    for stored in option_list(stored_in(store.failures, key))
+      last = failure_last(stored)
+    end
+
+    evict = oldest_key.none?
+    if last < oldest_last
+      evict = true
+    elsif last == oldest_last
+      for current in option_list(oldest_key)
+        evict = key.compare(current) < 0
+      end
+    end
+
+    if evict
+      oldest_key = some(key)
+      oldest_last = last
+    end
+  end
+
+  for key in option_list(oldest_key)
     ATS.delete(store.failures, key)
   end
 end
 
+def clear_failure_entry(store: Store, username: String) -> Void
+  acquire_failure_lock(store)
+  ATS.delete(store.failures, username)
+  release_failure_lock(store)
+end
+
+# The failure lock: one token in a channel. Taken only around the short accounting sections above, never
+# across a password verify; a take that times out (a wedged holder) proceeds unlocked rather than stall a
+# login — the counts stay accurate for completed failures, which is all the throttle asks.
+def acquire_failure_lock(store: Store) -> Void
+  _ = store.failure_lock.recv(5000)
+end
+
+def release_failure_lock(store: Store) -> Void
+  _ = store.failure_lock.send(true, 0)
+end
+
 def audit(username: String, outcome: String) -> Void
   Logger.warning("webui login #{outcome} user=#{audit_name(username)}")
+end
+
+def html_escape(text: String) -> String
+  text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&#39;")
 end
 
 # The username as audited: control bytes removed (they would forge log lines), at most 32 characters.
@@ -537,20 +687,6 @@ def html(conn: Bond.Conn, page: String) -> Bond.Conn
     "cache-control",
     "no-store",
   )
-end
-
-def home_page(username: String) -> String
-  [
-    "<!doctype html>",
-    "<html><head><title>Finn</title></head><body>",
-    "<p>logged in as #{username}</p>",
-    "<button id=\"logout\" type=\"button\">log out</button>",
-    "<script>document.getElementById('logout').addEventListener('click', async () => {",
-    "  await fetch('/webui/logout', {method: 'POST'});",
-    "  location.reload();",
-    "});</script>",
-    "</body></html>",
-  ].join("\n")
 end
 
 def option_list[T](value: Optional[T]) -> List[T]
