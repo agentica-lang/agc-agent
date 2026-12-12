@@ -17,12 +17,12 @@ def authorized?(conn: Bond.Conn, password: String) -> Bool
   end
 end
 
-## Whether the request's `Origin` may call the API: absent, the server's own host, or an allowed CORS origin.
+## Whether the request's `Origin` may call the API: absent, or an allowed CORS origin. There is no
+## same-host allowance: this listener serves no same-origin UI, and trusting `Host` would let a
+## rebinding name that resolves here pass both checks.
 def allowed_origin?(conn: Bond.Conn, extras: List[String]) -> Bool
   origin = header(conn, "origin")
-  return true if origin.empty?
-
-  same_host?(origin, header(conn, "host")) or allowed_cors_origin?(origin, extras)
+  origin.empty? or allowed_cors_origin?(origin, extras)
 end
 
 ## The CORS allowlist: localhost and loopback on any port, the OpenCode app's own origins, the desktop
@@ -145,16 +145,6 @@ def split_user_pass(text: String) -> Optional[List[String]]
   case text.index_of(":")
     some(at) -> some([text.slice(0, at), text.slice(at + 1, text.length - at - 1)])
     none -> none
-  end
-end
-
-def same_host?(origin: String, host: String) -> Bool
-  case origin.index_of("://")
-    some(at) ->
-      rest = origin.slice(at + 3, origin.length - at - 3)
-      rest.split("/")[0] == host
-
-    none -> false
   end
 end
 
