@@ -53,6 +53,14 @@ tag = "finn-20261204100157"
 workspace = true
 
 [[package]]
+name = "password"
+git = "https://github.com/agentica-lang/packages"
+subdir = "password"
+tag = "password-0.2.0"
+commit = "a4e9000513b5054636e60f1e96807ba87f7a2378"
+hash = "sha256:28dbcb34ad984142ae70970b1d93b4ceab1e31af5f0b876b17ef357931e1aa60"
+
+[[package]]
 name = "pool"
 git = "https://github.com/agentica-lang/packages"
 subdir = "pool"

@@ -57,6 +57,10 @@ A `status_line` that is not an object, or whose `left` or `right` is not a list 
 
 `/reload` applies a change.
 
+## The users file
+
+The web users for the web UI login live beside this file, in `webui-users.json` (mode 0600), managed with `finn user add|passwd|list|remove` ([CLI and TUI](cli.md#commands)): `{"users": [{"username", "user_id", "password_hash"}]}`, with only scrypt hashes of the passwords, never the passwords themselves. Run one `finn user` command at a time: commands that run at the same time are last-writer-wins (the file is never torn by a half-written save).
+
 ## The project file
 
 `.finn/config.json` in the folder of a session holds `permission` rules for that project. Its `deny` rules always count, after yours, so they can only refuse more. Its `allow` and `ask` rules count only when the folder is trusted (by default every folder is: [Trusted folders](#trusted-folders)), and they come before the defaults (such as the ask for `.env` files), Finn's denies of its own key files and your rules, so they never win over them, nor over its own `deny` rules. A project file that does not read is ignored, all of it, with a warning in the server log (and the banner of `finn`) when a session opens there, and in the report of `/reload`. A file with the old `allow` and `deny` keys is ignored there with a warning that names the rules to write. A project file cannot turn the approvals on or off.

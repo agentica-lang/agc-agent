@@ -16,6 +16,38 @@ end
 
 def test_unknown_arguments_fail() -> Result[Void] = Test.error?(Cli.parse(["--nope"]))
 
+def test_the_user_commands_parse() -> Result[Void]
+  hidden = Cli.PasswordInput.Hidden
+  stdin = Cli.PasswordInput.Stdin
+  try Test.eq(Cli.parse(["user", "add", "ana"]), ok(Cli.Command.UserAdd("ana", hidden)))
+  try Test.eq(Cli.parse(["user", "add", "ana", "--password-stdin"]), ok(Cli.Command.UserAdd("ana", stdin)))
+  try Test.eq(Cli.parse(["user", "passwd", "ana"]), ok(Cli.Command.UserPasswd("ana", hidden)))
+  try Test.eq(Cli.parse(["user", "passwd", "ana", "--password-stdin"]), ok(Cli.Command.UserPasswd("ana", stdin)))
+  try Test.eq(Cli.parse(["user", "list"]), ok(Cli.Command.UserList))
+  try Test.eq(Cli.parse(["user", "remove", "ana"]), ok(Cli.Command.UserRemove("ana")))
+  Test.eq(Cli.parse(["user", "--help"]), ok(Cli.Command.Help))
+end
+
+def test_the_user_commands_refuse_other_forms() -> Result[Void]
+  for args in [
+    ["user"],
+    ["user", "add"],
+    ["user", "add", "ana", "extra"],
+    ["user", "add", "ana", "--password"],
+    ["user", "add", "--password-stdin", "ana"],
+    ["user", "passwd", "ana", "--password-stdin", "extra"],
+    ["user", "list", "ana"],
+    ["user", "list", "--password-stdin"],
+    ["user", "remove"],
+    ["user", "remove", "ana", "--password-stdin"],
+    ["user", "bogus", "ana"],
+  ]
+    try Test.error?(Cli.parse(args))
+  end
+
+  ok()
+end
+
 def test_the_context_window_must_be_a_positive_number() -> Result[Void]
   for bad in ["0", "-5", "lots"]
     try Test.error?(Config.from_env(->(name) { env(name, bad) }))

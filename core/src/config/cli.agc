@@ -68,12 +68,28 @@ USAGE = <<~TEXT
   turns on a second listener on FINN_COMPAT_HOST (default 127.0.0.1) and FINN_COMPAT_PORT (default 4096), with
   Basic auth (user `opencode`) and that password; FINN_COMPAT_CORS lists extra allowed origins, comma-separated.
   Without FINN_COMPAT_PASSWORD there is no such listener.
+  Web users (for the web UI login; offline, no server needed): `finn user add NAME` and `finn user passwd NAME`
+  ask the new password twice, hidden on a terminal and never as an argument (--password-stdin reads the two
+  lines from stdin, for scripts); `finn user list` prints the names only, sorted; `finn user remove NAME`
+  removes one. The users are kept, with scrypt hashes and mode 0600, in webui-users.json beside the config file
+  above.
 TEXT
+
+## Where `finn user add` and `finn user passwd` read the new password from: asked hidden on a terminal, or the
+## lines of stdin with `--password-stdin`.
+enum PasswordInput
+  Hidden
+  Stdin
+end
 
 enum Command
   Serve
   Version
   Help
+  UserAdd(String, PasswordInput)
+  UserPasswd(String, PasswordInput)
+  UserList
+  UserRemove(String)
 end
 
 ## The version of Finn this server runs, which `/v1/health`, `/v1/server` and `--version` give: `FINN_VERSION`, else
@@ -91,7 +107,8 @@ def parse(args: List[String]) -> Result[Command]
     "", "--help", "-h" -> ok(Command.Help)
     "--version" -> ok(Command.Version)
     "serve" -> ok(Command.Serve)
-    _ -> error("unknown arguments: #{text}")
+    "user --help", "user -h" -> ok(Command.Help)
+    _ -> user_command(args)
   end
 end
 
@@ -99,5 +116,45 @@ def output(command: Command) -> String
   case command
     Command.Version -> "Finn Agent core #{version()} (llm #{LLM.VERSION})"
     Command.Help, Command.Serve -> USAGE.strip
+    Command.UserAdd(_, _), Command.UserPasswd(_, _), Command.UserList, Command.UserRemove(_) -> USAGE.strip
   end
+end
+
+private
+
+def user_command(args: List[String]) -> Result[Command]
+  unknown = "unknown arguments: #{args.join(" ")}"
+  return error(unknown) if args.size < 2 or args.size > 4
+  return error(unknown) if args[0] != "user"
+
+  case args[1]
+    "list" ->
+      return error(unknown) if args.size != 2
+
+      ok(Command.UserList)
+    "add", "passwd" ->
+      input = try password_input(args, unknown)
+      if args[1] == "add"
+        ok(Command.UserAdd(args[2], input))
+      else
+        ok(Command.UserPasswd(args[2], input))
+      end
+
+    "remove" ->
+      return error(unknown) if args.size != 3 or args[2].start_with?("-")
+
+      ok(Command.UserRemove(args[2]))
+    _ -> error(unknown)
+  end
+end
+
+# The input of `user add NAME [--password-stdin]` and `user passwd NAME [--password-stdin]`, exactly; an
+# abbreviated flag or one in the name's place is unknown arguments, never a password from an argument.
+def password_input(args: List[String], unknown: String) -> Result[PasswordInput]
+  return error(unknown) if args.size < 3 or args.size > 4
+  return error(unknown) if args[2].start_with?("-")
+  return ok(PasswordInput.Stdin) if args.size == 4 and args[3] == "--password-stdin"
+  return ok(PasswordInput.Hidden) if args.size == 3
+
+  error(unknown)
 end

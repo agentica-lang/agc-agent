@@ -43,6 +43,11 @@ usage: finn [tui] [options]       talk to the agent in this folder on the full s
                                   (--json: JSON lines, the session id first and the result last;
                                   --detach: exit once the server took it, queued into a running turn)
        finn serve [options]       run the server in the foreground
+       finn user add NAME         add a web user (password asked twice, hidden, never an argument;
+                                  --password-stdin reads it from stdin, for scripts)
+       finn user passwd NAME      change a web user's password (asked the same way)
+       finn user list             list the web users (names only, sorted)
+       finn user remove NAME      remove a web user
        finn login [PROVIDER]      set up a provider with its key, or local with its base URL: checked, then stored
                                   (pick one when none is given); chatgpt signs in with a code in a browser
        finn logout [PROVIDER]     remove the stored key (or base URL) of a provider, or every stored key and URL
@@ -107,6 +112,7 @@ case ${1:-} in
     "$agentica" "$root/cli/main.agc" --version
     ;;
   serve) shift; serve "$@" ;;
+  user) exec "$agentica" "$root/core/main.agc" "$@" ;;
   chat) shift; exec "$agentica" "$root/cli/main.agc" "$@" ;;
   tui) shift; exec "$agentica" "$root/tui_client/main.agc" "$@" ;;
   export|docs) exec "$agentica" "$root/cli/main.agc" "$@" ;;
