@@ -6,11 +6,12 @@ VERSION_ENV = "FINN_VERSION"
 UNKNOWN_VERSION = "unknown"
 
 USAGE = <<~TEXT
-  usage: finn serve [--api NAME] [--model NAME] [--base-url URL] [--approvals]
+  usage: finn serve [--api NAME] [--model NAME] [--base-url URL] [--host NAME] [--approvals]
 
   Each flag overrides its variable: FINN_API, FINN_MODEL, FINN_BASE_URL, FINN_APPROVALS=1.
 
-  The Finn Agent core. `serve` runs the server on 127.0.0.1 and writes server.json in the state folder: FINN_STATE_DIR,
+  The Finn Agent core. `serve` runs the server on FINN_HOST (else "host" of the user's config file, else
+  127.0.0.1) and writes server.json in the state folder: FINN_STATE_DIR,
   else $XDG_STATE_HOME/finn, else ~/.local/state/finn. The sessions are kept in sessions/ of FINN_DATA_DIR, else
   $XDG_DATA_HOME/finn, else ~/.local/share/finn: one file each, in plain text (tool output and file contents included),
   until it is deleted (finn --delete ID). A file keeps every event but the text deltas and grows with the session; the

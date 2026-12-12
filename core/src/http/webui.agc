@@ -1,0 +1,760 @@
+## The web UI login: its in-memory sessions, the login/logout routes and the page shell at `/webui`.
+##
+## A web session is a random token in an `HttpOnly; Secure` cookie; the store keeps only its SHA-256 and what
+## the login saw (`"username|expiry|fingerprint|kind|mode|user_id|size"`), so a copy of the store holds no token
+## that works. A session revalidates against the users file on every use: if the file changed since the login,
+## the user must still be there with the hash the login verified, else the session is dead — a password change
+## or a removal signs the cookie out at once. Sessions live in memory only: a restart forgets them.
+##
+## Logins are bounded: at most two password checks at a time (each is a ~64 MiB scrypt), per-username failures
+## back off, and every outcome is audited with the username only (a busy or malformed attempt, which parses no
+## username, as `-`). HTTPS only: Bond has no TLS listener yet, so
+## the web UI exists only behind a TLS terminator — a loopback bind plus exactly one
+## `X-Forwarded-Proto: https` header (`https?`). With a non-loopback bind that header would be forgeable by any
+## remote client, so the gate stays shut there until Bond grows a TLS listener.
+
+import HTTP from "std/http"
+import Bond from "pkg/bond/bond"
+import Password from "pkg/password/password"
+import Protocol from "pkg/protocol/protocol"
+import Users from "../config/users"
+import Sessions from "../session/session"
+import Logger from "std/logger"
+
+HTTPS_MESSAGE = "the web UI is only served over HTTPS"
+COOKIE_NAME = "__Host-finn_webui"
+## How long a web session lives, from its login (7 days).
+SESSION_MS = 604_800_000
+INVALID_LOGIN = "invalid username or password"
+## Password checks at once: each verifies at the package's scrypt cost (64 MiB of memory), so two bound the
+## login's memory whatever a client sends; more attempts get a busy refusal.
+LOGIN_SLOTS = 2
+## Sessions kept at most: past this many the one nearest expiry is evicted at the next login, so the store
+## (and the drain at each login) stays bounded however many valid logins arrive.
+MAX_SESSIONS = 1024
+## Consecutive failures for one username before further attempts wait, doubling from 1 s to at most 60 s.
+THROTTLE_MIN_FAILURES = 3
+THROTTLE_BASE_MS = 1000
+THROTTLE_MAX_MS = 60_000
+## Failure entries kept: past this many names the single oldest entry (by last failure) is evicted, so a
+## spray of junk names cannot reset another user's backoff by clearing the table.
+MAX_FAILURE_ENTRIES = 1024
+
+LOGIN_PAGE = <<~HTML
+  <!doctype html>
+  <html><head><title>Finn</title><meta name="viewport" content="width=device-width, initial-scale=1"></head>
+  <body>
+  <h1>Finn</h1>
+  <form id="login">
+  <label>Username <input name="username" autocomplete="username" required></label>
+  <label>Password <input name="password" type="password" autocomplete="current-password" required></label>
+  <button type="submit">log in</button>
+  <p id="error"></p>
+  </form>
+  <script>
+  document.getElementById('login').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const data = new FormData(event.target);
+    const reply = await fetch('/webui/login', {
+      method: 'POST',
+      headers: {'content-type': 'application/json'},
+      body: JSON.stringify({username: data.get('username'), password: data.get('password')}),
+    });
+    if (reply.ok) {
+      location.reload();
+    } else {
+      document.getElementById('error').textContent = 'invalid username or password';
+    }
+  });
+  </script>
+  </body></html>
+HTML
+
+struct Store
+  cells: ATS[String, String]
+  ## The login slots: a channel holding LOGIN_SLOTS tokens, taken before any password work.
+  slots: Channel[Bool]
+  ## Consecutive login failures by normalized username: `"count|last_failure_monotonic_ms"`.
+  failures: ATS[String, String]
+  ## The failure-accounting lock: a channel holding one token; the check and the registration each take it for
+  ## their short read-modify-write only, never across a password verify.
+  failure_lock: Channel[Bool]
+end
+
+## An empty session store, with both login slots free.
+def new_store() -> Store
+  slots: Channel[Bool] = Channel.new(LOGIN_SLOTS)
+  filled = 0
+  while filled < LOGIN_SLOTS
+    _ = slots.send(true, 1000)
+    filled = filled + 1
+  end
+
+  failure_lock: Channel[Bool] = Channel.new(1)
+  _ = failure_lock.send(true, 1000)
+  Store(cells: ATS.new(), slots: slots, failures: ATS.new(), failure_lock: failure_lock)
+end
+
+## Records the session for `token` (its expiry in monotonic ms, the fingerprint of the hash verified at
+## login, and the users-file snapshot then), bounding the store first (see `MAX_SESSIONS`).
+def put_session(
+  store: Store,
+  token: String,
+  username: String,
+  expiry: Int,
+  fingerprint: String,
+  snap: Users.FileSnap,
+) -> Void
+  bound_sessions(store)
+  stored = [
+    "#{username}|#{expiry}|#{fingerprint}|#{snap.kind}",
+    "#{snap.mode}|#{snap.user_id}|#{snap.size_bytes}|#{snap.content_hash}",
+  ].join("|")
+
+  ATS.put(store.cells, token_hash(token), stored)
+end
+
+## Whether the request arrived over HTTPS, as the gate in `server` reads it: the bind is loopback (this
+## configured host is `127.0.0.1`, `localhost`, `::1`, or anywhere in 127.0.0.0/8) and exactly one
+## `X-Forwarded-Proto` header is `https`. A repeated header is refused as a wrong one, like in `server`.
+def https?(bind_host: String, conn: Bond.Conn) -> Bool
+  return false if not loopback_bind?(bind_host)
+
+  values = HTTP.header_values(conn.headers, "x-forwarded-proto")
+  values.size == 1 and values[0] == "https"
+end
+
+## The username the cookie of `conn` names, when its session is there, has not ended, and still matches the
+## users file as of its login (see the header); an ended, malformed or stale entry is dropped as it is found.
+def username_of(store: Store, sessions: Sessions.Sessions, conn: Bond.Conn) -> Optional[String]
+  for token in option_list(cookie_token(conn))
+    key = token_hash(token)
+    for stored in option_list(stored_in(store.cells, key))
+      for session in option_list(parse_session(stored))
+        return some(session.username) if session_current?(sessions, session)
+      end
+
+      ATS.delete(store.cells, key)
+    end
+  end
+
+  none
+end
+
+## `POST /webui/login`: check the JSON credentials against the users file, reloaded here on every attempt so a
+## `finn user` edit needs no restart. At most LOGIN_SLOTS checks run at once (the rest get a busy 503),
+## repeated failures for a username back off to a 429, an unknown user takes the same time and gets the same
+## 401 body as a wrong password, and a file that does not load is a generic 500 here (its detail is logged).
+## Every outcome is audited with the username only (busy/malformed attempts, which parse none, as `-`).
+def login(store: Store, sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.Conn]
+  if not acquire_slot(store)
+    audit("-", "busy")
+    return ok(failure_conn(conn, 503, "busy", "the server is busy, try again"))
+  end
+
+  result = login_inner(store, sessions, conn)
+  release_slot(store)
+  result
+end
+
+## `POST /webui/logout`: forget the session the cookie used and clear the cookie, logged in or not.
+def logout(store: Store, sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.Conn]
+  username = username_of(store, sessions, conn)
+  for token in option_list(cookie_token(conn))
+    ATS.delete(store.cells, token_hash(token))
+  end
+
+  body = JSON.encode(JSON.object({"username": JSON.from(username.unwrap_or(""))}))
+  ok(Bond.header(json_conn(conn, 200, body), "set-cookie", cookie_value("", 0)))
+end
+
+## `GET /webui`: the login form, or — with a live session — the logged-in placeholder the app replaces later.
+def page(store: Store, sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.Conn]
+  for username in option_list(username_of(store, sessions, conn))
+    return ok(html(conn, home_page(username)))
+  end
+
+  ok(html(conn, LOGIN_PAGE))
+end
+
+## Whether `username` has waited out its failures yet: at THROTTLE_MIN_FAILURES consecutive failures, an
+## exponential wait (1 s doubling to 60 s) from the last one; attempts refused here do not extend it. The
+## reading is taken under the failure lock, so the count it answers on is the count of completed failures.
+def throttled?(store: Store, username: String) -> Bool
+  held = acquire_failure_lock(store)
+  blocked = throttled_locked(store, username)
+  release_failure_lock(store, held)
+  blocked
+end
+
+## Counts one more completed failure for `username` (normalized), under the failure lock. A name over the
+## username length bound (32 chars, the `username_problem` bound) is never stored: however long it is, nothing
+## is retained for it — its attempts still pay the full verify and fail generically in `check_password`. Past
+## MAX_FAILURE_ENTRIES names the oldest entry is evicted, so the table stays bounded without a spray of junk
+## names resetting everyone else's backoff.
+def register_failure(store: Store, username: String) -> Void
+  if username.length <= 32
+    held = acquire_failure_lock(store)
+    register_locked(store, username)
+    release_failure_lock(store, held)
+  end
+end
+
+## The signed-in placeholder page. The username is escaped for HTML even though a stored one is already
+## `[a-z0-9._-]` only: defense in depth, not a load-bearing validation.
+def home_page(username: String) -> String
+  [
+    "<!doctype html>",
+    "<html><head><title>Finn</title></head><body>",
+    "<p>logged in as #{html_escape(username)}</p>",
+    "<button id=\"logout\" type=\"button\">log out</button>",
+    "<script>document.getElementById('logout').addEventListener('click', async () => {",
+    "  await fetch('/webui/logout', {method: 'POST'});",
+    "  location.reload();",
+    "});</script>",
+    "</body></html>",
+  ].join("\n")
+end
+
+private
+
+struct LoginRequest
+  username: String
+  password: String
+end
+
+# A stored session: who, the fingerprint of the hash verified at login, and the users file as it then was.
+struct Session
+  username: String
+  fingerprint: String
+  snap: Users.FileSnap
+end
+
+def loopback_bind?(host: String) -> Bool
+  return true if host == "localhost" or host == "::1"
+
+  ipv4_loopback?(host)
+end
+
+def ipv4_loopback?(host: String) -> Bool
+  parts = host.split(".")
+  return false if parts.size != 4 or parts[0] != "127"
+
+  parts.all? { |part| numeric_byte?(part) }
+end
+
+def numeric_byte?(part: String) -> Bool
+  return false if part.empty? or part.bytes.size > 3
+
+  part.bytes.to_a.all? { |byte| byte >= 48 and byte <= 57 }
+end
+
+def token_hash(token: String) -> String = OpenSSL.Digest.sha256_hexdigest(token.bytes)
+
+def cookie_value(token: String, max_age: Int) -> String
+  "#{COOKIE_NAME}=#{token}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=#{max_age}"
+end
+
+# The token of the single Cookie header: split on `;`, exact name match. The name twice in one header is
+# ambiguous and reads as no session.
+def cookie_token(conn: Bond.Conn) -> Optional[String]
+  values = HTTP.header_values(conn.headers, "cookie")
+  return none if values.size != 1
+
+  prefix = "#{COOKIE_NAME}="
+  seen = false
+  found: Optional[String] = none
+  for part in values[0].split(";")
+    pair = part.strip
+    if pair.start_with?(prefix)
+      return none if seen
+
+      seen = true
+      token = pair.slice(prefix.length, pair.length - prefix.length)
+      if not token.empty?
+        found = some(token)
+      end
+    end
+  end
+
+  found
+end
+
+def stored_in(cell: ATS[String, String], key: String) -> Optional[String]
+  case ATS.get(cell, key)
+    ok(found) -> some(found)
+    error(_) -> none
+  end
+end
+
+def int_of(text: String) -> Optional[Int]
+  case text.to_i
+    ok(value) -> some(value)
+    error(_) -> none
+  end
+end
+
+# A stored `"username|expiry|fingerprint|kind|mode|user_id|size|content_hash"` that has not ended (monotonic
+# clock: the store is memory-only, so a wall-clock jump cannot resurrect or spuriously kill a session).
+def parse_session(stored: String) -> Optional[Session]
+  parts = stored.split("|")
+  return none if parts.size != 8
+
+  for expiry in option_list(int_of(parts[1]))
+    return none if expiry <= Time.monotonic_ms()
+
+    for mode in option_list(int_of(parts[4]))
+      for user_id in option_list(int_of(parts[5]))
+        for size in option_list(int_of(parts[6]))
+          snap = Users.FileSnap(kind: parts[3], mode: mode, user_id: user_id, size_bytes: size, content_hash: parts[7])
+          return some(Session(username: parts[0], fingerprint: parts[2], snap: snap))
+        end
+      end
+    end
+  end
+
+  none
+end
+
+# Whether the users file still backs `session`: unchanged since the login, or changed with the same user and
+# the same password hash still in it. A file that cannot be read or is gone kills the session (fail closed).
+def session_current?(sessions: Sessions.Sessions, session: Session) -> Bool
+  for path in option_list(Users.path(sessions.options.env))
+    return current_at(path, session)
+  end
+
+  false
+end
+
+def current_at(path: String, session: Session) -> Bool
+  case Users.snapshot(path)
+    ok(none) -> false
+    ok(some(now)) -> same_file_or_user?(path, session, now)
+    error(_) -> false
+  end
+end
+
+def same_file_or_user?(path: String, session: Session, now: Users.FileSnap) -> Bool
+  return true if not Users.changed?(session.snap, now)
+
+  case Users.load(path)
+    ok(accounts) -> fingerprint_current?(accounts, session)
+    error(_) -> false
+  end
+end
+
+def fingerprint_current?(accounts: List[Users.Account], session: Session) -> Bool
+  for account in accounts
+    return token_hash(account.password_hash) == session.fingerprint if account.username == session.username
+  end
+
+  false
+end
+
+# Past MAX_SESSIONS, the entry nearest expiry out (the token key breaks ties, deterministically).
+def bound_sessions(store: Store) -> Void
+  return if ATS.keys(store.cells).size < MAX_SESSIONS
+
+  soonest_key: Optional[String] = none
+  soonest_expiry = 0
+  for key in ATS.keys(store.cells)
+    expiry = 0
+    for stored in option_list(stored_in(store.cells, key))
+      expiry = session_expiry(stored)
+    end
+
+    evict = soonest_key.none?
+    if expiry < soonest_expiry
+      evict = true
+    elsif expiry == soonest_expiry
+      for current in option_list(soonest_key)
+        evict = key.compare(current) < 0
+      end
+    end
+
+    if evict
+      soonest_key = some(key)
+      soonest_expiry = expiry
+    end
+  end
+
+  for key in option_list(soonest_key)
+    ATS.delete(store.cells, key)
+  end
+end
+
+def session_expiry(stored: String) -> Int
+  parts = stored.split("|")
+  return 0 if parts.size != 8
+
+  int_of(parts[1]).unwrap_or(0)
+end
+
+# Expired (or malformed) sessions out, at a login: the store's keys are few, and logins are slot-bounded.
+def drain_expired(store: Store) -> Void
+  for key in ATS.keys(store.cells)
+    for stored in option_list(stored_in(store.cells, key))
+      if parse_session(stored).none?
+        ATS.delete(store.cells, key)
+      end
+    end
+  end
+end
+
+def acquire_slot(store: Store) -> Bool
+  case store.slots.recv(0)
+    ok(_) -> true
+    error(_) -> false
+  end
+end
+
+def release_slot(store: Store) -> Void
+  _ = store.slots.send(true, 0)
+end
+
+def login_inner(store: Store, sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.Conn]
+  case login_request(conn)
+    ok(request) -> login_named(store, sessions, conn, Users.normalize(request.username), request.password)
+    error(_) ->
+      audit("-", "invalid")
+      ok(invalid_body(conn))
+  end
+end
+
+def login_named(
+  store: Store,
+  sessions: Sessions.Sessions,
+  conn: Bond.Conn,
+  username: String,
+  password: String,
+) -> Result[Bond.Conn]
+  if throttled?(store, username)
+    audit(username, "throttled")
+    return ok(failure_conn(conn, 429, "throttled", "too many failed attempts, try again later"))
+  end
+
+  drain_expired(store)
+  login_with(store, sessions, conn, username, password)
+end
+
+def login_request(conn: Bond.Conn) -> Result[LoginRequest]
+  JSON.decode(try String.from_bytes(conn.body), LoginRequest, true)
+end
+
+def invalid_body(conn: Bond.Conn) -> Bond.Conn
+  failure_conn(conn, 400, "invalid", "the login body must be {\"username\", \"password\"}")
+end
+
+def login_with(
+  store: Store,
+  sessions: Sessions.Sessions,
+  conn: Bond.Conn,
+  username: String,
+  password: String,
+) -> Result[Bond.Conn]
+  for found in option_list(Users.path(sessions.options.env))
+    return login_at(store, conn, found, username, password)
+  end
+
+  Logger.warning("webui login: no users file is configured")
+  audit(username, "users-unavailable")
+  ok(users_unavailable(conn))
+end
+
+# The file as it was before the load: a login verifies against the loaded accounts but binds its session to
+# this snapshot, re-checked after the load — a file changed in between (a `passwd` landing mid-login) refuses
+# the login rather than binding the old fingerprint to the new file.
+def login_at(store: Store, conn: Bond.Conn, path: String, username: String, password: String) -> Result[Bond.Conn]
+  case Users.snapshot(path)
+    ok(before) -> login_loaded(store, conn, path, before, username, password)
+    error(e) ->
+      Logger.warning("webui login: the users file did not load: #{e.message}")
+      audit(username, "users-unavailable")
+      ok(users_unavailable(conn))
+  end
+end
+
+def login_loaded(
+  store: Store,
+  conn: Bond.Conn,
+  path: String,
+  before: Optional[Users.FileSnap],
+  username: String,
+  password: String,
+) -> Result[Bond.Conn]
+  case Users.load(path)
+    ok(accounts) -> login_recheck(store, conn, path, accounts, before, username, password)
+    error(e) ->
+      Logger.warning("webui login: the users file did not load: #{e.message}")
+      audit(username, "users-unavailable")
+      ok(users_unavailable(conn))
+  end
+end
+
+def login_recheck(
+  store: Store,
+  conn: Bond.Conn,
+  path: String,
+  accounts: List[Users.Account],
+  before: Optional[Users.FileSnap],
+  username: String,
+  password: String,
+) -> Result[Bond.Conn]
+  case Users.snapshot(path)
+    ok(after) ->
+      if snap_changed?(before, after)
+        Logger.warning("webui login: the users file changed while loading")
+        audit(username, "users-unavailable")
+        return ok(users_unavailable(conn))
+      end
+
+      for snap in option_list(after)
+        return check_password(store, conn, accounts, snap, username, password)
+      end
+
+      # Missing at both snapshots: no account can match, but the failure still pays the nobody verify.
+      Password.verify_nobody()
+      failed_login(store, conn, username)
+    error(e) ->
+      Logger.warning("webui login: the users file did not load: #{e.message}")
+      audit(username, "users-unavailable")
+      ok(users_unavailable(conn))
+  end
+end
+
+def snap_changed?(before: Optional[Users.FileSnap], after: Optional[Users.FileSnap]) -> Bool
+  for first in option_list(before)
+    for now in option_list(after)
+      return Users.changed?(first, now)
+    end
+
+    return true
+  end
+
+  after.some?
+end
+
+def check_password(
+  store: Store,
+  conn: Bond.Conn,
+  accounts: List[Users.Account],
+  snap: Users.FileSnap,
+  username: String,
+  password: String,
+) -> Result[Bond.Conn]
+  # An over-long password is refused by `Password.verify` without its work, which would time differently from
+  # a wrong one: pay the nobody verify here so every failure path costs the same.
+  if password.bytes.size > Password.MAX_BYTES
+    Password.verify_nobody()
+    return failed_login(store, conn, username)
+  end
+
+  for account in accounts
+    if account.username == username
+      case Password.verify(password, account.password_hash)
+        ok(matched) if matched ->
+          clear_failure_entry(store, username)
+          audit(username, "succeeded")
+          return ok(logged_in(store, conn, username, snap, account.password_hash))
+        ok(_) -> return failed_login(store, conn, username)
+        error(_) ->
+          Password.verify_nobody()
+          return failed_login(store, conn, username)
+      end
+    end
+  end
+
+  Password.verify_nobody()
+  failed_login(store, conn, username)
+end
+
+def failed_login(store: Store, conn: Bond.Conn, username: String) -> Result[Bond.Conn]
+  register_failure(store, username)
+  audit(username, "failed")
+  ok(invalid_login(conn))
+end
+
+def users_unavailable(conn: Bond.Conn) -> Bond.Conn = failure_conn(conn, 500, "users_unavailable", "users unavailable")
+
+def invalid_login(conn: Bond.Conn) -> Bond.Conn = failure_conn(conn, 401, "unauthorized", INVALID_LOGIN)
+
+def logged_in(
+  store: Store,
+  conn: Bond.Conn,
+  username: String,
+  snap: Users.FileSnap,
+  password_hash: String,
+) -> Bond.Conn
+  # Rotation: the session this login arrived with (if any) ends here; the new token replaces it.
+  for old in option_list(cookie_token(conn))
+    ATS.delete(store.cells, token_hash(old))
+  end
+
+  token = OpenSSL.Random.hex(32)
+  put_session(store, token, username, Time.monotonic_ms() + SESSION_MS, token_hash(password_hash), snap)
+  body = JSON.encode(JSON.object({"username": JSON.from(username)}))
+  Bond.header(json_conn(conn, 200, body), "set-cookie", cookie_value(token, SESSION_MS / 1000))
+end
+
+def throttled_locked(store: Store, username: String) -> Bool
+  for stored in option_list(stored_in(store.failures, username))
+    count = failure_count(stored)
+    if count >= THROTTLE_MIN_FAILURES
+      parts = stored.split("|")
+      for last in option_list(int_of(parts[1]))
+        return Time.monotonic_ms() - last < failure_wait_ms(count)
+      end
+    end
+  end
+
+  false
+end
+
+def register_locked(store: Store, username: String) -> Void
+  count = 1
+  fresh = true
+  for stored in option_list(stored_in(store.failures, username))
+    count = failure_count(stored) + 1
+    fresh = false
+  end
+
+  if fresh and ATS.keys(store.failures).size >= MAX_FAILURE_ENTRIES
+    evict_oldest_failure(store)
+  end
+
+  ATS.put(store.failures, username, "#{count}|#{Time.monotonic_ms()}")
+end
+
+def failure_wait_ms(count: Int) -> Int
+  wait = THROTTLE_BASE_MS
+  steps = count - THROTTLE_MIN_FAILURES
+  while steps > 0 and wait < THROTTLE_MAX_MS
+    wait = wait * 2
+    steps = steps - 1
+  end
+
+  return THROTTLE_MAX_MS if wait > THROTTLE_MAX_MS
+
+  wait
+end
+
+def failure_count(stored: String) -> Int
+  parts = stored.split("|")
+  return 0 if parts.size != 2
+
+  int_of(parts[0]).unwrap_or(0)
+end
+
+def failure_last(stored: String) -> Int
+  parts = stored.split("|")
+  return 0 if parts.size != 2
+
+  int_of(parts[1]).unwrap_or(0)
+end
+
+# The one entry with the oldest last failure (the name itself breaks ties, deterministically).
+def evict_oldest_failure(store: Store) -> Void
+  oldest_key: Optional[String] = none
+  oldest_last = 0
+  for key in ATS.keys(store.failures)
+    last = 0
+    for stored in option_list(stored_in(store.failures, key))
+      last = failure_last(stored)
+    end
+
+    evict = oldest_key.none?
+    if last < oldest_last
+      evict = true
+    elsif last == oldest_last
+      for current in option_list(oldest_key)
+        evict = key.compare(current) < 0
+      end
+    end
+
+    if evict
+      oldest_key = some(key)
+      oldest_last = last
+    end
+  end
+
+  for key in option_list(oldest_key)
+    ATS.delete(store.failures, key)
+  end
+end
+
+def clear_failure_entry(store: Store, username: String) -> Void
+  held = acquire_failure_lock(store)
+  ATS.delete(store.failures, username)
+  release_failure_lock(store, held)
+end
+
+# The failure lock: one token in a channel. Taken only around the short accounting sections above, never
+# across a password verify; a take that times out (a wedged holder) proceeds unlocked rather than stall a
+# login — the counts stay accurate for completed failures, which is all the throttle asks.
+# Acquire returns whether the token was actually taken: on a timeout the caller proceeds unlocked (bounded
+# sections, so this is a backstop, not a path taken in practice), and `release_failure_lock` must then not
+# send — an unconditional send would put a second token in the channel and admit a third caller while the
+# real holder is still inside.
+def acquire_failure_lock(store: Store) -> Bool
+  case store.failure_lock.recv(5000)
+    ok(_) -> true
+    error(_) -> false
+  end
+end
+
+def release_failure_lock(store: Store, held: Bool) -> Void
+  if held
+    _ = store.failure_lock.send(true, 0)
+  end
+end
+
+def audit(username: String, outcome: String) -> Void
+  Logger.warning("webui login #{outcome} user=#{audit_name(username)}")
+end
+
+def html_escape(text: String) -> String
+  text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&#39;")
+end
+
+# The username as audited: control bytes removed (they would forge log lines), at most 32 characters.
+def audit_name(username: String) -> String
+  kept: List[Int] = []
+  for byte in username.bytes.to_a
+    if byte >= 32 and byte != 127
+      kept = kept.push(byte)
+    end
+  end
+
+  # Bytes of the given text without its ASCII controls: still valid UTF-8, and in 0..255.
+  text = String.from_bytes(Bytes.from_list(kept).unwrap!).unwrap!
+  return text.slice(0, 32) if text.length > 32
+
+  text
+end
+
+def failure_conn(conn: Bond.Conn, status: Int, kind: String, message: String) -> Bond.Conn
+  json_conn(conn, status, Protocol.encode_failure(Protocol.Failure(kind: kind, message: message)))
+end
+
+def json_conn(conn: Bond.Conn, status: Int, text: String) -> Bond.Conn
+  Bond.header(
+    Bond.header(Bond.text(conn, status, text), "content-type", "application/json"),
+    "cache-control",
+    "no-store",
+  )
+end
+
+def html(conn: Bond.Conn, page: String) -> Bond.Conn
+  Bond.header(
+    Bond.header(Bond.text(conn, 200, page), "content-type", "text/html; charset=utf-8"),
+    "cache-control",
+    "no-store",
+  )
+end
+
+def option_list[T](value: Optional[T]) -> List[T]
+  case value
+    some(found) -> [found]
+    none -> []
+  end
+end

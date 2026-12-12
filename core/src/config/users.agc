@@ -40,6 +40,10 @@ struct FileSnap
   mode: Int
   user_id: Int
   size_bytes: Int
+  ## The SHA-256 of the file's bytes, when the snapshot read them (`snapshot`); empty when it did not (the
+  ## lstat-only snapshots `load`/`save` compare — a same-size rewrite is invisible to those, which is why a
+  ## caller that must notice one uses `snapshot`).
+  content_hash: String = ""
 end
 
 ## Where the file is: beside the user's config file (`FINN_CONFIG`, else the default `config.json` when it is
@@ -81,10 +85,48 @@ def load(path: String) -> Result[List[Account]]
   end
 end
 
-## Whether two snapshots of (presumably) the same file differ in kind, mode, owner or size.
+## The snapshot of the file at `path`, with the checks `load` makes before reading (regular file, private,
+## this user's, within the size limit — refused by the lstat size before anything is read), and the SHA-256 of
+## its bytes in `content_hash`: `none` when the file is missing. A caller that may re-read the file later (a
+## web session revalidating) compares snapshots with `changed?` to know whether the file changed since —
+## content included, so a same-size rewrite counts — and re-loads only then.
+def snapshot(path: String) -> Result[Optional[FileSnap]]
+  owner = Auth.owner(->(name) { System.env(name) })
+  case File.lstat(path)
+    ok(info) ->
+      snap = snap_of(info)
+      return error("#{path}: not a regular file") if snap.kind != "file"
+
+      for why in option_list(refusal(path, snap.mode, snap.user_id, owner))
+        return error(why)
+      end
+
+      if snap.size_bytes > MAX_USERS_FILE_BYTES
+        return error("#{path}: over the #{MAX_USERS_FILE_BYTES} byte limit of a users file")
+      end
+
+      # The size was refused first, so this read is bounded; the hash is what makes a same-size rewrite (a
+      # password change: hashes are fixed-length) visible to `changed?`, which metadata alone cannot see. The
+      # path is lstat-ed again after the read, as `load` re-checks after its read: a swap in between refuses
+      # rather than returning a snapshot that describes neither file (metadata of the first, hash of the bytes
+      # read).
+      text = try File.read_text(path)
+      hashed = snap.with(content_hash: OpenSSL.Digest.sha256_hexdigest(text.bytes))
+      case File.lstat(path)
+        ok(now) -> return error("#{path}: changed while it was being read") if changed?(snap, snap_of(now))
+        error(e) -> return error("#{path}: #{e.message}", kind: e.kind)
+      end
+
+      ok(some(hashed))
+    error(e) if e.kind == "io.not_found" -> ok(none)
+    error(e) -> error("#{path}: #{e.message}", kind: e.kind)
+  end
+end
+
+## Whether two snapshots of (presumably) the same file differ in kind, mode, owner, size or content hash.
 def changed?(before: FileSnap, now: FileSnap) -> Bool
-  differ = before.kind != now.kind or before.mode != now.mode
-  differ or before.user_id != now.user_id or before.size_bytes != now.size_bytes
+  differ = before.kind != now.kind or before.mode != now.mode or before.user_id != now.user_id
+  differ or before.size_bytes != now.size_bytes or before.content_hash != now.content_hash
 end
 
 # Why the users file at `path`, which is there, is not used or not overwritten, as for `auth.json`: others may

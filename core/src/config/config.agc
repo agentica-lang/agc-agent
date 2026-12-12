@@ -106,6 +106,9 @@ struct Options
   ## A test seam: makes the diff of each tool call (see `Tools.Context.diff`).
   diff: Optional[Fn[String, JSON.Value, String]] = none
   port: Int = 0
+  ## The address the server binds (`FINN_HOST`, else `host` of the user's config file, else loopback): a
+  ## non-loopback bind is the operator's explicit choice (see `serve` in http/server.agc and the web UI gate).
+  host: String = "127.0.0.1"
   ## The OpenCode-compatible listener: none (`FINN_COMPAT_PASSWORD` unset) keeps it off; when set, a second
   ## server listens on `compat_host:compat_port` with Basic auth (user `opencode`) for the OpenCode app.
   compat_password: Optional[String] = none
@@ -484,6 +487,7 @@ def from_env_with(
       live: some(live),
       provider_pinned: provider_pinned?(read),
       model_pinned: set(read, "FINN_MODEL").some?,
+      host: try host_setting(read, user_file),
       compat_password: set(read, "FINN_COMPAT_PASSWORD"),
       compat_host: set(read, "FINN_COMPAT_HOST").unwrap_or("127.0.0.1"),
       compat_port: try compat_port(read),
@@ -838,6 +842,44 @@ def compact_percent(read: Fn[String, Result[String]], found: UserFile) -> Result
   end
 
   ok(0)
+end
+
+# `FINN_HOST`, else `host` of the user's config file, else loopback: the address `serve` binds.
+def host_setting(read: Fn[String, Result[String]], found: UserFile) -> Result[String]
+  # Read directly, not through `set`: present but empty must be an error naming the variable, not a fall-back
+  # (`set` reads an empty value as unset). `FINN_HOST` is new with this setting, so it has no old name to check.
+  case read.call("FINN_HOST")
+    ok(given) ->
+      # Normalized first: an all-whitespace (or bracketed-whitespace) value is empty after trimming, and must
+      # error here rather than reach the bind as "".
+      normalized = normalize_host(given)
+      return error("FINN_HOST is empty: name a host or address") if normalized.empty?
+
+      return ok(normalized)
+    error(_) -> nil
+  end
+
+  for value in option_list(setting(found, "host"))
+    case JSON.string(value)
+      ok(text) ->
+        normalized = normalize_host(text)
+        return ok(normalized) if not normalized.empty?
+
+        return error("#{found.path}: host must be a host name or address, not empty")
+      _ -> return error("#{found.path}: host must be a host name or address, not #{JSON.kind(value)}")
+    end
+  end
+
+  ok("127.0.0.1")
+end
+
+# A bind host as the server compares it: trimmed, lowercased, IPv6 brackets off (`[::1]` binds as `::1`),
+# and trimmed again inside the brackets (`[ ]` normalizes to empty).
+def normalize_host(host: String) -> String
+  text = host.strip.downcase
+  return text.slice(1, text.length - 2).strip if text.start_with?("[") and text.end_with?("]") and text.length > 2
+
+  text
 end
 
 # A warning when `FINN_TRUSTED_DIRS` names folders but trust is not required, so the list limits nothing.

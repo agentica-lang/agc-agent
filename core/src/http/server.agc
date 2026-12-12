@@ -1,5 +1,6 @@
-## The HTTP API of the agent on 127.0.0.1: the routes of the protocol, the event stream of each session, and the
-## checks in front of them (`Host`, `Origin`, the Bearer token). The sessions are `Sessions`.
+## The HTTP API of the agent: the routes of the protocol, the event stream of each session, and the checks in
+## front of them (`Host`, `Origin`, the Bearer token — or, on the web UI's HTTPS gate, its session cookie; see
+## `webui.agc`). The sessions are `Sessions`.
 ##
 ## The state folder (0700) holds `server.json` (0600, `Protocol.ServerInfo`) for the clients and `core.lock`, which
 ## the running server holds locked so that a second one does not start. A client holds `server.lock` while it starts
@@ -17,6 +18,7 @@ import Extensions from "../config/registry"
 import Folders from "../config/folders"
 import Sessions from "../session/session"
 import OpencodeApp from "opencode_app"
+import Webui from "webui"
 import Log from "../log"
 
 SERVER_JSON = "server.json"
@@ -162,14 +164,19 @@ def stop(server: Server) -> Void
   _ = File.close(server.lock)
 end
 
-## The routes of the protocol behind the checks, over the sessions: what `start` serves.
-def app(token: String, sessions: Sessions.Sessions, control: Control) -> Bond.App
+## The routes of the protocol behind the checks, over the sessions: what `start` serves. `host` is the address
+## bound (the default for the tests that build the app themselves); the web UI's sessions are this app's alone.
+def app(token: String, sessions: Sessions.Sessions, control: Control, host: String = "127.0.0.1") -> Bond.App
   all = Protocol.SESSIONS_PATH
   one = "#{all}/:id"
   provider = Protocol.auth_path(":provider")
   status_slots: Channel[Bool] = Channel.new(4)
+  store = Webui.new_store()
   Bond.app()
-    |> Bond.before(->(conn) { ok(guard(token, control, conn)) })
+    |> Bond.before(->(conn) { ok(guard(token, control, host, store, sessions, conn)) })
+    |> Bond.get("/webui", ->(conn) { Webui.page(store, sessions, conn) })
+    |> Bond.post("/webui/login", ->(conn) { Webui.login(store, sessions, conn) })
+    |> Bond.post("/webui/logout", ->(conn) { Webui.logout(store, sessions, conn) })
     |> Bond.get(Protocol.HEALTH_PATH, &health)
     |> Bond.get(Protocol.SERVER_PATH, ->(conn) { reply(conn, 200, status(sessions, control)) })
     |> Bond.get(Protocol.LOGS_PATH, ->(conn) { reply(conn, 200, logs(control, conn)) })
@@ -253,8 +260,8 @@ def serve(options: Config.Options, sessions: Sessions.Sessions, lock: File.Handl
   )
 
   http = try Bond.start_with(
-    app(token, sessions, control),
-    "127.0.0.1",
+    app(token, sessions, control, options.host),
+    options.host,
     options.port,
     HTTP.ServerOptions(max_body_bytes: MAX_BODY_BYTES),
   )
@@ -670,26 +677,104 @@ def events(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.Conn]
   end
 end
 
-# `Host` must name this machine, so a web page of another name that resolves here (DNS rebinding) is refused. A
-# browser sends `Origin`: only a page of this server may call it.
-def guard(token: String, control: Control, conn: Bond.Conn) -> Bond.Conn
-  host = header(conn, "host")
-  return refuse(conn, 403, Protocol.KIND_FORBIDDEN, "host not allowed") if not local_host?(host)
+# `Host` must name this machine, so a web page of another name that resolves here (DNS rebinding) is refused —
+# unless the HTTPS gate is trusted (loopback bind, exactly one `X-Forwarded-Proto: https`): then any non-empty
+# `Host` may name it, so a TLS terminator can serve a public hostname. A browser cannot forge that header
+# (`fetch` forbids it and forms cannot set it), a rebinding page is http-only and fails the gate, credentials
+# are still required, and `Origin` must still equal `http(s)://<that same Host>`. A browser sends `Origin`:
+# only a page of this server may call it, over http or over the https the terminator provides. Then, on every
+# other path, the Bearer token — or a web session cookie over HTTPS (the gate in `webui.agc`), which the
+# draining check covers as it covers the token. The `/webui` paths need no Bearer: login does its own
+# credential check, the gate stands in front of the page and logout, and a login POST during a drain is
+# refused like work-starting routes.
+def guard(
+  token: String,
+  control: Control,
+  host: String,
+  store: Webui.Store,
+  sessions: Sessions.Sessions,
+  conn: Bond.Conn,
+) -> Bond.Conn
+  trusted = Webui.https?(host, conn)
+  sent = header(conn, "host")
+  return refuse(conn, 403, Protocol.KIND_FORBIDDEN, "host not allowed") if not allowed_host?(sent, host, trusted)
 
   for origin in HTTP.header_values(conn.headers, "origin")
-    return refuse(conn, 403, Protocol.KIND_FORBIDDEN, "origin not allowed") if origin != "http://#{host}"
+    if origin != "http://#{sent}" and origin != "https://#{sent}"
+      return refuse(conn, 403, Protocol.KIND_FORBIDDEN, "origin not allowed")
+    end
   end
 
-  given = header(conn, "authorization")
-  if not OpenSSL.HMAC.secure_compare(given.bytes, "Bearer #{token}".bytes)
-    return refuse(conn, 401, Protocol.KIND_UNAUTHORIZED, "missing or wrong token")
+  if webui_path?(conn.path)
+    return refuse(conn, 403, Protocol.KIND_FORBIDDEN, Webui.HTTPS_MESSAGE) if not trusted
+
+    if conn.method == "POST" and conn.path == "/webui/login" and flag?(control, "draining")
+      return refuse(conn, 503, Protocol.KIND_SERVER_STOPPING, "the server is stopping")
+    end
+
+    return conn
   end
 
-  if flag?(control, "draining") and starts_work?(conn)
-    return refuse(conn, 503, Protocol.KIND_SERVER_STOPPING, "the server is stopping")
+  if bearer_ok?(header(conn, "authorization"), token)
+    return refuse(conn, 503, Protocol.KIND_SERVER_STOPPING, "the server is stopping") if draining?(control, conn)
+
+    return conn
   end
 
-  conn
+  if Webui.username_of(store, sessions, conn).some?
+    return refuse(conn, 403, Protocol.KIND_FORBIDDEN, Webui.HTTPS_MESSAGE) if not trusted
+    return refuse(conn, 503, Protocol.KIND_SERVER_STOPPING, "the server is stopping") if draining?(control, conn)
+
+    return conn
+  end
+
+  refuse(conn, 401, Protocol.KIND_UNAUTHORIZED, "missing or wrong token")
+end
+
+def bearer_ok?(given: String, token: String) -> Bool
+  OpenSSL.HMAC.secure_compare(given.bytes, "Bearer #{token}".bytes)
+end
+
+# Draining, on a request that would start work: no new work while the server stops, by either credential.
+def draining?(control: Control, conn: Bond.Conn) -> Bool = flag?(control, "draining") and starts_work?(conn)
+
+def webui_path?(path: String) -> Bool = path == "/webui" or path.start_with?("/webui/")
+
+# Whether `Host` may name this server: any non-empty name when the HTTPS gate is trusted (see `guard`); a
+# loopback name always; the configured bind host (port stripped) when bound to one; and any `Host` when bound
+# to a wildcard — the operator's explicit choice there, with `Origin` and the credentials still guarding (the
+# recorded decision of the web UI design). A port, when present, must be numeric.
+def allowed_host?(sent: String, bind_host: String, trusted: Bool) -> Bool
+  return true if trusted and not sent.empty?
+  return true if bind_host == "0.0.0.0" or bind_host == "::"
+  return true if local_host?(sent)
+
+  name = host_name(sent)
+  (name == bind_host or name == "[#{bind_host}]") and host_port_ok?(sent)
+end
+
+def host_name(sent: String) -> String
+  return "#{sent.split("]").first}]" if sent.start_with?("[")
+
+  sent.split(":").first
+end
+
+def host_port_ok?(sent: String) -> Bool
+  if sent.start_with?("[")
+    rest = sent.split("]").drop(1).join("]")
+    return rest.empty? or (rest.start_with?(":") and digits?(rest.slice(1, rest.length - 1)))
+  end
+
+  parts = sent.split(":")
+  return true if parts.size == 1
+
+  parts.size == 2 and digits?(parts[1])
+end
+
+def digits?(text: String) -> Bool
+  return false if text.empty?
+
+  text.bytes.to_a.all? { |byte| byte >= 48 and byte <= 57 }
 end
 
 # A request that would start a session, a turn, a shell command, a compaction or a branch.
@@ -712,8 +797,20 @@ def header(conn: Bond.Conn, name: String) -> String
 end
 
 def local_host?(host: String) -> Bool
-  name = host.split(":").first
-  ["127.0.0.1", "localhost"].include?(name) and host.split(":").size <= 2
+  name = host_name(host).downcase
+  if name.start_with?("[") and name.end_with?("]")
+    name = name.slice(1, name.length - 2)
+  end
+
+  loopback_name?(name) and host_port_ok?(host)
+end
+
+# A loopback name: `localhost`, `::1`, or anywhere in 127.0.0.0/8.
+def loopback_name?(name: String) -> Bool
+  return true if name == "localhost" or name == "::1"
+
+  parts = name.split(".")
+  parts.size == 4 and parts[0] == "127" and parts.all? { |part| digits?(part) }
 end
 
 # A path with a route for other methods is a 404 of the protocol, not a 405.

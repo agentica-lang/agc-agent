@@ -71,6 +71,7 @@ serve options (each overrides its environment variable):
                    (default: FINN_PROVIDER)
   --model NAME     default model of new sessions (default: FINN_MODEL)
   --base-url URL   where the model API is (default: FINN_BASE_URL, else http://127.0.0.1:8080/v1)
+  --host NAME      address to bind (default: FINN_HOST, else "host" of the config file, else 127.0.0.1)
   --approvals      ask before a tool call that no rule allows (default: FINN_APPROVALS, else "approvals" in the
                    config file; FINN_APPROVALS=0 wins over the file). Off, the model runs any command that no deny
                    rule refuses, without asking: use a sandbox or a container
@@ -93,6 +94,8 @@ serve() {
       --provider=*) export FINN_PROVIDER="${1#*=}"; shift ;;
       --model) value "$@"; export FINN_MODEL="$2"; shift 2 ;;
       --base-url) value "$@"; export FINN_BASE_URL="$2"; shift 2 ;;
+      --host) value "$@"; export FINN_HOST="$2"; shift 2 ;;
+      --host=*) export FINN_HOST="${1#*=}"; shift ;;
       --api=*) export FINN_API="${1#*=}"; shift ;;
       --model=*) export FINN_MODEL="${1#*=}"; shift ;;
       --base-url=*) export FINN_BASE_URL="${1#*=}"; shift ;;
