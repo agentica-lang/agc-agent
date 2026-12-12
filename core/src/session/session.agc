@@ -724,13 +724,6 @@ def without_session(registry: Registry, entry: Entry, reason: String) -> List[En
   end
 
   Extensions.publish(registry.options.observers, ended_seen(entry, reason))
-  for jobs in option_list(registry.options.jobs)
-    case jobs.forget.call(id)
-      ok(_) -> nil
-      error(e) -> Logger.warning("the jobs of session #{id} were not removed: #{e.message}")
-    end
-  end
-
   sessions = registry.sessions.select { |e| e.summary.id != id }
   for child in children(sessions, id)
     case child_ended(child)
@@ -824,18 +817,49 @@ end
 def delete_entry(registry: Registry, target: Entry, reply: Actor.Reply[Result[Void]]) -> Actor.Step[Registry]
   case ended(target)
     ok(entry) ->
-      removed = Store.remove(entry.file)
-      sessions = registry.sessions.map { |e| replaced(e, entry) }
-      if removed.ok?
-        sessions = without_session(registry.with(sessions: sessions), entry, "deleted")
+      # The jobs of the session and its children go first: if they cannot be removed the delete fails, the
+      # session (and its file) stays, and the registry keeps the entry `ended` left (unloaded; it loads again
+      # on its next use). A delete never reports success with output retained behind it.
+      case forget_jobs(registry, family_of(registry, entry))
+        ok(_) ->
+          removed = Store.remove(entry.file)
+          sessions = registry.sessions.map { |e| replaced(e, entry) }
+          if removed.ok?
+            sessions = without_session(registry.with(sessions: sessions), entry, "deleted")
+          end
+
+          Actor.reply(reply, removed)
+          Actor.continue(registry.with(sessions: sessions))
+        error(e) ->
+          Actor.reply(reply, error(e.message, kind: e.kind))
+          Actor.continue(registry.with(sessions: registry.sessions.map { |en| replaced(en, entry) }))
       end
 
-      Actor.reply(reply, removed)
-      Actor.continue(registry.with(sessions: sessions))
     error(e) ->
       Actor.reply(reply, error(e))
       Actor.continue(registry)
   end
+end
+
+# The entry and its descendants, whose jobs a delete takes with it (`without_session` removes them together).
+def family_of(registry: Registry, entry: Entry) -> List[Entry]
+  family = [entry]
+  for child in children(registry.sessions, entry.summary.id)
+    family = family + family_of(registry, child)
+  end
+
+  family
+end
+
+# Forgets the jobs of every entry of a delete, in order; the first failure stops the delete.
+def forget_jobs(registry: Registry, family: List[Entry]) -> Result[Void]
+  for jobs in option_list(registry.options.jobs)
+    for entry in family
+      try jobs.forget.call(entry.summary.id)
+    end
+  end
+
+  ok()
 end
 
 # The address of a loaded session, or the channel that gets it once its load ends.

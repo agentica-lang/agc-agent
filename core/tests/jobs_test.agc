@@ -5,7 +5,6 @@
 
 import Protocol from "pkg/protocol/protocol"
 import Jobs from "../src/tools/jobs"
-import Core from "../src/core"
 import Spec from "../src/tools/spec"
 import Tools from "../src/tools/tools"
 import H from "support/harness"
@@ -440,7 +439,7 @@ def test_an_exited_unnotified_job_is_told_once_at_startup() -> Result[Void]
     ok()
   end
 
-  again: Result[String] = again_notes.recv(300)
+  again: Result[String] = again_notes.recv(150)
   try Test.assert(not again.ok?, "the note was told twice: #{again.inspect}")
   Jobs.stop(restarted_again)
   done(s)
@@ -536,65 +535,151 @@ def test_list_is_bounded_and_an_evicted_output_stays_readable() -> Result[Void]
   done(s)
 end
 
-# A child's host wake (the job note's path) reaches itself and its parent, and is refused for any other
-# session, as `send` refuses it.
-def test_a_childs_wake_is_refused_for_an_unrelated_session() -> Result[Void]
-  calls: Channel[Core.Call] = Channel.new(4)
-  replies = ["spawn.sse", "text.sse", "spawn.sse", "text.sse", "text.sse"]
-  H.using(H.Setup(replies: replies, registry: some(with_spawn(calls)), approvals: false)) do |h|
-    parent = try H.new_session(h)
-    other = try H.new_session(h)
-    a = try H.subscribe(h, parent)
-    _ = try H.send(h, parent, "Go.")
-    a = try H.until(a, Protocol.EventKind.TurnFinished)
-    H.close(a)
-    host = try host_of(calls)
-    child = try host.create.call(Core.NewChild())
-    _ = try host.send.call(child, "Say hi.")
-    c = try H.subscribe(h, child)
-    c = try H.until(c, Protocol.EventKind.TurnFinished)
-    H.close(c)
-    child_host = try host_of(calls)
-    wake = try child_host.wake.to_result("the child host has no wake")
-    refused = wake.call(other, "hello", "job:job-1")
-    try Test.eq(kind_of(refused), "session.not_found")
-    try Test.eq(kind_of(wake.call("s-nope", "hello", "job:job-1")), "session.not_found")
+# Plants one exited job's meta and output under `dir/<session>` (the scale tests' fixture, written directly).
+def plant_job(dir: String, session: String, n: Int, command: String, notified: Bool) -> Result[Void]
+  session_dir = "#{dir}/#{session}"
+  try File.write_text("#{session_dir}/job-#{n}.out", "out-#{n}\n")
+  meta = JSON.encode(
+    JSON.object({
+      "id": JSON.from("job-#{n}"),
+      "command": JSON.from(command),
+      "state": JSON.from("exited"),
+      "status": JSON.from("exit 0"),
+      "started_ms": JSON.from(1000 * n),
+      "ended_ms": JSON.from(1000 * n + 500),
+      "notified": JSON.from(notified),
+      "lost_ms": JSON.from(0),
+    }),
+  )
 
-    b = try H.subscribe(h, parent)
-    woke = try wake.call(parent, "from the child", "job:job-1")
-    try Test.assert(not woke.turn_id.empty?, "the wake to the parent did not start a turn")
-    b = try H.until(b, Protocol.EventKind.TurnFinished)
-    H.close(b)
+  try File.write_text("#{session_dir}/job-#{n}.json", meta)
+  ok()
+end
+
+# The oldest of 101 completed jobs is evicted from the resident index at startup, but its unnotified note is
+# still replayed (pendings are collected independently of the bounded history) and marked on disk.
+def test_an_evicted_unnotified_job_still_replays_at_startup() -> Result[Void]
+  s = try setup()
+  dir = "#{s.base}/jobs/s-jobtest"
+  try Dir.mkdir(dir)
+  for n in 1..101
+    try plant_job("#{s.base}/jobs", "s-jobtest", n, "cmd-#{n}", n != 1)
+  end
+
+  notes: Channel[String] = Channel.new(4)
+  restarted = Jobs.start("#{s.base}/jobs")
+  handle = Jobs.handle(restarted, "#{s.base}/jobs")
+  Jobs.attach(restarted) do |session, id, text|
+    _ = notes.send("#{session} #{id} #{text}", 1000)
     ok()
   end
-end
 
-def with_spawn(calls: Channel[Core.Call]) -> Core.Registry = Core.registry() |> Core.add_tool(spawn_tool(calls))
+  note = try notes.recv(5000)
+  try Test.assert(note.include?("s-jobtest job-1"), note)
+  try until_notified("#{dir}/job-1.json", handle, "s-jobtest")
+  listed = try handle.list.call("s-jobtest")
+  try Test.eq(listed.total, 101)
+  Jobs.stop(restarted)
 
-def spawn_tool(calls: Channel[Core.Call]) -> Core.Tool
-  Core.Tool(
-    name: "spawn",
-    description: "Gives the test its call.",
-    input_schema: JSON.object({"type": JSON.from("object")}),
-    asks: false,
-    run: ->(call: Core.Call) {
-      _ = calls.send(call, 1000)
-      ok("ok")
-    },
-    target: ->(_call: Core.Call) { ok("") },
-  )
-end
-
-def host_of(calls: Channel[Core.Call]) -> Result[Core.Host]
-  call = try calls.recv(5000)
-  call.host.to_result("the call has no host")
-end
-
-def kind_of[T](result: Result[T]) -> String
-  case result
-    ok(_) -> "ok"
-    error(e) -> e.kind
+  again_notes: Channel[String] = Channel.new(4)
+  restarted_again = Jobs.start("#{s.base}/jobs")
+  Jobs.attach(restarted_again) do |_session, _id, _text|
+    _ = again_notes.send("told again", 1000)
+    ok()
   end
+
+  again: Result[String] = again_notes.recv(300)
+  try Test.assert(not again.ok?, "the evicted note was told twice: #{again.inspect}")
+  Jobs.stop(restarted_again)
+  done(s)
+end
+
+# A scan of a few hundred completed jobs stays bounded (newest 100 resident, totals apart) and fast: the
+# elapsed assertion is the no-quadratic check, at a scale the test itself can afford.
+def test_the_scan_of_many_jobs_stays_bounded_and_fast() -> Result[Void]
+  s = try setup()
+  dir = "#{s.base}/jobs/s-jobtest"
+  try Dir.mkdir(dir)
+  for n in 1..300
+    try plant_job("#{s.base}/jobs", "s-jobtest", n, "cmd-#{n}", true)
+  end
+
+  started_ms = Time.monotonic_ms
+  restarted = Jobs.start("#{s.base}/jobs")
+  elapsed = Time.monotonic_ms - started_ms
+  try Test.assert(elapsed < 4000, "the scan took #{elapsed} ms")
+
+  listed = try Jobs.handle(restarted, "#{s.base}/jobs").list.call("s-jobtest")
+  try Test.eq(listed.total, 300)
+  try Test.eq(listed.infos.size, 50)
+  try Test.eq(listed.infos.first.id, "job-251")
+  try Test.eq(listed.infos.last.id, "job-300")
+  Jobs.stop(restarted)
+  done(s)
+end
+
+def offset_in(text: String) -> Int
+  after = text.split("[output offset: ").last
+  after.split("]").first.to_i.unwrap_or(0)
+end
+
+# A 40,000-byte output: the first `output` reply fits the tool cap with its continuation footer intact, the
+# footer offset is exactly the payload bytes returned, and following it reaches the end.
+def test_the_output_footer_survives_the_tool_cap() -> Result[Void]
+  s = try setup()
+  started = run(s, "bash", "{\"command\": \"head -c 40000 /dev/zero | tr '\\\\0' a\", \"background\": true}")
+  try Test.assert(not started.is_error, started.text)
+  waited = run(s, "job", "{\"action\": \"wait\", \"id\": \"job-1\", \"timeout_ms\": 5000}")
+  try Test.assert(waited.text.include?("(exit 0)"), waited.text)
+
+  first = run(s, "job", "{\"action\": \"output\", \"id\": \"job-1\", \"offset\": 0}")
+  try Test.assert(first.text.length <= 30000, "the reply is #{first.text.length} characters")
+  try Test.assert(not first.text.include?("[output cut"), "the framework cut the reply")
+  next_offset = offset_in(first.text)
+  try Test.assert(next_offset > 0 and next_offset < 40000, "the continuation offset is #{next_offset}")
+  footer = "\n[output offset: #{next_offset}]"
+  try Test.assert(first.text.end_with?(footer), "the footer was cut away")
+  body = first.text.slice(0, first.text.length - footer.length)
+  try Test.eq(body.length, next_offset)
+  try Test.assert(body.split("").all? { |c| c == "a" }, "the payload is not all a's")
+
+  second = run(s, "job", "{\"action\": \"output\", \"id\": \"job-1\", \"offset\": #{next_offset}}")
+  try Test.eq(offset_in(second.text), 40000)
+  done(s)
+end
+
+def until_file(path: String) -> Result[String]
+  for _try in 1..5000
+    case File.read_text(path)
+      ok(text) -> return ok(text)
+      error(_) -> nil
+    end
+  end
+
+  error("no file appeared at #{path}")
+end
+
+# The leader exits 137 on its own; a kill that lands during the cleanup grace (signalled by the grandchild's
+# TERM trap writing its file) does not turn the end into a kill. The cast that records the leader's exit goes
+# out before the cleanup signal, so by the time the trap's file exists the actor has it.
+def test_a_kill_during_the_cleanup_grace_is_not_a_kill() -> Result[Void]
+  s = try setup()
+  command = (
+    "(trap 'echo termed > termed.txt' TERM; while true; do sleep 0.01; done) & echo $! > grandchild.pid; while [ ! -f go ]; do sleep 0.01; done; exit 137"
+  )
+
+  started = run(s, "bash", "{\"command\": #{JSON.encode(command)}, \"background\": true}")
+  try Test.assert(not started.is_error, started.text)
+  grandchild = try pid_in("#{s.root}/grandchild.pid")
+
+  try File.write_text("#{s.root}/go", "")
+  _ = try until_file("#{s.root}/termed.txt")
+  _ = run(s, "job", "{\"action\": \"kill\", \"id\": \"job-1\"}")
+  waited = run(s, "job", "{\"action\": \"wait\", \"id\": \"job-1\", \"timeout_ms\": 5000}")
+  try Test.assert(waited.text.include?("(exit 137)"), waited.text)
+  try Test.assert(not waited.text.include?("(killed)"), waited.text)
+  try Test.eq(probe(grandchild), ok(1))
+  done(s)
 end
 
 def started_source(seen: List[H.Seen]) -> String

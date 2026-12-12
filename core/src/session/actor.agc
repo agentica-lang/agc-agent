@@ -784,6 +784,7 @@ def restore(setup: Session.Setup, saved: Store.Saved) -> Session.State
     display: saved.shown,
     shells: saved.shells,
     parked: saved.parked.map { |p| Session.Parked(text: p.text, source: p.source) },
+    job_receipts: Turn.job_receipts_of(saved.parked.map { |p| p.source }),
     turns: saved.turns,
     approvals: saved.approvals,
     resolved: resolved_ids(events),

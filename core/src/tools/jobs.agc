@@ -7,8 +7,11 @@
 ##
 ## The end of a job is told exactly once across restarts, by a persisted flag: the record a watcher completes says
 ## `notified: false` on disk, the wake marks it true, and a startup scan re-tells the `exited` ones still false (the
-## session wakes it through the notifier `Sessions.start` attaches, in a task of its own). The one window that can
-## repeat a note, never lose it, is a crash between the wake landing and the flag's write.
+## session wakes it through the notifier `Sessions.start` attaches, in a task of its own). A wake refused while the
+## session is busy goes to this actor's pending queue and is retried with backoff until accepted, so no restart is
+## needed; the session deduplicates a repeated wake by job id, so a retry after an ambiguous timeout still lands
+## once. The one window that can repeat a note, never lose it, is a crash between the wake landing and the flag's
+## write (or a retry crossing that crash).
 ##
 ## A command that leaves its process group (`setsid`) escapes `kill`, a timeout and the cleanup at its leader's exit,
 ## as it escapes a normal `bash` timeout: nothing can signal a group it is no longer in.
@@ -19,8 +22,10 @@ import Shell from "shell"
 import Spec from "spec"
 
 CALL_MS = 5000
-## The bytes of a job's output one `output` call reads at most; the offset it answers with continues from there.
-TAIL_BYTES = 30000
+## The characters one `output` call answers with at most: the budget `Spec.output` caps every tool result at. The
+## payload budget reserves the offset footer's exact length first (see `job_output`), so the continuation offset
+## is never cut away by that cap.
+OUTPUT_BUDGET = Spec.MAX_OUTPUT_CHARS
 CHUNK_BYTES = 65536
 ## The lines and bytes of a job's output that its end note and a finished `wait` carry.
 NOTE_LINES = 10
@@ -32,6 +37,8 @@ GRACE_MS = 100
 ## Tries of the watcher to record its end and to deliver its note, and the pause between them.
 NOTIFY_TRIES = 3
 RETRY_MS = 100
+## The longest pause between pending-delivery retries.
+MAX_BACKOFF_MS = 1000
 ## The completed records one session keeps resident (the oldest leave the index; their files stay, and `output`
 ## still reads them), the jobs one `list` shows, and the command characters one list line shows.
 MAX_COMPLETED = 100
@@ -144,6 +151,7 @@ struct Record
   timeout_ms: Optional[Int] = none
   notified: Bool = false
   kill_requested: Bool = false
+  leader_gone: Bool = false
   process: Optional[Process] = none
   waiters: List[Waiter] = []
 end
@@ -184,12 +192,31 @@ struct Replay
   notifier: Fn[String, String, String, Result[Void]]
 end
 
+## A delivery that was refused (the session busy) and is retried by the actor until it is accepted: the note,
+## and the notify that delivers it. Keyed by (session, id) in the queue, so it is never queued twice.
+struct PendingNote
+  session: String
+  id: String
+  text: String
+  notify: Fn[String, String, Result[Void]]
+end
+
+struct RetryAt
+  at: Address[Msg]
+end
+
 struct Board
   dir: String
   jobs: Map[String, Record] = {}
   counters: Map[String, Int] = {}
   totals: Map[String, Int] = {}
   next_waiter: Int = 0
+  ## The `exited` records a scan found unnotified, kept whole however the bounded resident history treats them:
+  ## the startup replay owes each of them a tell, evicted from the index or not.
+  awaiting: List[Record] = []
+  ## Deliveries refused and retried until accepted (see `PendingNote`); `retrying` while their task runs.
+  pending_notes: List[PendingNote] = []
+  retrying: Bool = false
 end
 
 enum Msg
@@ -199,7 +226,12 @@ enum Msg
   Leave(String, String, Int)
   Kill(String, String, Actor.Reply[Result[String]])
   Done(String, String, Waited, Actor.Reply[Result[Spec.JobInfo]])
+  LeaderGone(String, String)
   Notified(String, String)
+  Undelivered(PendingNote)
+  Delivered(String, String)
+  PendingList(Actor.Reply[Result[List[PendingNote]]])
+  RetryStopped
   Attach(Fn[String, String, String, Result[Void]])
   Forget(String, Actor.Reply[Result[Void]])
 end
@@ -222,10 +254,17 @@ def handled(board: Board, msg: Msg) -> Actor.Step[Board]
 
     Msg.Kill(session, id, reply) -> Actor.continue(killed(board, session, id, reply))
     Msg.Done(session, id, waited, reply) -> Actor.continue(done(board, session, id, waited, reply))
-    Msg.Notified(session, id) -> Actor.continue(notified(board, session, id))
+    Msg.LeaderGone(session, id) -> Actor.continue(leader_gone(board, session, id))
+    Msg.Notified(session, id) -> Actor.continue(mark_notified(board, session, id))
+    Msg.Undelivered(note) -> Actor.continue(undelivered(board, note))
+    Msg.Delivered(session, id) -> Actor.continue(delivered(board, session, id))
+    Msg.PendingList(reply) ->
+      Actor.reply(reply, ok(board.pending_notes))
+      Actor.continue(board)
+    Msg.RetryStopped -> Actor.continue(board.with(retrying: false))
     Msg.Attach(notifier) ->
       inbox: Channel[Msg] = Actor.inbox
-      _ = Task.spawn(&replay, Replay(at: inbox.address, dir: board.dir, records: pending(board), notifier: notifier))
+      _ = Task.spawn(&replay, Replay(at: inbox.address, dir: board.dir, records: board.awaiting, notifier: notifier))
       Actor.continue(board)
     Msg.Forget(session, reply) -> Actor.continue(forgotten(board, session, reply))
   end
@@ -343,6 +382,13 @@ def killed(board: Board, session: String, id: String, reply: Actor.Reply[Result[
       end
 
       kill_group(record)
+      if record.leader_gone
+        # The leader already ended on its own (the watcher is in its cleanup grace): this kill changes nothing
+        # about how the end reads, and must not turn a voluntary exit into a kill.
+        Actor.reply(reply, ok("job #{id} already ended; its process group is ending"))
+        return board
+      end
+
       Actor.reply(reply, ok("killed job #{id}; its process group is ending"))
       board.with(jobs: board.jobs.put(key_of(session, id), record.with(kill_requested: true)))
     error(e) ->
@@ -379,13 +425,92 @@ def done(board: Board, session: String, id: String, waited: Waited, reply: Actor
   end
 end
 
-def notified(board: Board, session: String, id: String) -> Board
+## The leader ended (the watcher is about to clean its group up): from here a kill no longer counts as asked
+## for, so the end reads as the exit it was.
+def leader_gone(board: Board, session: String, id: String) -> Board
+  case board.jobs.get(key_of(session, id))
+    some(record) -> board.with(jobs: board.jobs.put(key_of(session, id), record.with(leader_gone: true)))
+    none -> board
+  end
+end
+
+## Marks a job notified on disk: its resident record when it has one, else the awaiting copy a scan kept for a
+## job the bounded history already evicted. Either way it leaves `awaiting`.
+def mark_notified(board: Board, session: String, id: String) -> Board
+  remaining = board.awaiting.select { |r| not (r.session == session and r.id == id) }
   case board.jobs.get(key_of(session, id))
     some(record) ->
       told = record.with(notified: true)
       logged(write_meta("#{board.dir}/#{session}", told), "mark job #{id} notified")
-      board.with(jobs: board.jobs.put(key_of(session, id), told))
-    none -> board
+      board.with(jobs: board.jobs.put(key_of(session, id), told), awaiting: remaining)
+    none ->
+      for record in board.awaiting
+        if record.session == session and record.id == id
+          logged(write_meta("#{board.dir}/#{session}", record.with(notified: true)), "mark job #{id} notified")
+        end
+      end
+
+      board.with(awaiting: remaining)
+  end
+end
+
+## Queues a refused delivery for backoff retry (once per job), starting the retry task when the queue was empty.
+def undelivered(board: Board, note: PendingNote) -> Board
+  queued = board.pending_notes.any? { |n| n.session == note.session and n.id == note.id }
+  with_note = board
+  if not queued
+    with_note = board.with(pending_notes: board.pending_notes.push(note))
+  end
+
+  return with_note if with_note.retrying
+
+  inbox: Channel[Msg] = Actor.inbox
+  _ = Task.spawn(&retry_loop, RetryAt(at: inbox.address))
+  with_note.with(retrying: true)
+end
+
+## A queued delivery landed: its note leaves the queue and its record is marked notified.
+def delivered(board: Board, session: String, id: String) -> Board
+  marked = mark_notified(board, session, id)
+  marked.with(pending_notes: marked.pending_notes.select { |n| not (n.session == session and n.id == id) })
+end
+
+## Retries the queued deliveries with a growing pause until the queue drains (then stops, clearing `retrying`)
+## or the actor is gone. Each round re-reads the queue, so a delivery queued mid-round goes out next round.
+def retry_loop(r: RetryAt) -> Void
+  backoff = RETRY_MS
+  while true
+    listed: Result[Result[List[PendingNote]]] = Actor.call(r.at, CALL_MS) do |reply| Msg.PendingList(reply) end
+    queued: List[PendingNote] = []
+    case listed
+      ok(ok(found)) -> queued = found
+      error(e) ->
+        return if e.kind != "channel.timeout"
+
+        Task.sleep(backoff)
+        next
+      ok(error(_)) -> return
+    end
+
+    if queued.empty?
+      _ = Actor.cast(r.at, Msg.RetryStopped, CALL_MS)
+      return
+    end
+
+    for note in queued
+      case note.notify.call(note.id, note.text)
+        ok(_) -> _ = Actor.cast(r.at, Msg.Delivered(note.session, note.id), CALL_MS)
+        error(_) -> nil
+      end
+    end
+
+    Task.sleep(backoff)
+    if backoff < MAX_BACKOFF_MS
+      backoff = backoff * 2
+      if backoff > MAX_BACKOFF_MS
+        backoff = MAX_BACKOFF_MS
+      end
+    end
   end
 end
 
@@ -435,12 +560,19 @@ end
 def watch(w: Watch) -> Void
   deadline = w.timeout_ms.map { |ms| w.started_mono + ms }
   waited = awaited(w.process, deadline)
+  _ = Actor.cast(w.at, Msg.LeaderGone(w.session, w.id), CALL_MS)
   cleanup_group(w.process, w.pid)
   Process.close(w.process)
   for info in option_list(record_done(w, waited))
     note = note_text(w.id, info, last_lines(w.out_path))
     if notify_tries(w, note)
       _ = Actor.cast(w.at, Msg.Notified(w.session, w.id), CALL_MS)
+    else
+      _ = Actor.cast(
+        w.at,
+        Msg.Undelivered(PendingNote(session: w.session, id: w.id, text: note, notify: w.notify)),
+        CALL_MS,
+      )
     end
   end
 end
@@ -502,12 +634,23 @@ def replay(r: Replay) -> Void
     note = note_text(record.id, info_of(record), last_lines("#{r.dir}/#{record.session}/#{record.id}.out"))
     case r.notifier.call(record.session, record.id, note)
       ok(_) -> _ = Actor.cast(r.at, Msg.Notified(record.session, record.id), CALL_MS)
-      error(e) -> Logger.warning("job #{record.id} of #{record.session} is still unnotified: #{e.message}")
+      error(e) ->
+        Logger.warning("job #{record.id} of #{record.session} is still unnotified: #{e.message}")
+        _ = Actor.cast(
+          r.at,
+          Msg.Undelivered(
+            PendingNote(
+              session: record.session,
+              id: record.id,
+              text: note,
+              notify: ->(job: String, body: String) { r.notifier.call(record.session, job, body) },
+            ),
+          ),
+          CALL_MS,
+        )
     end
   end
 end
-
-def pending(board: Board) -> List[Record] = records(board).select { |r| r.state == "exited" and not r.notified }
 
 def awaited(process: Process, deadline: Optional[Int]) -> Waited
   timed_out = false
@@ -623,9 +766,13 @@ def job_output(dir: String, session: String, id: String, offset: Optional[Int]) 
 
   return error("no such job #{id}") if not found
 
+  # The cap `Spec.output` applies to this result is OUTPUT_BUDGET characters; the footer rides at its end, so
+  # its exact length (from the final offset's digits, at most the file size's) is reserved before reading.
+  reserve = 18 + digits(size) + 1
+  limit = OUTPUT_BUDGET - reserve
   start_byte = 0
-  if size > TAIL_BYTES
-    start_byte = size - TAIL_BYTES
+  if size > limit
+    start_byte = size - limit
   end
 
   for given in option_list(offset)
@@ -636,7 +783,7 @@ def job_output(dir: String, session: String, id: String, offset: Optional[Int]) 
     start_byte = given
   end
 
-  data = try read_part(path, start_byte, TAIL_BYTES)
+  data = try read_part(path, start_byte, limit)
   next_offset = start_byte + data.size
   return ok("no new output\n[output offset: #{next_offset}]") if data.empty?
 
@@ -670,13 +817,20 @@ def read_part(path: String, start_byte: Int, limit: Int) -> Result[Bytes]
   ok(data)
 end
 
+## Streams the jobs folder into a board: per session, completed records are admitted to a resident list capped
+## at `MAX_COMPLETED` (admitting one past the cap drops the oldest from the index, a scan of at most that many,
+## never a rebuild), running and lost records are always resident, totals count every record seen apart from
+## the resident set, and every `exited` record still unnotified is collected whole into `awaiting` for the
+## startup replay, resident or evicted alike.
 def scan(dir: String) -> Board
   jobs: Map[String, Record] = {}
   counters: Map[String, Int] = {}
   totals: Map[String, Int] = {}
+  awaiting: List[Record] = []
   for session in names(dir)
     next if not valid_session?(session)
 
+    kept_completed: List[Record] = []
     for name in names("#{dir}/#{session}")
       for number in option_list(reserved_number(name))
         counters = counters.put(session, highest(counters.get(session).unwrap_or(0), number))
@@ -688,6 +842,11 @@ def scan(dir: String) -> Board
       next if not valid_id?(id)
 
       for record in option_list(read_meta("#{dir}/#{session}", session, id))
+        totals = totals.put(session, totals.get(session).unwrap_or(0) + 1)
+        if record.state == "exited" and not record.notified
+          awaiting = awaiting.push(record)
+        end
+
         kept = record
         if record.state == "running"
           kept = record.with(state: "lost", status: "lost when the server restarted", lost_ms: some(Time.now_ms))
@@ -695,13 +854,33 @@ def scan(dir: String) -> Board
         end
 
         jobs = jobs.put(key_of(session, id), kept)
-        totals = totals.put(session, totals.get(session).unwrap_or(0) + 1)
+        if kept.state == "exited"
+          kept_completed = kept_completed.push(kept)
+          if kept_completed.size > MAX_COMPLETED
+            oldest = oldest_of(kept_completed)
+            kept_completed = kept_completed.select { |r| r.id != oldest.id }
+            jobs = without_record(jobs, key_of(session, oldest.id))
+          end
+        end
       end
     end
   end
 
-  evict_all(Board(dir: dir, jobs: jobs, counters: counters, totals: totals))
+  Board(dir: dir, jobs: jobs, counters: counters, totals: totals, awaiting: awaiting)
 end
+
+def oldest_of(records: List[Record]) -> Record
+  oldest = records.first
+  for record in records
+    if ended_at(record) < ended_at(oldest)
+      oldest = record
+    end
+  end
+
+  oldest
+end
+
+def ended_at(record: Record) -> Int = record.ended_ms.unwrap_or(record.lost_ms.unwrap_or(record.started_ms))
 
 ## The number a `job-N` file name reserves, its meta, output or half-written meta alike; none for any other name.
 def reserved_number(name: String) -> Optional[Int]
@@ -832,15 +1011,6 @@ def evict(board: Board, session: String) -> Board
   end
 
   board.with(jobs: jobs)
-end
-
-def evict_all(board: Board) -> Board
-  kept = board
-  for session in board.totals.keys
-    kept = evict(kept, session)
-  end
-
-  kept
 end
 
 def without_record(jobs: Map[String, Record], key: String) -> Map[String, Record]
@@ -1017,6 +1187,17 @@ def clock(ms: Int) -> String
     ok(moment) -> moment.strftime("%Y-%m-%d %H:%M:%S")
     error(_) -> "#{ms}"
   end
+end
+
+def digits(number: Int) -> Int
+  count = 1
+  rest = number
+  while rest >= 10
+    rest = rest / 10
+    count = count + 1
+  end
+
+  count
 end
 
 def span(ms: Int) -> String
