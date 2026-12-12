@@ -1,0 +1,143 @@
+# The web users file (`webui-users.json` beside the config file): passwords only as scrypt hashes from the
+# `password` package, mode 0600, written whole in one step. Seeded records carry a fake hash where the password
+# itself is not under test, so this file hashes/verifies only a few times (scrypt is slow by design).
+
+import Password from "pkg/password/password"
+import Users from "../src/config/users"
+
+def test_the_users_file_roundtrips_privately_and_verifies() -> Result[Void]
+  within_users do |dir|
+    path = "#{dir}/webui-users.json"
+    try Test.eq(Users.load(path), ok([]))
+    added = try Users.add(path, " Ana ", "correct horse battery")
+    try Test.eq(added.username, "ana")
+    try Test.assert(uuid?(added.user_id), "not a UUIDv4: #{added.user_id}")
+    try Test.eq(Users.load(path), ok([added]))
+    try Test.eq((try File.stat(path)).mode % 512, 384)
+    text = try File.read_text(path)
+    try Test.assert(not text.include?("correct horse"), "the file holds the password: #{text}")
+    try Test.eq(Password.verify("correct horse battery", added.password_hash), ok(true))
+    # A save that cannot write its temp file leaves the old file whole and no temp behind.
+    try File.chmod(dir, 0o500)
+    try Test.error?(Users.save(path, []))
+    try File.chmod(dir, 0o700)
+    try Test.eq(Users.load(path), ok([added]))
+    Test.eq(Dir.list(dir), ok(["webui-users.json"]))
+  end
+end
+
+def test_add_refuses_duplicates_bad_names_and_bad_passwords() -> Result[Void]
+  within_users do |dir|
+    path = "#{dir}/webui-users.json"
+    try Users.save(path, [seeded("ana", "0")])
+    duplicate = Users.add(path, "ANA", "another password")
+    try Test.assert(not duplicate.ok? and duplicate.message.include?("ana"), duplicate.message)
+    for bad in ["ab", "a!", "has space", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]
+      try Test.error?(Users.add(path, bad, "correct horse battery"))
+    end
+
+    try Test.error?(Users.add(path, "bob", "short"))
+    long_password = [
+      "a password that is far too long indeed ",
+      "a password that is far too long indeed a password that is far too long indeed ",
+      "a password that is far too long indeed a password that is far too long indeed ",
+      "a password that is far too long indeed a password that is far too long indeed",
+    ].join("")
+
+    try Test.error?(Users.add(path, "bob", long_password))
+    try Test.eq((try Users.load(path)).map { |u| u.username }, ["ana"])
+    missing_passwd = Users.passwd(path, "bob", "correct horse battery")
+    try Test.assert(not missing_passwd.ok? and missing_passwd.message.include?("bob"), missing_passwd.message)
+    missing_remove = Users.remove(path, "bob")
+    Test.assert(not missing_remove.ok? and missing_remove.message.include?("bob"), missing_remove.message)
+  end
+end
+
+def test_passwd_replaces_the_hash_and_keeps_the_id_and_remove_removes() -> Result[Void]
+  within_users do |dir|
+    path = "#{dir}/webui-users.json"
+    ana = seeded("ana", "0")
+    bob = seeded("bob", "1")
+    try Users.save(path, [ana, bob])
+    changed = try Users.passwd(path, "ANA", "a new battery staple")
+    try Test.eq(changed.user_id, ana.user_id)
+    try Test.assert(changed.password_hash != ana.password_hash, "the hash was not replaced")
+    try Test.eq(try Users.load(path), [changed, bob])
+    try Users.remove(path, " Ana ")
+    Test.eq((try Users.load(path)).map { |u| u.username }, ["bob"])
+  end
+end
+
+def test_a_malformed_file_is_refused_and_never_overwritten() -> Result[Void]
+  within_users do |dir|
+    path = "#{dir}/webui-users.json"
+    try File.write_text(path, "{not json")
+    try Test.error?(Users.load(path))
+    try Test.error?(Users.add(path, "ana", "correct horse battery"))
+    try Test.eq(try File.read_text(path), "{not json")
+    record = "\"user_id\":\"123e4567-e89b-42d3-a456-426614174000\",\"password_hash\":\"scrypt$hash\""
+    for body in [
+      "{\"users\":[{\"username\":\"Ana\",#{record}}]}",
+      "{\"users\":[{\"username\":\"ana\",#{record}},{\"username\":\"ana\",#{record}}]}",
+      "{\"users\":[{\"username\":\"ana\",#{record}},{\"username\":\"bob\",#{record}}]}",
+      "{\"users\":[{\"username\":\"ana\",\"user_id\":\"nope\",\"password_hash\":\"scrypt$hash\"}]}",
+      "{\"users\":[{\"username\":\"ana\",\"password_hash\":\"scrypt$hash\"}]}",
+      "{\"users\":{}}",
+    ]
+      try File.write_text(path, body)
+      try Test.error?(Users.load(path))
+      try Test.eq(try File.read_text(path), body)
+    end
+
+    victim = "{\"users\":[{\"username\":\"ana\",#{record}}]}"
+    try File.write_text("#{dir}/victim.json", victim)
+    try Path.remove(path)
+    try File.symlink("#{dir}/victim.json", path)
+    try Test.error?(Users.load(path))
+    try Test.error?(Users.add(path, "bob", "correct horse battery"))
+    Test.eq(try File.read_text("#{dir}/victim.json"), victim)
+  end
+end
+
+def test_the_path_is_beside_the_config_file() -> Result[Void]
+  given = {"FINN_CONFIG": "/home/ana/.config/finn/config.json"}
+  try Test.eq(Users.path(->(n) { from_map(given, n) }), some("/home/ana/.config/finn/webui-users.json"))
+  xdg = {"XDG_CONFIG_HOME": "/xdg"}
+  try Test.eq(Users.path(->(n) { from_map(xdg, n) }), some("/xdg/finn/webui-users.json"))
+  try Test.eq(Users.path(->(n) { from_map({"FINN_CONFIG": "config.json"}, n) }), some("webui-users.json"))
+  Test.eq(Users.path(->(_) { error("not set") }), none)
+end
+
+private
+
+def within_users(body: Fn[String, Result[Void]]) -> Result[Void]
+  tmp = System.env("TMPDIR").unwrap_or("/tmp")
+  dir = "#{tmp}/agc-users-#{Random.int(0, 999999999)}"
+  try Dir.mkdir_private(dir)
+  result = body.call(dir)
+  _ = Path.remove(dir)
+  result
+end
+
+def seeded(username: String, number: String) -> Users.Account
+  Users.Account(
+    username: username,
+    user_id: "123e4567-e89b-42d3-a456-42661417400#{number}",
+    password_hash: "scrypt$seeded",
+  )
+end
+
+def from_map(values: Map[String, String], name: String) -> Result[String]
+  case values.get(name)
+    some(found) -> ok(found)
+    none -> error("not set")
+  end
+end
+
+def uuid?(text: String) -> Bool
+  parts = text.split("-")
+  return false if parts.size != 5
+  return false if parts.map { |part| part.size } != [8, 4, 4, 4, 12]
+
+  parts[2].start_with?("4") and "89ab".include?(parts[3].slice(0, 1))
+end

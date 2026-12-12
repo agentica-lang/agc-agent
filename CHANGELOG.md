@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- `finn user add|passwd|list|remove NAME` manages the users of the web UI login in `webui-users.json` beside the config file (mode 0600, written whole in one step; a broken file is refused, never overwritten): passwords are asked twice, hidden, and never an argument (`--password-stdin` reads the two lines from stdin, for scripts), kept only as scrypt hashes from the `password` package, with a random UUIDv4 `user_id` minted at creation; `list` prints the names only, sorted. The commands are offline: no server needs to run.
+
 - A call the provider fails inside its stream (`server_error`, `overloaded_error` and the like, on every wire) is tried again with the waits of a failed request, but only while nothing of its answer reached you: no text, thinking or tool call delta; a failure after output has streamed still ends the turn. The retry is configurable in the user's config file (`tries`, `retry_base_ms`, `retry_max_ms`, `retry_after_max_ms`) and by the variables `FINN_TRIES`, `FINN_RETRY_BASE_MS`, `FINN_RETRY_MAX_MS` and `FINN_RETRY_AFTER_MAX_MS` over it; `tries` 1 turns it off.
 
 - With `FINN_COMPAT_PASSWORD` set, the server also opens an opt-in listener compatible with the OpenCode app (`FINN_COMPAT_PORT`, default 4096; `FINN_COMPAT_HOST`): Basic auth with user `opencode` answers `GET /api/info`, the session, message, model, provider, agent, location, project and config reads, and OpenCode-shaped errors for the rest of `/api/*` for now; `FINN_COMPAT_CORS` adds allowed origins. Without the password nothing changes.
