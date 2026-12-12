@@ -29,6 +29,21 @@ def test_the_page_and_a_turn_over_the_cookie() -> Result[Void]
     # would ship an unterminated literal and a dead page.
     try Test.assert(page_text.include?("split(\"\\n\")"), "the served split is not a JS newline escape")
     try Test.assert(page_text.include?("indexOf(\"\\n\\n\")"), "the served frame separator is not a JS newline escape")
+    try Test.eq(page_text.split("indexOf(\"\\n\\n\")").size - 1, 2)
+    try Test.assert(
+      page_text.include?("d.command + \"\\n\" + d.output"),
+      "the served shell join is not a JS newline escape",
+    )
+
+    try Test.assert(page_text.include?("\"\\n\" : \"\""), "the served data join is not a JS newline escape")
+    try Test.assert(
+      page_text.include?("replaceAll(\"%3A\", \":\")"),
+      "the served approval path does not restore colons for child approvals",
+    )
+
+    for field in ["pending_approvals", "turn_from_event_id", "stop_reason", "\"allow\"", "\"deny\""]
+      try Test.assert(page_text.include?(field), "the page is missing #{field}")
+    end
 
     listed = try call(h, "GET", Protocol.SESSIONS_PATH, "", [xfp(), cookie(token)])
     try Test.eq(listed.status, 200)

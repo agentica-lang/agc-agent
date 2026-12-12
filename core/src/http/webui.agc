@@ -253,6 +253,8 @@ APP_BODY = <<~HTML
   let turnId = null;
   let streaming = false;
   let streamAbort = null;
+  let subscribedSession = null;
+  let sending = false;
   let textBlock = null;
   let thinkingBlock = null;
   const tools = new Map();
@@ -273,21 +275,25 @@ APP_BODY = <<~HTML
   function sessionPath(suffix) {
     return "/v1/sessions/" + encodeURIComponent(sessionId) + suffix;
   }
-  function scrollDown() {
-    if (scrollQueued) { return; }
+  function nearBottom() {
+    const box = $("messages");
+    return box.scrollHeight - box.scrollTop - box.clientHeight < 80;
+  }
+  function scrollDown(stick) {
+    if (!stick || scrollQueued) { return; }
     scrollQueued = true;
     requestAnimationFrame(() => {
       scrollQueued = false;
       const box = $("messages");
-      const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
-      if (nearBottom) { box.scrollTop = box.scrollHeight; }
+      box.scrollTop = box.scrollHeight;
     });
   }
   function addMessage(cls, text) {
+    const stick = nearBottom();
     const div = el("div", text);
     div.className = "msg " + cls;
     $("messages").appendChild(div);
-    scrollDown();
+    scrollDown(stick);
     return div;
   }
   function setRunning(on) {
@@ -323,19 +329,22 @@ APP_BODY = <<~HTML
       addMessage(m.role === "user" ? "user" : "assistant", m.text);
     }
   }
+  function stripControls(text) {
+    return text.replace(/[\\u0000-\\u001f\\u007f-\\u009f\\u061c\\u202a-\\u202e\\u2066-\\u2069]/g, "");
+  }
   function renderApproval(d) {
     if (approvalCards.has(d.approval_id)) { return; }
     const card = el("div");
     card.className = "approval";
     card.id = "approval-" + d.approval_id;
-    card.appendChild(el("div", d.tool + ": " + d.preview));
-    if (d.detail) { card.appendChild(el("pre", d.detail)); }
+    card.appendChild(el("div", d.tool + ": " + stripControls(d.preview)));
+    if (d.detail) { card.appendChild(el("pre", stripControls(d.detail))); }
     const allow = el("button", "Approve");
     allow.type = "button";
-    allow.addEventListener("click", () => answerApproval(d.approval_id, "allow"));
     const deny = el("button", "Deny");
     deny.type = "button";
-    deny.addEventListener("click", () => answerApproval(d.approval_id, "deny"));
+    allow.addEventListener("click", () => answerApproval(d.approval_id, "allow", [allow, deny]));
+    deny.addEventListener("click", () => answerApproval(d.approval_id, "deny", [allow, deny]));
     card.appendChild(allow);
     card.appendChild(deny);
     approvalCards.set(d.approval_id, card);
@@ -347,13 +356,23 @@ APP_BODY = <<~HTML
     card.querySelectorAll("button").forEach((button) => { button.disabled = true; });
     card.replaceChildren(el("div", "approval " + d.decision + " (" + d.source + ")"));
   }
-  async function answerApproval(approvalId, decision) {
-    const reply = await api(sessionPath("/approvals/" + encodeURIComponent(approvalId)), {
-      method: "POST",
-      headers: {"content-type": "application/json"},
-      body: JSON.stringify({decision: decision}),
-    });
+  async function answerApproval(approvalId, decision, buttons) {
+    buttons.forEach((button) => { button.disabled = true; });
+    const pathId = encodeURIComponent(approvalId).replaceAll("%3A", ":");
+    let reply;
+    try {
+      reply = await api(sessionPath("/approvals/" + pathId), {
+        method: "POST",
+        headers: {"content-type": "application/json"},
+        body: JSON.stringify({decision: decision}),
+      });
+    } catch (e) {
+      buttons.forEach((button) => { button.disabled = false; });
+      addMessage("error", "error: the approval was not answered: " + e.message);
+      return;
+    }
     if (!reply.ok) {
+      buttons.forEach((button) => { button.disabled = false; });
       addMessage("error", "error: the approval was not answered (" + reply.status + "): " + (await reply.text()));
     }
   }
@@ -367,6 +386,7 @@ APP_BODY = <<~HTML
     for (const t of d.todos) { box.appendChild(el("div", t.status + ": " + t.content)); }
   }
   function handleEvent(name, d) {
+    const stick = nearBottom();
     if (name === "turn_started") {
       turnId = d.turn_id;
       textBlock = null;
@@ -385,6 +405,8 @@ APP_BODY = <<~HTML
       }
       thinkingBlock.textContent += d.text;
     } else if (name === "tool_started") {
+      textBlock = null;
+      thinkingBlock = null;
       toolBlock(d);
     } else if (name === "tool_finished") {
       const div = tools.get(d.call_id);
@@ -414,7 +436,7 @@ APP_BODY = <<~HTML
     } else if (name === "todos") {
       renderTodos(d);
     }
-    scrollDown();
+    scrollDown(stick);
   }
   function handleFrame(frame) {
     let name = "";
@@ -435,8 +457,13 @@ APP_BODY = <<~HTML
     handleEvent(name, parsed);
   }
   async function subscribe() {
-    if (streaming || !sessionId) { return; }
+    if (!sessionId) { return; }
+    if (streaming && subscribedSession === sessionId) { return; }
+    // A stale stream for another session is superseded, not waited on: abort it and take over (its exit
+    // clears no flags this subscription owns — see the finally).
+    if (streaming) { stopStream(); }
     const mine = sessionId;
+    subscribedSession = mine;
     const mineAbort = new AbortController();
     streaming = true;
     streamAbort = mineAbort;
@@ -475,7 +502,7 @@ APP_BODY = <<~HTML
         streamAbort = null;
       }
     }
-    if (sessionId && !aborted) { setTimeout(subscribe, 1000); }
+    if (mine === sessionId && !aborted) { setTimeout(subscribe, 1000); }
   }
   function stopStream() {
     if (streamAbort) { streamAbort.abort(); }
@@ -489,9 +516,20 @@ APP_BODY = <<~HTML
     thinkingBlock = null;
     tools.clear();
     approvalCards.clear();
+    $("session-title").textContent = "";
+    $("messages").replaceChildren();
+    $("approvals").replaceChildren();
+    $("usage").textContent = "";
+    $("todos").replaceChildren();
+    setRunning(true);
+    $("stop").disabled = true;
     const reply = await api(sessionPath(""));
     if (generation !== openGeneration) { return; }
-    if (!reply.ok) { sessionId = null; return; }
+    if (!reply.ok) {
+      sessionId = null;
+      addMessage("error", "error: the session was not loaded (" + reply.status + ")");
+      return;
+    }
     const session = await reply.json();
     if (generation !== openGeneration) { return; }
     $("session-title").textContent = title || session.id;
@@ -506,6 +544,7 @@ APP_BODY = <<~HTML
     turnId = session.turn_id || null;
     lastEventId = turnId ? (session.turn_from_event_id ?? session.last_event_id) : session.last_event_id;
     setRunning(!!turnId);
+    $("messages").scrollTop = $("messages").scrollHeight;
     if (generation !== openGeneration) { return; }
     subscribe();
   }
@@ -549,9 +588,12 @@ APP_BODY = <<~HTML
   }
   async function sendMessage(event) {
     event.preventDefault();
-    if (!sessionId) { return; }
+    if (!sessionId || sending) { return; }
     const text = $("input").value;
     if (!text.trim()) { return; }
+    const mine = sessionId;
+    sending = true;
+    setRunning(true);
     let reply;
     try {
       reply = await api(sessionPath("/messages"), {
@@ -560,18 +602,25 @@ APP_BODY = <<~HTML
         body: JSON.stringify({text: text}),
       });
     } catch (e) {
+      sending = false;
+      if (mine !== sessionId) { return; }
+      setRunning(!!turnId);
       restoreText(text);
       addMessage("error", "error: the message may not have been sent: " + e.message);
       return;
     }
+    sending = false;
+    if (mine !== sessionId) { return; }
     if (!reply.ok) {
+      setRunning(!!turnId);
       restoreText(text);
       addMessage("error", "error: the message was not sent (" + reply.status + "): " + (await reply.text()));
       return;
     }
-    $("input").value = "";
+    if ($("input").value === text) { $("input").value = ""; }
     addMessage("user", text);
     const accepted = await reply.json();
+    if (mine !== sessionId) { return; }
     turnId = accepted.turn_id || turnId;
     setRunning(true);
     subscribe();
@@ -579,16 +628,33 @@ APP_BODY = <<~HTML
   async function stopTurn() {
     if (!sessionId) { return; }
     const body = turnId ? {turn_id: turnId} : {};
-    await api(sessionPath("/stop"), {
-      method: "POST",
-      headers: {"content-type": "application/json"},
-      body: JSON.stringify(body),
-    });
+    let reply;
+    try {
+      reply = await api(sessionPath("/stop"), {
+        method: "POST",
+        headers: {"content-type": "application/json"},
+        body: JSON.stringify(body),
+      });
+    } catch (e) {
+      addMessage("error", "error: the stop was not sent: " + e.message);
+      return;
+    }
+    if (!reply.ok) {
+      addMessage("error", "error: the stop was not sent (" + reply.status + "): " + (await reply.text()));
+      return;
+    }
+    const stopped = await reply.json().catch(() => ({}));
+    if (!stopped.stopped) { addMessage("stop", "the turn had already ended"); }
   }
   loadSessions();
   $("new-session").addEventListener("click", newSession);
   $("logout").addEventListener("click", async () => {
-    await fetch("/webui/logout", {method: "POST"});
+    try {
+      await fetch("/webui/logout", {method: "POST"});
+    } catch (e) {
+      addMessage("error", "error: logout was not sent: " + e.message);
+      return;
+    }
     location.reload();
   });
   $("composer").addEventListener("submit", sendMessage);
