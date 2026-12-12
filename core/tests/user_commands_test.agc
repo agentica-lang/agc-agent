@@ -97,6 +97,9 @@ def test_typed_line_escaped_terminators_still_end_or_cancel() -> Result[Void]
   try Test.eq(Users.read_typed_line(byte_source(bytes_of("a") + [27, 10])), ok("a"))
   try Test.error?(Users.read_typed_line(byte_source(bytes_of("a") + [27, 3])))
   try Test.error?(Users.read_typed_line(byte_source(bytes_of("a") + [27, 4])))
+  try Test.eq(Users.read_typed_line(byte_source(bytes_of("a") + [27, 91, 10])), ok("a"))
+  try Test.eq(Users.read_typed_line(byte_source(bytes_of("a") + [27, 79, 10])), ok("a"))
+  try Test.error?(Users.read_typed_line(byte_source(bytes_of("a") + [27, 91, 3])))
   Test.error?(Users.read_typed_line(byte_source(bytes_of("a") + [4])))
 end
 

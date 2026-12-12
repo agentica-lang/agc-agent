@@ -61,7 +61,14 @@ def test_add_refuses_duplicates_bad_names_and_bad_passwords() -> Result[Void]
     missing_passwd = Users.passwd(path, "bob", "correct horse battery")
     try Test.assert(not missing_passwd.ok? and missing_passwd.message.include?("bob"), missing_passwd.message)
     missing_remove = Users.remove(path, "bob")
-    Test.assert(not missing_remove.ok? and missing_remove.message.include?("bob"), missing_remove.message)
+    try Test.assert(not missing_remove.ok? and missing_remove.message.include?("bob"), missing_remove.message)
+    # A direct save onto a symlink is refused the same way, and its target is untouched.
+    intact = try File.read_text(path)
+    try File.write_text("#{dir}/target.json", intact)
+    try Path.remove(path)
+    try File.symlink("#{dir}/target.json", path)
+    try Test.error?(Users.save(path, [seeded("ana", "0")]))
+    Test.eq(try File.read_text("#{dir}/target.json"), intact)
   end
 end
 
@@ -109,6 +116,7 @@ def test_a_malformed_file_is_refused_and_never_overwritten() -> Result[Void]
       "\"password_hash\":\"scrypt$65536$8$2$not-base64!!$AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=\"",
     ].join("")
 
+    dup_in_record = "\"username\":\"ana\",\"username\":\"bob\"," + record
     salt = "AAECAwQFBgcICQoLDA0ODw=="
     key = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="
     key65 = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0+P0A="
@@ -134,6 +142,8 @@ def test_a_malformed_file_is_refused_and_never_overwritten() -> Result[Void]
       "{\"users\":[{\"username\":\"ana\\n\",#{record}}]}",
       "{\"users\":[{\"username\":\"an\\na\",#{record}}]}",
       "{\"users\":[{\"username\":\"ana\",#{record}}],\"users\":[]}",
+      "{\"users\":[{#{dup_in_record}}]}",
+      "{\"users\":[{\"username\":\"ana\",#{record}}],\"us\\u0065rs\":[]}",
     ]
       try File.write_text(path, body)
       try File.chmod(path, 0o600)
@@ -195,6 +205,39 @@ def test_load_refuses_an_oversized_file_and_too_many_users() -> Result[Void]
     too_many = Users.load(path)
     Test.assert(not too_many.ok? and too_many.message.include?("1024"), too_many.message)
   end
+end
+
+def test_save_refuses_a_path_under_a_regular_file() -> Result[Void]
+  within_users do |dir|
+    blocker = "#{dir}/blocker"
+    try File.write_text(blocker, "x")
+    path = "#{blocker}/webui-users.json"
+    failed = Users.save(path, [seeded("ana", "0")])
+    Test.assert(not failed.ok? and failed.message.include?(path), failed.message)
+  end
+end
+
+def test_snapshot_comparison_spots_each_changed_field() -> Result[Void]
+  base = Users.FileSnap(kind: "file", mode: 384, user_id: 1000, size_bytes: 42)
+  try Test.eq(Users.changed?(base, base), false)
+  try Test.eq(Users.changed?(base, Users.FileSnap(kind: "link", mode: 384, user_id: 1000, size_bytes: 42)), true)
+  try Test.eq(Users.changed?(base, Users.FileSnap(kind: "file", mode: 420, user_id: 1000, size_bytes: 42)), true)
+  try Test.eq(Users.changed?(base, Users.FileSnap(kind: "file", mode: 384, user_id: 999, size_bytes: 42)), true)
+  Test.eq(Users.changed?(base, Users.FileSnap(kind: "file", mode: 384, user_id: 1000, size_bytes: 43)), true)
+end
+
+def test_refusal_fails_closed_without_an_owner() -> Result[Void]
+  path = "/finn/webui-users.json"
+  try Test.eq(
+    Users.refusal(path, 384, 1000, none),
+    some("#{path} cannot be proved to belong to this user: its users are not used"),
+  )
+
+  try Test.eq(Users.refusal(path, 384, 1000, some(1000)), none)
+  by_other = Users.refusal(path, 384, 1000, some(999)).unwrap_or("")
+  try Test.assert(by_other.include?("another user"), by_other)
+  loose = Users.refusal(path, 420, 1000, some(1000)).unwrap_or("")
+  Test.assert(loose.include?("chmod 600"), loose)
 end
 
 private

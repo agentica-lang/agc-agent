@@ -33,6 +33,15 @@ struct StdinLines
   current: List[Int] = []
 end
 
+## What an lstat of the users file said, kept so the file can be checked again later (`load` after reading,
+## `save` before replacing) and a change refused.
+struct FileSnap
+  kind: String
+  mode: Int
+  user_id: Int
+  size_bytes: Int
+end
+
 ## Where the file is: beside the user's config file (`FINN_CONFIG`, else the default `config.json` when it is
 ## there), else in the default config folder, so a first `finn user add` works before any config file exists;
 ## none without a home folder.
@@ -64,29 +73,58 @@ end
 ## and owner are refused as `auth.json` is (`Auth.refusal`): anyone who can rewrite a hash must not be able to
 ## make it theirs, nor even read the hashes offline.
 def load(path: String) -> Result[List[Account]]
+  owner = Auth.owner(->(name) { System.env(name) })
   case File.lstat(path)
-    ok(info) -> load_found(path, info.kind, info.mode, info.user_id, info.size_bytes)
+    ok(info) -> load_found(path, snap_of(info), owner)
     error(e) if e.kind == "io.not_found" -> ok([])
     error(e) -> error("#{path}: #{e.message}", kind: e.kind)
   end
 end
 
+## Whether two snapshots of (presumably) the same file differ in kind, mode, owner or size.
+def changed?(before: FileSnap, now: FileSnap) -> Bool
+  differ = before.kind != now.kind or before.mode != now.mode
+  differ or before.user_id != now.user_id or before.size_bytes != now.size_bytes
+end
+
+# Why the users file at `path`, which is there, is not used or not overwritten, as for `auth.json`: others may
+# read it, or another user owns it, or `owner` (this process's, as `Auth.load` is given it) cannot be proved —
+# refused either way, never skipped.
+def refusal(path: String, mode: Int, user_id: Int, owner: Optional[Int]) -> Optional[String]
+  return some("#{path} may be read by others: its users are not used (chmod 600 #{path})") if mode % 64 != 0
+
+  for wanted in option_list(owner)
+    return some("#{path} belongs to another user: its users are not used") if wanted != user_id
+
+    return none
+  end
+
+  # No owner could be proved for this process: fail closed rather than skip the check.
+  some("#{path} cannot be proved to belong to this user: its users are not used")
+end
+
 ## Writes `accounts` to `path` whole: a new private (0600) temp file beside it, then one rename over it, so a
 ## reader sees the old file or the new one, never a part. An existing file is refused as `load` refuses it (not
-## a regular file, readable by others, another user's), and the records are validated as `load` validates them,
-## so `save` is never a way around the store's checks; a missing file is made new, private from the start.
+## a regular file, readable by others, another user's) and checked again the moment before the rename-over, and
+## the records are validated as `load` validates them, so `save` is never a way around the store's checks; a
+## missing file is made new, private from the start. Only a missing file (`io.not_found`) is made new: any
+## other lstat error (a path under a regular file, say) is an error naming the path, never an unchecked pass.
 def save(path: String, accounts: List[Account]) -> Result[Void]
   return error("no path for the users file") if path.empty?
 
+  owner = Auth.owner(->(name) { System.env(name) })
+  existing: Optional[FileSnap] = none
   case File.lstat(path)
     ok(info) ->
       return error("#{path}: not a regular file") if info.kind != "file"
 
-      for why in option_list(refusal(path, info.mode, info.user_id))
+      for why in option_list(refusal(path, info.mode, info.user_id, owner))
         return error(why)
       end
 
-    error(_) -> nil
+      existing = some(snap_of(info))
+    error(e) if e.kind == "io.not_found" -> nil
+    error(e) -> return error("#{path}: #{e.message}", kind: e.kind)
   end
 
   try validated(path, accounts)
@@ -96,7 +134,12 @@ def save(path: String, accounts: List[Account]) -> Result[Void]
   end
 
   temp = "#{path}.#{OpenSSL.Random.hex(8)}.tmp"
-  moved = written(temp, path, JSON.encode(UsersFile(users: accounts)))
+  write_result = written(temp, JSON.encode(UsersFile(users: accounts)))
+  moved = case write_result
+    ok(_) -> replace_checked(temp, path, existing)
+    error(e) -> error(e.message, kind: e.kind)
+  end
+
   if not moved.ok?
     _ = Path.remove(temp)
   end
@@ -490,18 +533,24 @@ def account_of(accounts: List[Account], username: String) -> Optional[Account]
   end
 end
 
-def load_found(path: String, kind: String, mode: Int, user_id: Int, size: Int) -> Result[List[Account]]
-  return error("#{path}: not a regular file") if kind != "file"
+def snap_of(info: File.Info) -> FileSnap
+  FileSnap(kind: info.kind, mode: info.mode, user_id: info.user_id, size_bytes: info.size_bytes)
+end
 
-  for why in option_list(refusal(path, mode, user_id))
+def load_found(path: String, snap: FileSnap, owner: Optional[Int]) -> Result[List[Account]]
+  return error("#{path}: not a regular file") if snap.kind != "file"
+
+  for why in option_list(refusal(path, snap.mode, snap.user_id, owner))
     return error(why)
   end
 
   # Refused by the size the lstat already gave, before the file is read whole into memory.
-  return error("#{path}: over the #{MAX_USERS_FILE_BYTES} byte limit of a users file") if size > MAX_USERS_FILE_BYTES
+  if snap.size_bytes > MAX_USERS_FILE_BYTES
+    return error("#{path}: over the #{MAX_USERS_FILE_BYTES} byte limit of a users file")
+  end
 
   case decoded(path)
-    ok(file) -> after_read(path, file, kind, mode, user_id, size)
+    ok(file) -> after_read(path, file, snap)
     error(e) -> error(e)
   end
 end
@@ -510,46 +559,22 @@ end
 # owner or size since the first lstat refuses the file. The stdlib offers no stat of an open handle
 # (`File.fstat` does not exist), so this narrows the check-then-read race without closing it: a swap away and
 # back between the two lstats — to a FIFO that stalls the read, then restored — is not caught.
-def after_read(
-  path: String,
-  file: UsersFile,
-  kind: String,
-  mode: Int,
-  user_id: Int,
-  size: Int,
-) -> Result[List[Account]]
+def after_read(path: String, file: UsersFile, snap: FileSnap) -> Result[List[Account]]
   case File.lstat(path)
-    ok(now) ->
-      if now.kind != kind or now.mode != mode or now.user_id != user_id or now.size_bytes != size
-        return error("#{path}: changed while it was being read: its users are not used")
-      end
+    ok(info) ->
+      return error("#{path}: changed while it was being read: its users are not used") if changed?(snap, snap_of(info))
 
       validated(path, file.users)
     error(e) -> error("#{path}: #{e.message}", kind: e.kind)
   end
 end
 
-# Why the users file at `path` (which is there) is not used, as for `auth.json`: others may read it, or another
-# user owns it, or this process's owner (`Auth.owner`) cannot be proved — refused either way, never skipped.
-def refusal(path: String, mode: Int, user_id: Int) -> Optional[String]
-  return some("#{path} may be read by others: its users are not used (chmod 600 #{path})") if mode % 64 != 0
-
-  for owner in option_list(Auth.owner(->(name) { System.env(name) }))
-    return some("#{path} belongs to another user: its users are not used") if owner != user_id
-
-    return none
-  end
-
-  # No owner could be proved for this process: fail closed rather than skip the check.
-  some("#{path} cannot be proved to belong to this user: its users are not used")
-end
-
 def decoded(path: String) -> Result[UsersFile]
   text = try File.read_text(path)
-  # Strict, so an unknown key is refused here instead of being silently stripped by the next save; but a
-  # duplicate key collapses (last wins) even then, so top-level duplicates are refused first. A decode error
-  # may quote the file (its hashes): only its place is said.
-  return error("#{path}: duplicate key in the users file") if duplicate_top_key?(text)
+  # Strict, so an unknown key is refused here instead of being silently stripped by the next save; but duplicate
+  # or escaped keys collapse (last wins) even then, so they are refused first (`duplicate_key?`). A decode
+  # error may quote the file (its hashes): only its place is said.
+  return error("#{path}: duplicate or escaped key in the users file") if duplicate_key?(text)
 
   case JSON.decode(text, UsersFile, true)
     ok(file) -> ok(file)
@@ -557,33 +582,52 @@ def decoded(path: String) -> Result[UsersFile]
   end
 end
 
-# Whether the top-level object of `text` names a key twice, in one linear scan (strings and escapes honored,
-# nesting skipped): the file is at most 1 MiB here, and its keys are the plain ones `save` writes — a duplicate
-# spelled with escapes (`"us\u0065rs"`) is the decode's business, not this scan's.
-def duplicate_top_key?(text: String) -> Bool
+# Whether `text` names a key twice within one object (at any depth: the top object and the account objects in
+# its array), or spells a key with an escape, in one linear scan (strings and escapes honored, nesting
+# tracked per object by depth): the file is at most 1 MiB here. An escaped key (`"us\u0065rs"`) is refused
+# rather than unescaped for comparison — `save` never writes one, so refusing it by name is clearer than
+# risking a spelling the decoder reads differently than this scan.
+def duplicate_key?(text: String) -> Bool
   bytes = text.bytes.to_a
-  keys: Set[String] = Set.new([])
+  scopes: Map[Int, Set[String]] = {}
   depth = 0
   index = 0
   while index < bytes.size
     byte = bytes[index]
     if byte == 34
       end_index = string_end(bytes, index)
-      if depth == 1 and key_ahead?(bytes, end_index)
+      if key_ahead?(bytes, end_index)
+        return true if escaped_key?(bytes, index, end_index)
+
         # Between two ASCII quotes of a valid UTF-8 text: the slice is itself valid UTF-8, and its items are
         # bytes of that text, so in 0..255 as `Bytes.from_list` requires.
         key = String.from_bytes(Bytes.from_list(bytes.drop(index + 1).take(end_index - index - 1)).unwrap!).unwrap!
-        return true if keys.include?(key)
+        seen = scopes.get(depth, Set.new([]))
+        return true if seen.include?(key)
 
-        keys = keys.add(key)
+        scopes = scopes.put(depth, seen.add(key))
       end
 
       index = end_index
-    elsif byte == 123 or byte == 91
+    elsif byte == 123
+      depth = depth + 1
+      scopes = scopes.put(depth, Set.new([]))
+    elsif byte == 91
       depth = depth + 1
     elsif byte == 125 or byte == 93
       depth = depth - 1
     end
+
+    index = index + 1
+  end
+
+  false
+end
+
+def escaped_key?(bytes: List[Int], start: Int, end_index: Int) -> Bool
+  index = start + 1
+  while index < end_index
+    return true if bytes[index] == 92
 
     index = index + 1
   end
@@ -722,8 +766,27 @@ def power_of_two?(value: Int) -> Bool
   rest == 1
 end
 
-def written(temp: String, path: String, text: String) -> Result[Void]
+def written(temp: String, text: String) -> Result[Void]
   try File.open(temp, "create_private") do |handle| File.write(handle, text) end
+  ok()
+end
+
+# The rename-over of `save`, with the file checked once more immediately before it: still the snapshot taken
+# at the start of the save (or still missing, when there was none), else an error and the temp is left for the
+# caller to remove. The window this leaves — a swap between this lstat and the rename — is the residual named
+# at `after_read`.
+def replace_checked(temp: String, path: String, expected: Optional[FileSnap]) -> Result[Void]
+  case File.lstat(path)
+    ok(info) ->
+      for snap in option_list(expected)
+        return error("#{path}: changed since it was checked: not overwritten") if changed?(snap, snap_of(info))
+      end
+
+      return error("#{path}: appeared since it was checked: not overwritten") if expected.none?
+    error(e) if e.kind == "io.not_found" -> nil
+    error(e) -> return error("#{path}: #{e.message}", kind: e.kind)
+  end
+
   Path.replace(temp, path)
 end
 
