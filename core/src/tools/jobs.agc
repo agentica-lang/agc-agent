@@ -4,6 +4,14 @@
 ## and stopping the actor (the server stops) kills every running job's process group. A job a restart finds recorded
 ## as running is `lost`, its output kept. A watcher task owns each process and tells the session through the `notify`
 ## of its start when it ends; the actor only records the end and settles the waiters.
+##
+## The end of a job is told exactly once across restarts, by a persisted flag: the record a watcher completes says
+## `notified: false` on disk, the wake marks it true, and a startup scan re-tells the `exited` ones still false (the
+## session wakes it through the notifier `Sessions.start` attaches, in a task of its own). The one window that can
+## repeat a note, never lose it, is a crash between the wake landing and the flag's write.
+##
+## A command that leaves its process group (`setsid`) escapes `kill`, a timeout and the cleanup at its leader's exit,
+## as it escapes a normal `bash` timeout: nothing can signal a group it is no longer in.
 
 import Actor from "std/actor"
 import Logger from "std/logger"
@@ -18,6 +26,17 @@ CHUNK_BYTES = 65536
 NOTE_LINES = 10
 NOTE_BYTES = 4000
 WAIT_CHUNK_MS = 5000
+## The grace the surviving members of a job's group get (a TERM, then the KILL) once its leader ended, before the
+## end is recorded: bounded, and the settle the completion waits for.
+GRACE_MS = 100
+## Tries of the watcher to record its end and to deliver its note, and the pause between them.
+NOTIFY_TRIES = 3
+RETRY_MS = 100
+## The completed records one session keeps resident (the oldest leave the index; their files stay, and `output`
+## still reads them), the jobs one `list` shows, and the command characters one list line shows.
+MAX_COMPLETED = 100
+LIST_MAX = 50
+COMMAND_MAX = 200
 
 NAME = "job"
 
@@ -31,21 +50,30 @@ end
 
 type Ref = Actor.Ref[Board, Msg]
 
-## Starts the jobs actor over `dir`, marking the jobs a previous run left `running` as lost (their output files stay).
+## Starts the jobs actor over `dir`, marking the jobs a previous run left `running` as lost (their output files stay)
+## and reserving the id of every `job-N` file found, meta or orphan output alike.
 def start(dir: String) -> Ref
   found = scan(dir)
   Actor.start(Actor.Behaviour(init: -> { found }, handle: &handled, terminate: some(&terminate)))
 end
 
-## The port of `ref` over `dir`, as a session's context carries it.
+## Gives the actor the notifier of a startup: `Fn[session, job id, text, Result]` wakes that session. Jobs found
+## `exited` and not yet notified are told again, in a task of the actor's own (a wake may load a session, which
+## must not hold the actor up), each once: a successful tell marks its record notified on disk.
+def attach(ref: Ref, notifier: Fn[String, String, String, Result[Void]]) -> Void
+  _ = Actor.cast(ref.address, Msg.Attach(notifier), CALL_MS)
+end
+
+## The port of `ref` over `dir`, as a session's context carries it. Every call checks its session id first: a bad
+## one is refused here, before any path is built from it.
 def handle(ref: Ref, dir: String) -> Spec.Jobs
   Spec.Jobs(
-    start: ->(s: Spec.JobStart) { start_job(ref, s) },
-    list: ->(session: String) { list_jobs(ref, session) },
+    start: ->(s: Spec.JobStart) { checked_start(ref, s) },
+    list: ->(session: String) { checked_list(ref, session) },
     output: ->(session: String, id: String, offset: Optional[Int]) { job_output(dir, session, id, offset) },
-    wait: ->(session: String, id: String, ms: Int) { wait_job(ref, dir, session, id, ms) },
-    kill: ->(session: String, id: String) { kill_job(ref, session, id) },
-    forget: ->(session: String) { forget(ref, session) },
+    wait: ->(session: String, id: String, ms: Int) { checked_wait(ref, dir, session, id, ms) },
+    kill: ->(session: String, id: String) { checked_kill(ref, session, id) },
+    forget: ->(session: String) { checked_forget(ref, session) },
     stop_all: -> { stop(ref) },
   )
 end
@@ -65,9 +93,14 @@ def job(ctx: Spec.Context, input: JSON.Value) -> Result[String]
   case args.action
     "list" ->
       listed = try jobs.list.call(session)
-      return ok("no background jobs") if listed.empty?
+      return ok("no background jobs") if listed.total == 0
 
-      ok(listed.map { |info| line(info, Time.now_ms) }.join("\n"))
+      text = listed.infos.map { |info| line(info, Time.now_ms) }.join("\n")
+      if listed.infos.size < listed.total
+        return ok("#{text}\n[showing the most recent #{listed.infos.size} of #{listed.total} jobs]")
+      end
+
+      ok(text)
     "output" -> jobs.output.call(session, try need_id(args), args.offset)
     "wait" ->
       timeout_ms = args.timeout_ms.unwrap_or(Shell.DEFAULT_TIMEOUT_MS)
@@ -95,6 +128,8 @@ struct Meta
   status: String
   started_ms: Int
   ended_ms: Int
+  notified: Bool = false
+  lost_ms: Int = 0
 end
 
 struct Record
@@ -105,21 +140,24 @@ struct Record
   state: String
   status: String
   ended_ms: Optional[Int] = none
+  lost_ms: Optional[Int] = none
   timeout_ms: Optional[Int] = none
+  notified: Bool = false
+  kill_requested: Bool = false
   process: Optional[Process] = none
   waiters: List[Waiter] = []
 end
 
 struct Waiter
   token: Int
-  channel: Channel[Spec.JobInfo]
+  channel: Channel[Result[Spec.JobInfo]]
 end
 
 ## What a `wait` registration answers with: the job if it already ended, else the channel its end comes on.
 struct Seat
   info: Optional[Spec.JobInfo] = none
   token: Int = 0
-  channel: Optional[Channel[Spec.JobInfo]] = none
+  channel: Optional[Channel[Result[Spec.JobInfo]]] = none
 end
 
 struct Waited
@@ -132,26 +170,37 @@ struct Watch
   session: String
   id: String
   process: Process
+  pid: Int
   out_path: String
   started_mono: Int
   timeout_ms: Optional[Int]
-  notify: Fn[String, String, Void]
+  notify: Fn[String, String, Result[Void]]
+end
+
+struct Replay
+  at: Address[Msg]
+  dir: String
+  records: List[Record]
+  notifier: Fn[String, String, String, Result[Void]]
 end
 
 struct Board
   dir: String
   jobs: Map[String, Record] = {}
   counters: Map[String, Int] = {}
+  totals: Map[String, Int] = {}
   next_waiter: Int = 0
 end
 
 enum Msg
   Start(Spec.JobStart, Actor.Reply[Result[String]])
-  List(String, Actor.Reply[Result[List[Spec.JobInfo]]])
+  List(String, Actor.Reply[Result[Spec.JobListing]])
   Take(String, String, Actor.Reply[Result[Seat]])
   Leave(String, String, Int)
   Kill(String, String, Actor.Reply[Result[String]])
-  Done(String, String, Waited)
+  Done(String, String, Waited, Actor.Reply[Result[Spec.JobInfo]])
+  Notified(String, String)
+  Attach(Fn[String, String, String, Result[Void]])
   Forget(String, Actor.Reply[Result[Void]])
 end
 
@@ -172,10 +221,13 @@ def handled(board: Board, msg: Msg) -> Actor.Step[Board]
       end
 
     Msg.Kill(session, id, reply) -> Actor.continue(killed(board, session, id, reply))
-    Msg.Done(session, id, waited) -> Actor.continue(done(board, session, id, waited))
-    Msg.Forget(session, reply) ->
-      Actor.reply(reply, ok())
-      Actor.continue(forgotten(board, session))
+    Msg.Done(session, id, waited, reply) -> Actor.continue(done(board, session, id, waited, reply))
+    Msg.Notified(session, id) -> Actor.continue(notified(board, session, id))
+    Msg.Attach(notifier) ->
+      inbox: Channel[Msg] = Actor.inbox
+      _ = Task.spawn(&replay, Replay(at: inbox.address, dir: board.dir, records: pending(board), notifier: notifier))
+      Actor.continue(board)
+    Msg.Forget(session, reply) -> Actor.continue(forgotten(board, session, reply))
   end
 end
 
@@ -191,6 +243,13 @@ def terminate(board: Board) -> Void
 end
 
 def started(board: Board, s: Spec.JobStart, reply: Actor.Reply[Result[String]]) -> Board
+  case check_session(s.session)
+    ok(_) -> nil
+    error(e) ->
+      Actor.reply(reply, error(e.message, kind: e.kind))
+      return board
+  end
+
   number = board.counters.get(s.session).unwrap_or(0) + 1
   counted = board.with(counters: board.counters.put(s.session, number))
   id = "job-#{number}"
@@ -218,7 +277,17 @@ def started(board: Board, s: Spec.JobStart, reply: Actor.Reply[Result[String]]) 
         process: some(process),
       )
 
-      write_meta(session_dir, info_of(record))
+      # The record lands on disk before the watcher exists: a job whose meta cannot be written is killed here,
+      # never left running untracked (a restart would neither list nor kill it).
+      case write_meta(session_dir, record)
+        ok(_) -> nil
+        error(e) ->
+          _ = Process.signal_group(process, System.Signal.Kill)
+          Process.close(process)
+          Actor.reply(reply, error("cannot record the background job: #{e.message}"))
+          return counted
+      end
+
       inbox: Channel[Msg] = Actor.inbox
       _ = Task.spawn_owning(
         &watch,
@@ -227,6 +296,7 @@ def started(board: Board, s: Spec.JobStart, reply: Actor.Reply[Result[String]]) 
           session: s.session,
           id: id,
           process: process,
+          pid: Process.pid(process).unwrap_or(0),
           out_path: out_path,
           started_mono: Time.monotonic_ms,
           timeout_ms: s.timeout_ms,
@@ -235,7 +305,10 @@ def started(board: Board, s: Spec.JobStart, reply: Actor.Reply[Result[String]]) 
       )
 
       Actor.reply(reply, ok(id))
-      counted.with(jobs: counted.jobs.put(key_of(s.session, id), record))
+      counted.with(
+        jobs: counted.jobs.put(key_of(s.session, id), record),
+        totals: counted.totals.put(s.session, counted.totals.get(s.session).unwrap_or(0) + 1),
+      )
     error(e) ->
       Actor.reply(reply, error("cannot start the background job: #{e.message}"))
       counted
@@ -251,7 +324,7 @@ def taken(board: Board, session: String, id: String, reply: Actor.Reply[Result[S
       end
 
       token = board.next_waiter + 1
-      channel: Channel[Spec.JobInfo] = Channel.new(1)
+      channel: Channel[Result[Spec.JobInfo]] = Channel.new(1)
       waiting = record.waiters.push(Waiter(token: token, channel: channel))
       Actor.reply(reply, ok(Seat(token: token, channel: some(channel))))
       board.with(jobs: board.jobs.put(key_of(session, id), record.with(waiters: waiting)), next_waiter: token)
@@ -271,65 +344,170 @@ def killed(board: Board, session: String, id: String, reply: Actor.Reply[Result[
 
       kill_group(record)
       Actor.reply(reply, ok("killed job #{id}; its process group is ending"))
-      board
+      board.with(jobs: board.jobs.put(key_of(session, id), record.with(kill_requested: true)))
     error(e) ->
       Actor.reply(reply, error(e.message, kind: e.kind))
       board
   end
 end
 
-def done(board: Board, session: String, id: String, waited: Waited) -> Board
+## Records the end of a job: exited, persisted unnotified first (so a crash before the wake is re-told at the next
+## startup), then the waiters settle and the watcher is answered with the info its note is built from.
+def done(board: Board, session: String, id: String, waited: Waited, reply: Actor.Reply[Result[Spec.JobInfo]]) -> Board
   case board.jobs.get(key_of(session, id))
     some(record) ->
       ended = record.with(
         state: "exited",
-        status: status_text(waited.code, waited.timed_out, record.timeout_ms),
+        status: status_text(waited.code, waited.timed_out, record.timeout_ms, record.kill_requested),
         ended_ms: some(Time.now_ms),
         process: none,
         waiters: [],
       )
 
+      logged(write_meta("#{board.dir}/#{session}", ended), "record the end of job #{id}")
       info = info_of(ended)
       for waiter in record.waiters
-        _ = waiter.channel.send(info, 0)
+        _ = waiter.channel.send(ok(info), 0)
         waiter.channel.close
       end
 
-      write_meta("#{board.dir}/#{session}", info)
-      board.with(jobs: board.jobs.put(key_of(session, id), ended))
+      Actor.reply(reply, ok(info))
+      evict(board.with(jobs: board.jobs.put(key_of(session, id), ended)), session)
+    none ->
+      Actor.reply(reply, error("no such job #{id}"))
+      board
+  end
+end
+
+def notified(board: Board, session: String, id: String) -> Board
+  case board.jobs.get(key_of(session, id))
+    some(record) ->
+      told = record.with(notified: true)
+      logged(write_meta("#{board.dir}/#{session}", told), "mark job #{id} notified")
+      board.with(jobs: board.jobs.put(key_of(session, id), told))
     none -> board
   end
 end
 
-def forgotten(board: Board, session: String) -> Board
-  jobs: Map[String, Record] = {}
+## Forgets a session's jobs: settles their waiters with an error (a `wait` on a forgotten job fails rather than
+## hanging or reporting an end that never came), kills what runs, removes their files, and only then replies — the
+## reply carries the removal's error when there is one. A session with no jobs folder is already forgotten.
+def forgotten(board: Board, session: String, reply: Actor.Reply[Result[Void]]) -> Board
+  kept: Map[String, Record] = {}
   for key in board.jobs.keys
     record = board.jobs.get(key).unwrap!
     if record.session != session
-      jobs = jobs.put(key, record)
+      kept = kept.put(key, record)
     else
       kill_group(record)
+      for waiter in record.waiters
+        _ = waiter.channel.send(error("job #{record.id} was forgotten with its session"), 0)
+        waiter.channel.close
+      end
     end
   end
 
-  _ = Path.remove("#{board.dir}/#{session}", CALL_MS)
-  board.with(jobs: jobs)
+  removed = Path.remove("#{board.dir}/#{session}", CALL_MS)
+  forgotten_ok = case removed
+    ok(_) -> ok()
+    error(e) if e.kind == "io.not_found" -> ok()
+    error(e) -> error(e.message, kind: e.kind)
+  end
+
+  Actor.reply(reply, forgotten_ok)
+  board.with(jobs: kept, totals: without(board.totals, session), counters: without(board.counters, session))
 end
 
-## The watcher: owns the process, enforces the time limit the start gave (killing the group), records the end with
-## the actor, then tells the session. A cast the stopped actor refuses tells nobody: the server is going away.
+def without(map: Map[String, Int], key: String) -> Map[String, Int]
+  kept: Map[String, Int] = {}
+  for name in map.keys
+    if name != key
+      kept = kept.put(name, map.get(name).unwrap!)
+    end
+  end
+
+  kept
+end
+
+## The watcher: owns the process, enforces the time limit the start gave (killing the group), cleans up whatever
+## the group still holds once the leader ended, records the end with the actor, then tells the session. A record
+## the stopped actor refuses leaves the job unnotified on disk, for the next startup to settle.
 def watch(w: Watch) -> Void
   deadline = w.timeout_ms.map { |ms| w.started_mono + ms }
   waited = awaited(w.process, deadline)
+  cleanup_group(w.process, w.pid)
   Process.close(w.process)
-  told = Actor.cast(w.at, Msg.Done(w.session, w.id, waited), CALL_MS)
-  return if not told.ok?
-
-  status = status_text(waited.code, waited.timed_out, w.timeout_ms)
-  ran = span(Time.monotonic_ms - w.started_mono)
-  tail = last_lines(w.out_path)
-  w.notify.call(w.id, "[background job #{w.id} finished] #{status} after #{ran}\nLast output:\n#{tail}")
+  for info in option_list(record_done(w, waited))
+    note = note_text(w.id, info, last_lines(w.out_path))
+    if notify_tries(w, note)
+      _ = Actor.cast(w.at, Msg.Notified(w.session, w.id), CALL_MS)
+    end
+  end
 end
+
+## TERM the group, a bounded grace, then KILL: the leader's exit does not end what it backgrounded, and the handle
+## is released (and its group unaddressable) right after this. Once the leader is reaped the handle no longer
+## signals its group, so the group is also signalled by its id (the captured leader pid) with `kill`.
+def cleanup_group(process: Process, pid: Int) -> Void
+  _ = Process.signal_group(process, System.Signal.Term)
+  signal_pgid(pid, "TERM")
+  Task.sleep(GRACE_MS)
+  _ = Process.signal_group(process, System.Signal.Kill)
+  signal_pgid(pid, "KILL")
+end
+
+def signal_pgid(pid: Int, signal: String) -> Void
+  return if pid < 1
+
+  case Process.spawn("/usr/bin/env", ["kill", "-#{signal}", "-#{pid}"])
+    ok(kill) -> _ = Process.wait(kill, 5000)
+    error(_) -> nil
+  end
+end
+
+## Replies with the recorded info, retrying only a call that timed out (the actor busy): a stopped actor answers
+## at once and forever, and retrying it would only outlive the server that is stopping.
+def record_done(w: Watch, waited: Waited) -> Optional[Spec.JobInfo]
+  for _try in 1..NOTIFY_TRIES
+    called: Result[Result[Spec.JobInfo]] = Actor.call(w.at, CALL_MS) do |reply|
+      Msg.Done(w.session, w.id, waited, reply)
+    end
+
+    case called
+      ok(ok(info)) -> return some(info)
+      ok(error(_)) -> return none
+      error(e) if e.kind == "channel.timeout" -> Task.sleep(RETRY_MS)
+      error(_) -> return none
+    end
+  end
+
+  none
+end
+
+def notify_tries(w: Watch, note: String) -> Bool
+  for _try in 1..NOTIFY_TRIES
+    case w.notify.call(w.id, note)
+      ok(_) -> return true
+      error(_) -> Task.sleep(RETRY_MS)
+    end
+  end
+
+  false
+end
+
+## The startup replay of `attach`: tells each job that ended unnotified, marks the told ones, and leaves the rest
+## for the next startup. Runs in its own task, never in the actor.
+def replay(r: Replay) -> Void
+  for record in r.records
+    note = note_text(record.id, info_of(record), last_lines("#{r.dir}/#{record.session}/#{record.id}.out"))
+    case r.notifier.call(record.session, record.id, note)
+      ok(_) -> _ = Actor.cast(r.at, Msg.Notified(record.session, record.id), CALL_MS)
+      error(e) -> Logger.warning("job #{record.id} of #{record.session} is still unnotified: #{e.message}")
+    end
+  end
+end
+
+def pending(board: Board) -> List[Record] = records(board).select { |r| r.state == "exited" and not r.notified }
 
 def awaited(process: Process, deadline: Optional[Int]) -> Waited
   timed_out = false
@@ -368,9 +546,34 @@ def kill_group(record: Record) -> Void
   end
 end
 
+def checked_start(ref: Ref, s: Spec.JobStart) -> Result[String]
+  try check_session(s.session)
+  start_job(ref, s)
+end
+
+def checked_list(ref: Ref, session: String) -> Result[Spec.JobListing]
+  try check_session(session)
+  list_jobs(ref, session)
+end
+
+def checked_wait(ref: Ref, dir: String, session: String, id: String, ms: Int) -> Result[String]
+  try check_session(session)
+  wait_job(ref, dir, session, id, ms)
+end
+
+def checked_kill(ref: Ref, session: String, id: String) -> Result[String]
+  try check_session(session)
+  kill_job(ref, session, id)
+end
+
+def checked_forget(ref: Ref, session: String) -> Result[Void]
+  try check_session(session)
+  forget(ref, session)
+end
+
 def start_job(ref: Ref, s: Spec.JobStart) -> Result[String] = asked(ref) do |reply| Msg.Start(s, reply) end
 
-def list_jobs(ref: Ref, session: String) -> Result[List[Spec.JobInfo]]
+def list_jobs(ref: Ref, session: String) -> Result[Spec.JobListing]
   asked(ref) do |reply| Msg.List(session, reply) end
 end
 
@@ -378,9 +581,7 @@ def kill_job(ref: Ref, session: String, id: String) -> Result[String]
   asked(ref) do |reply| Msg.Kill(session, id, reply) end
 end
 
-def forget(ref: Ref, session: String) -> Void
-  _ = asked(ref) do |reply| Msg.Forget(session, reply) end
-end
+def forget(ref: Ref, session: String) -> Result[Void] = asked(ref) do |reply| Msg.Forget(session, reply) end
 
 def wait_job(ref: Ref, dir: String, session: String, id: String, timeout_ms: Int) -> Result[String]
   seat = try asked(ref) do |reply| Msg.Take(session, id, reply) end
@@ -390,7 +591,8 @@ def wait_job(ref: Ref, dir: String, session: String, id: String, timeout_ms: Int
 
   channel = seat.channel.unwrap!
   case channel.recv(timeout_ms)
-    ok(info) -> ok(finished_text(dir, session, info))
+    ok(ok(info)) -> ok(finished_text(dir, session, info))
+    ok(error(e)) -> error(e.message, kind: e.kind)
     error(_) ->
       _ = Actor.cast(ref.address, Msg.Leave(session, id, seat.token), CALL_MS)
       ok("job #{id} is still running after #{span(timeout_ms)} (the wait timed out); it keeps running")
@@ -406,11 +608,8 @@ def asked[T](ref: Ref, make: Fn[Actor.Reply[Result[T]], Msg]) -> Result[T]
 end
 
 def job_output(dir: String, session: String, id: String, offset: Optional[Int]) -> Result[String]
+  try check_session(session)
   return error("invalid job id #{id.inspect}") if not valid_id?(id)
-
-  if session.include?("/") or session.include?("\\") or session == ".."
-    return error("invalid session #{session.inspect}")
-  end
 
   path = "#{dir}/#{session}/#{id}.out"
   size = 0
@@ -474,25 +673,50 @@ end
 def scan(dir: String) -> Board
   jobs: Map[String, Record] = {}
   counters: Map[String, Int] = {}
+  totals: Map[String, Int] = {}
   for session in names(dir)
+    next if not valid_session?(session)
+
     for name in names("#{dir}/#{session}")
-      next if not name.end_with?(".json")
+      for number in option_list(reserved_number(name))
+        counters = counters.put(session, highest(counters.get(session).unwrap_or(0), number))
+      end
+
+      next if not name.end_with?(".json") or name.end_with?(".json.tmp")
 
       id = name.slice(0, name.length - 5)
+      next if not valid_id?(id)
+
       for record in option_list(read_meta("#{dir}/#{session}", session, id))
         kept = record
         if record.state == "running"
-          kept = record.with(state: "lost", status: "lost when the server restarted")
-          write_meta("#{dir}/#{session}", info_of(kept))
+          kept = record.with(state: "lost", status: "lost when the server restarted", lost_ms: some(Time.now_ms))
+          logged(write_meta("#{dir}/#{session}", kept), "mark job #{id} lost")
         end
 
         jobs = jobs.put(key_of(session, id), kept)
-        counters = counters.put(session, number_of(id, counters.get(session).unwrap_or(0)))
+        totals = totals.put(session, totals.get(session).unwrap_or(0) + 1)
       end
     end
   end
 
-  Board(dir: dir, jobs: jobs, counters: counters)
+  evict_all(Board(dir: dir, jobs: jobs, counters: counters, totals: totals))
+end
+
+## The number a `job-N` file name reserves, its meta, output or half-written meta alike; none for any other name.
+def reserved_number(name: String) -> Optional[Int]
+  stem = name
+  if name.end_with?(".json.tmp")
+    stem = name.slice(0, name.length - 9)
+  elsif name.end_with?(".json")
+    stem = name.slice(0, name.length - 5)
+  elsif name.end_with?(".out")
+    stem = name.slice(0, name.length - 4)
+  end
+
+  return none if not valid_id?(stem)
+
+  some(number_of(stem, 0))
 end
 
 def names(dir: String) -> List[String]
@@ -502,6 +726,8 @@ def names(dir: String) -> List[String]
   end
 end
 
+## The record `id.json` holds, only when the record it holds is that job: a meta naming another id (a planted or
+## corrupted file) loads nothing and is never written back under the name it arrived with.
 def read_meta(session_dir: String, session: String, id: String) -> Optional[Record]
   text = ""
   case File.read_text("#{session_dir}/#{id}.json", CALL_MS)
@@ -521,7 +747,7 @@ def read_meta(session_dir: String, session: String, id: String) -> Optional[Reco
   end
 
   for found in option_list(meta)
-    return some(record_of(found, session))
+    return some(record_of(found, session)) if found.id == id
   end
 
   none
@@ -536,33 +762,38 @@ def record_of(meta: Meta, session: String) -> Record
     state: meta.state,
     status: meta.status,
     ended_ms: ended_of(meta),
+    lost_ms: lost_of(meta),
+    notified: meta.notified,
   )
 end
 
-def write_meta(session_dir: String, info: Spec.JobInfo) -> Void
-  path = "#{session_dir}/#{info.id}.json"
+def write_meta(session_dir: String, record: Record) -> Result[Void]
+  path = "#{session_dir}/#{record.id}.json"
   meta = Meta(
-    id: info.id,
-    command: info.command,
-    state: info.state,
-    status: info.status,
-    started_ms: info.started_ms,
-    ended_ms: info.ended_ms.unwrap_or(0),
+    id: record.id,
+    command: record.command,
+    state: record.state,
+    status: record.status,
+    started_ms: record.started_ms,
+    ended_ms: record.ended_ms.unwrap_or(0),
+    notified: record.notified,
+    lost_ms: record.lost_ms.unwrap_or(0),
   )
 
-  written = case File.write_text("#{path}.tmp", JSON.encode(JSON.from(meta)), CALL_MS)
-    ok(_) -> ok()
-    error(e) -> error(e.message, kind: e.kind)
+  try File.write_text("#{path}.tmp", JSON.encode(JSON.from(meta)), CALL_MS)
+  replaced = Path.replace("#{path}.tmp", path, CALL_MS)
+  if not replaced.ok?
+    _ = Path.remove("#{path}.tmp", CALL_MS)
   end
 
-  case written
-    ok(_) ->
-      case Path.rename("#{path}.tmp", path, CALL_MS)
-        ok(_) -> nil
-        error(e) -> Logger.warning("cannot write #{path}: #{e.message}")
-      end
+  try replaced
+  ok()
+end
 
-    error(e) -> Logger.warning("cannot write #{path}: #{e.message}")
+def logged(result: Result[Void], what: String) -> Void
+  case result
+    ok(_) -> nil
+    error(e) -> Logger.warning("cannot #{what}: #{e.message}")
   end
 end
 
@@ -574,8 +805,53 @@ def ensure_dir(path: String) -> Result[Void]
   end
 end
 
-def listed(board: Board, session: String) -> List[Spec.JobInfo]
-  records(board).select { |r| r.session == session }.map { |r| info_of(r) }.sort_by { |info| info.started_ms }
+## The most recent jobs of a session (at most `LIST_MAX`, oldest first as read), with the session's total.
+def listed(board: Board, session: String) -> Spec.JobListing
+  all = records(board).select { |r| r.session == session }.map { |r| info_of(r) }.sort_by { |info| info.started_ms }
+  recent = all
+  if all.size > LIST_MAX
+    recent = all.drop(all.size - LIST_MAX)
+  end
+
+  Spec.JobListing(infos: recent, total: board.totals.get(session).unwrap_or(all.size))
+end
+
+## Drops the oldest completed records of `session` past `MAX_COMPLETED` from the index. Their meta and output files
+## stay on disk; `output` reads a job's file whether the index still holds it or not.
+def evict(board: Board, session: String) -> Board
+  completed = records(board)
+    .select { |r| r.session == session and r.state != "running" }
+    .sort_by { |r| r.ended_ms.unwrap_or(r.lost_ms.unwrap_or(r.started_ms)) }
+
+  excess = completed.size - MAX_COMPLETED
+  return board if excess < 1
+
+  jobs = board.jobs
+  for record in completed.take(excess)
+    jobs = without_record(jobs, key_of(session, record.id))
+  end
+
+  board.with(jobs: jobs)
+end
+
+def evict_all(board: Board) -> Board
+  kept = board
+  for session in board.totals.keys
+    kept = evict(kept, session)
+  end
+
+  kept
+end
+
+def without_record(jobs: Map[String, Record], key: String) -> Map[String, Record]
+  kept: Map[String, Record] = {}
+  for name in jobs.keys
+    if name != key
+      kept = kept.put(name, jobs.get(name).unwrap!)
+    end
+  end
+
+  kept
 end
 
 def records(board: Board) -> List[Record] = board.jobs.keys.map { |key| board.jobs.get(key).unwrap! }
@@ -595,6 +871,7 @@ def info_of(record: Record) -> Spec.JobInfo
     status: record.status,
     started_ms: record.started_ms,
     ended_ms: record.ended_ms,
+    lost_ms: record.lost_ms,
   )
 end
 
@@ -604,9 +881,14 @@ def line(info: Spec.JobInfo, now_ms: Int) -> String
     status = " (#{info.status})"
   end
 
-  ended = info.ended_ms.unwrap_or(now_ms)
+  ended = info.ended_ms.unwrap_or(info.lost_ms.unwrap_or(now_ms))
+  command = info.command
+  if command.length > COMMAND_MAX
+    command = "#{command.slice(0, COMMAND_MAX)}... [command truncated]"
+  end
+
   (
-    "#{info.id} #{info.state}#{status} started #{clock(info.started_ms)} ran #{span(ended - info.started_ms)}: #{info.command}"
+    "#{info.id} #{info.state}#{status} started #{clock(info.started_ms)} ran #{span(ended - info.started_ms)}: #{command}"
   )
 end
 
@@ -614,6 +896,11 @@ def finished_text(dir: String, session: String, info: Spec.JobInfo) -> String
   head = line(info, Time.now_ms)
   tail = last_lines("#{dir}/#{session}/#{info.id}.out")
   "#{head}\n#{tail}"
+end
+
+def note_text(id: String, info: Spec.JobInfo, tail: String) -> String
+  ended = info.ended_ms.unwrap_or(info.lost_ms.unwrap_or(info.started_ms))
+  "[background job #{id} finished] #{info.status} after #{span(ended - info.started_ms)}\nLast output:\n#{tail}"
 end
 
 def last_lines(path: String) -> String
@@ -644,15 +931,8 @@ def last_lines(path: String) -> String
   lines.drop(from).join("\n")
 end
 
-def ended_of(meta: Meta) -> Optional[Int]
-  if meta.ended_ms > 0
-    some(meta.ended_ms)
-  else
-    none
-  end
-end
-
-def status_text(code: Int, timed_out: Bool, timeout_ms: Optional[Int]) -> String
+## A job reads `killed` only when a kill was asked for (or its time limit killed it); a voluntary exit 137 is an exit.
+def status_text(code: Int, timed_out: Bool, timeout_ms: Optional[Int], kill_requested: Bool) -> String
   if timed_out
     for ms in option_list(timeout_ms)
       return "timed out after #{span(ms)} and was killed"
@@ -661,7 +941,7 @@ def status_text(code: Int, timed_out: Bool, timeout_ms: Optional[Int]) -> String
     return "timed out and was killed"
   end
 
-  return "killed" if code == 137 or code == -9
+  return "killed" if kill_requested and (code == 137 or code == -9)
 
   "exit #{code}"
 end
@@ -671,6 +951,23 @@ def need_id(args: JobArgs) -> Result[String]
     some(id) -> ok(id)
     none -> error("an action on one job needs its `id`")
   end
+end
+
+def check_session(session: String) -> Result[Void]
+  if valid_session?(session)
+    ok()
+  else
+    error("invalid session id #{session.inspect}")
+  end
+end
+
+## A session id names one folder under the jobs root: minted ids are `s<N>-<hex>`, and nothing with a separator,
+## a dot path or any other character may ever build a path.
+def valid_session?(session: String) -> Bool
+  return false if session.empty? or session == "." or session == ".."
+
+  allowed = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_."
+  session.split("").all? { |c| allowed.include?(c) }
 end
 
 def valid_id?(id: String) -> Bool
@@ -688,6 +985,30 @@ def number_of(id: String, at_least: Int) -> Int
     number
   else
     at_least
+  end
+end
+
+def highest(one: Int, other: Int) -> Int
+  if one > other
+    one
+  else
+    other
+  end
+end
+
+def ended_of(meta: Meta) -> Optional[Int]
+  if meta.ended_ms > 0
+    some(meta.ended_ms)
+  else
+    none
+  end
+end
+
+def lost_of(meta: Meta) -> Optional[Int]
+  if meta.lost_ms > 0
+    some(meta.lost_ms)
+  else
+    none
   end
 end
 

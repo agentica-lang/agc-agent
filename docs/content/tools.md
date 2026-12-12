@@ -37,7 +37,9 @@ A `bash` call with `background: true` answers at once with a job id: the command
 
 Its output (stdout and stderr together) goes to a file in the state folder, one per job, and the `job` tool reads it: `output` gives the tail, or only the new part from the byte offset a previous call answered with.
 
-`job` also lists the session's jobs (id, command, state, start and run time), waits for one to end (at most `timeout_ms`, with the same limits as a normal `bash` call; timing out leaves it running) and kills one's whole process group, children included.
+`job` also lists the session's jobs (id, command, state, start and run time; at most the 50 most recent, with the total, and long commands truncated), waits for one to end (at most `timeout_ms`, with the same limits as a normal `bash` call; timing out leaves it running) and kills one's whole process group, children included.
+
+A command that starts its own session (`setsid`) escapes `kill`, a timeout and the cleanup when its leader ends, as it escapes a normal `bash` timeout.
 
 When a job ends, the session gets a note with its exit status, run time and last output lines: it starts a new turn when the agent is idle, and joins the running turn before its next step otherwise.
 

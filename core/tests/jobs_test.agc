@@ -5,6 +5,8 @@
 
 import Protocol from "pkg/protocol/protocol"
 import Jobs from "../src/tools/jobs"
+import Core from "../src/core"
+import Spec from "../src/tools/spec"
 import Tools from "../src/tools/tools"
 import H from "support/harness"
 
@@ -13,6 +15,8 @@ struct Setup
   root: String
   ctx: Tools.Context
   ref: Jobs.Ref
+  ## The test process's task count right after setup: the watcher tasks of its jobs must be gone by `done`.
+  tasks: Int
 end
 
 def fake_env(name: String) -> Result[String]
@@ -31,12 +35,50 @@ def setup() -> Result[Setup]
   try Dir.mkdir(root)
   dir = "#{base}/jobs"
   ref = Jobs.start(dir)
-  ctx = (try Tools.context(root, &fake_env, false)).with(session: some("s-jobtest"), jobs: some(Jobs.handle(ref, dir)))
-  ok(Setup(base: base, root: root, ctx: ctx, ref: ref))
+  ctx = (try Tools.context(root, &fake_env, false)).with(
+    session: some("s-jobtest"),
+    jobs: some(Jobs.handle(ref, dir)),
+    host: some(fake_host()),
+  )
+
+  ok(Setup(base: base, root: root, ctx: ctx, ref: ref, tasks: Task.pending_count()))
+end
+
+# A host that takes every wake: the watcher of a unit job delivers its note at once and marks itself notified.
+def fake_host() -> Spec.Host
+  Spec.Host(
+    create: ->(_child: Spec.NewChild) { error("test sessions have no children") },
+    send: ->(_id: String, _text: String) { ok(Protocol.MessageAccepted(turn_id: "test")) },
+    stop: ->(_id: String) { error("test sessions have no children") },
+    delete: ->(_id: String) { error("test sessions have no children") },
+    snapshot: ->(_id: String) { error("test sessions have no snapshot") },
+    watch: ->(_id: String, _names: List[String], _handler: Fn[Spec.Seen, Void]) {
+      error("test sessions watch nothing")
+    },
+    retained: -> { ok([]) },
+    wake: some(->(_id: String, _text: String, _source: String) { ok(Protocol.MessageAccepted(turn_id: "test")) }),
+  )
 end
 
 def done(s: Setup) -> Result[Void]
+  # A watcher finishes a beat after its record settles (its note, then its end); poll the task count (with a
+  # round trip to the actor between checks, which lets the watcher run) until the setup's own tasks are all that
+  # remain, and only then stop the actor.
+  handle = Jobs.handle(s.ref, "#{s.base}/jobs")
+  for _try in 1..50000
+    if Task.pending_count() <= s.tasks
+      Jobs.stop(s.ref)
+      return done_remove(s)
+    end
+
+    _ = handle.list.call("s-jobtest")
+  end
+
   Jobs.stop(s.ref)
+  done_remove(s)
+end
+
+def done_remove(s: Setup) -> Result[Void]
   _ = Path.remove(s.base)
   ok()
 end
@@ -161,6 +203,8 @@ def test_a_background_call_needs_no_normal_timeout() -> Result[Void]
   try Test.assert(not started.is_error, started.text)
   try Test.assert(started.text.include?("time limit of 700000"), started.text)
   _ = run(s, "job", "{\"action\": \"kill\", \"id\": \"job-1\"}")
+  ended = run(s, "job", "{\"action\": \"wait\", \"id\": \"job-1\", \"timeout_ms\": 5000}")
+  try Test.assert(ended.text.include?("(killed)"), ended.text)
 
   bare = Tools.run(s.ctx.with(jobs: none), "bash", JSON.parse("{\"command\": \"true\", \"background\": true}").unwrap!)
   try Test.assert(bare.is_error and bare.text.include?("not available"), bare.text)
@@ -183,8 +227,9 @@ def test_a_restart_lists_the_previous_jobs_as_lost() -> Result[Void]
   restarted = Jobs.start("#{s.base}/jobs")
   handle = Jobs.handle(restarted, "#{s.base}/jobs")
   listed = try handle.list.call("s-jobtest")
-  try Test.assert(listed.size == 1 and listed[0].state == "lost", listed.inspect)
-  try Test.assert(listed[0].status.include?("restarted"), listed[0].status)
+  try Test.assert(listed.total == 1 and listed.infos.size == 1 and listed.infos[0].state == "lost", listed.inspect)
+  try Test.assert(listed.infos[0].status.include?("restarted"), listed.infos[0].status)
+  try Test.assert(listed.infos[0].lost_ms.some?, "the lost job has no lost time")
   output = try handle.output.call("s-jobtest", "job-1", none)
   try Test.assert(output.include?("begun"), output)
   Jobs.stop(restarted)
@@ -242,6 +287,313 @@ def test_a_deny_rule_refuses_a_background_command() -> Result[Void]
     kept = try File.read_text("#{h.work}/gone.txt")
     try Test.eq(kept, "keep")
     ok()
+  end
+end
+
+# A session id that is not a plain folder name is refused at every call of the port, and nothing outside the
+# jobs root is touched; forgetting a session that never had jobs is already forgotten, not an error.
+def test_invalid_session_ids_are_refused_and_nothing_outside_is_touched() -> Result[Void]
+  s = try setup()
+  handle = Jobs.handle(s.ref, "#{s.base}/jobs")
+  try File.write_text("#{s.base}/victim.txt", "keep")
+  for bad in ["../victim", "..", "a/b", "a\\b", ""]
+    try Test.assert(not handle.list.call(bad).ok?, "list accepted #{bad.inspect}")
+    try Test.assert(not handle.forget.call(bad).ok?, "forget accepted #{bad.inspect}")
+    try Test.assert(not handle.kill.call(bad, "job-1").ok?, "kill accepted #{bad.inspect}")
+    try Test.assert(not handle.wait.call(bad, "job-1", 100).ok?, "wait accepted #{bad.inspect}")
+    try Test.assert(not handle.output.call(bad, "job-1", none).ok?, "output accepted #{bad.inspect}")
+  end
+
+  try Test.eq(File.read_text("#{s.base}/victim.txt"), ok("keep"))
+  try Test.eq(handle.forget.call("s-never"), ok())
+  done(s)
+end
+
+# A meta whose id is not its file name loads nothing and is never written back under the name it arrived with;
+# the valid meta beside it loads normally.
+def test_a_meta_naming_another_job_is_not_loaded_or_written() -> Result[Void]
+  s = try setup()
+  dir = "#{s.base}/jobs/s-jobtest"
+  try Dir.mkdir(dir)
+  try File.write_text("#{dir}/job-1.out", "planted\n")
+  planted = (
+    "{\"id\": \"../other/job-1\", \"command\": \"planted\", \"state\": \"running\", \"status\": \"\", \"started_ms\": 1000, \"ended_ms\": 0, \"notified\": false, \"lost_ms\": 0}"
+  )
+
+  try File.write_text("#{dir}/job-1.json", planted)
+  valid = (
+    "{\"id\": \"job-2\", \"command\": \"ok\", \"state\": \"exited\", \"status\": \"exit 0\", \"started_ms\": 1000, \"ended_ms\": 2000, \"notified\": true, \"lost_ms\": 0}"
+  )
+
+  try File.write_text("#{dir}/job-2.json", valid)
+  try File.write_text("#{dir}/job-2.out", "fine\n")
+
+  restarted = Jobs.start("#{s.base}/jobs")
+  listed = try Jobs.handle(restarted, "#{s.base}/jobs").list.call("s-jobtest")
+  try Test.assert(listed.total == 1 and listed.infos[0].id == "job-2", listed.inspect)
+  try Test.assert(not File.stat("#{s.base}/jobs/other/job-1.json").ok?, "a write escaped the jobs root")
+  try Test.eq(File.read_text("#{dir}/job-1.json"), ok(planted))
+  Jobs.stop(restarted)
+  done(s)
+end
+
+# When the leader exits leaving a backgrounded grandchild in its group, the completion cleans the group up first:
+# after the wait settles, the grandchild is gone.
+def test_the_survivors_of_an_exited_leader_are_cleaned_up() -> Result[Void]
+  s = try setup()
+  started = run(
+    s,
+    "bash",
+    "{\"command\": \"sleep 60 & echo $! > grandchild.pid; echo leader-done\", \"background\": true}",
+  )
+
+  try Test.assert(not started.is_error, started.text)
+  grandchild = try pid_in("#{s.root}/grandchild.pid")
+
+  waited = run(s, "job", "{\"action\": \"wait\", \"id\": \"job-1\", \"timeout_ms\": 5000}")
+  try Test.assert(waited.text.include?("(exit 0)"), waited.text)
+  try Test.eq(probe(grandchild), ok(1))
+  done(s)
+end
+
+# Only a kill that was asked for (or a timeout) reads `killed`; a voluntary exit 137 is an exit.
+def test_a_voluntary_exit_137_is_not_a_kill() -> Result[Void]
+  s = try setup()
+  started = run(s, "bash", "{\"command\": \"exit 137\", \"background\": true}")
+  try Test.assert(not started.is_error, started.text)
+  waited = run(s, "job", "{\"action\": \"wait\", \"id\": \"job-1\", \"timeout_ms\": 5000}")
+  try Test.assert(waited.text.include?("(exit 137)"), waited.text)
+  try Test.assert(not waited.text.include?("(killed)"), waited.text)
+  done(s)
+end
+
+# A lost job's run time freezes at the restart that found it, not at whenever it is listed.
+def test_a_lost_jobs_run_time_freezes_at_the_restart() -> Result[Void]
+  s = try setup()
+  dir = "#{s.base}/jobs/s-jobtest"
+  try Dir.mkdir(dir)
+  try File.write_text("#{dir}/job-1.out", "gone\n")
+  meta = (
+    "{\"id\": \"job-1\", \"command\": \"sleep 60\", \"state\": \"lost\", \"status\": \"lost when the server restarted\", \"started_ms\": 1000, \"ended_ms\": 0, \"notified\": true, \"lost_ms\": 4000}"
+  )
+
+  try File.write_text("#{dir}/job-1.json", meta)
+
+  restarted = Jobs.start("#{s.base}/jobs")
+  ctx = s.ctx.with(jobs: some(Jobs.handle(restarted, "#{s.base}/jobs")))
+  listed = Tools.run(ctx, "job", JSON.parse("{\"action\": \"list\"}").unwrap!)
+  try Test.assert(listed.text.include?("lost") and listed.text.include?("ran 3s"), listed.text)
+  Jobs.stop(restarted)
+  done(s)
+end
+
+# An orphan output (a crash between the file and its meta) reserves its id: the next job skips past it, and the
+# orphan bytes survive.
+def test_an_orphan_output_reserves_its_job_id() -> Result[Void]
+  s = try setup()
+  dir = "#{s.base}/jobs/s-jobtest"
+  try Dir.mkdir(dir)
+  try File.write_text("#{dir}/job-3.out", "orphan bytes\n")
+
+  restarted = Jobs.start("#{s.base}/jobs")
+  handle = Jobs.handle(restarted, "#{s.base}/jobs")
+  ctx = s.ctx.with(jobs: some(handle))
+  started = Tools.run(ctx, "bash", JSON.parse("{\"command\": \"echo hi\", \"background\": true}").unwrap!)
+  try Test.assert(not started.is_error and started.text.include?("job-4"), started.text)
+  waited = Tools.run(ctx, "job", JSON.parse("{\"action\": \"wait\", \"id\": \"job-4\", \"timeout_ms\": 5000}").unwrap!)
+  try Test.assert(waited.text.include?("(exit 0)"), waited.text)
+  output = try handle.output.call("s-jobtest", "job-3", none)
+  try Test.assert(output.include?("orphan bytes"), output)
+  Jobs.stop(restarted)
+  done(s)
+end
+
+# A job that ended unnotified before a restart is told once at the next startup, and the tell is persisted:
+# a second startup tells nothing again. The 300 ms receive at the end is the wait that proves the absence.
+def test_an_exited_unnotified_job_is_told_once_at_startup() -> Result[Void]
+  s = try setup()
+  dir = "#{s.base}/jobs/s-jobtest"
+  try Dir.mkdir(dir)
+  try File.write_text("#{dir}/job-1.out", "landed\n")
+  meta = (
+    "{\"id\": \"job-1\", \"command\": \"echo landed\", \"state\": \"exited\", \"status\": \"exit 0\", \"started_ms\": 1000, \"ended_ms\": 2000, \"notified\": false, \"lost_ms\": 0}"
+  )
+
+  try File.write_text("#{dir}/job-1.json", meta)
+
+  notes: Channel[String] = Channel.new(4)
+  restarted = Jobs.start("#{s.base}/jobs")
+  Jobs.attach(restarted) do |session, id, text|
+    _ = notes.send("#{session} #{id} #{text}", 1000)
+    ok()
+  end
+
+  note = try notes.recv(5000)
+  try Test.assert(note.include?("s-jobtest job-1") and note.include?("landed"), note)
+  try until_notified("#{dir}/job-1.json", Jobs.handle(restarted, "#{s.base}/jobs"), "s-jobtest")
+  Jobs.stop(restarted)
+
+  again_notes: Channel[String] = Channel.new(4)
+  restarted_again = Jobs.start("#{s.base}/jobs")
+  Jobs.attach(restarted_again) do |_session, _id, _text|
+    _ = again_notes.send("told again", 1000)
+    ok()
+  end
+
+  again: Result[String] = again_notes.recv(300)
+  try Test.assert(not again.ok?, "the note was told twice: #{again.inspect}")
+  Jobs.stop(restarted_again)
+  done(s)
+end
+
+def until_notified(path: String, handle: Spec.Jobs, session: String) -> Result[Void]
+  for _try in 1..500
+    # Each round trip to the actor lets it process the replay's mark before the file is read again.
+    _ = handle.list.call(session)
+    case File.read_text(path)
+      ok(text) -> return ok() if text.include?("\"notified\":true") or text.include?("\"notified\": true")
+      error(_) -> nil
+    end
+  end
+
+  error("the meta of #{path} never became notified")
+end
+
+# Forgetting a session settles a wait on its job (it fails, never hangs), and when the forget has replied the
+# job's files are gone.
+def test_forget_settles_a_waiter_and_removes_the_jobs() -> Result[Void]
+  s = try setup()
+  started = run(s, "bash", "{\"command\": \"while [ ! -f go ]; do sleep 0.05; done\", \"background\": true}")
+  try Test.assert(not started.is_error, started.text)
+  handle = Jobs.handle(s.ref, "#{s.base}/jobs")
+
+  results: Channel[String] = Channel.new(1)
+  _ = Task.spawn do
+    out = run(s, "job", "{\"action\": \"wait\", \"id\": \"job-1\", \"timeout_ms\": 60000}")
+    _ = results.send(out.text, 1000)
+    ok("")
+  end
+
+  try handle.forget.call("s-jobtest")
+  waited = try results.recv(5000)
+  try Test.assert(waited.include?("forgotten") or waited.include?("no such job"), waited)
+  listed = try handle.list.call("s-jobtest")
+  try Test.eq(listed.total, 0)
+  try Test.assert(not File.stat("#{s.base}/jobs/s-jobtest/job-1.out").ok?, "the output file stayed")
+  done(s)
+end
+
+# Many completed jobs: `list` shows a bounded most-recent set with the total, long commands are truncated in it,
+# and an evicted job's output file still reads.
+def test_list_is_bounded_and_an_evicted_output_stays_readable() -> Result[Void]
+  s = try setup()
+  dir = "#{s.base}/jobs/s-jobtest"
+  try Dir.mkdir(dir)
+  long = ""
+  for _i in 1..300
+    long = long + "x"
+  end
+
+  for n in 1..105
+    try File.write_text("#{dir}/job-#{n}.out", "out-#{n}\n")
+    command = "cmd-#{n}"
+    if n == 105
+      command = long
+    end
+
+    meta = JSON.encode(
+      JSON.object({
+        "id": JSON.from("job-#{n}"),
+        "command": JSON.from(command),
+        "state": JSON.from("exited"),
+        "status": JSON.from("exit 0"),
+        "started_ms": JSON.from(1000 * n),
+        "ended_ms": JSON.from(1000 * n + 500),
+        "notified": JSON.from(true),
+        "lost_ms": JSON.from(0),
+      }),
+    )
+
+    try File.write_text("#{dir}/job-#{n}.json", meta)
+  end
+
+  restarted = Jobs.start("#{s.base}/jobs")
+  handle = Jobs.handle(restarted, "#{s.base}/jobs")
+  listed = try handle.list.call("s-jobtest")
+  try Test.eq(listed.total, 105)
+  try Test.eq(listed.infos.size, 50)
+  try Test.eq(listed.infos.first.id, "job-56")
+  try Test.eq(listed.infos.last.id, "job-105")
+
+  output = try handle.output.call("s-jobtest", "job-1", none)
+  try Test.assert(output.include?("out-1"), output)
+
+  ctx = s.ctx.with(jobs: some(handle))
+  shown = Tools.run(ctx, "job", JSON.parse("{\"action\": \"list\"}").unwrap!)
+  try Test.assert(shown.text.include?("[command truncated]"), shown.text)
+  try Test.assert(shown.text.include?("[showing the most recent 50 of 105 jobs]"), shown.text)
+  Jobs.stop(restarted)
+  done(s)
+end
+
+# A child's host wake (the job note's path) reaches itself and its parent, and is refused for any other
+# session, as `send` refuses it.
+def test_a_childs_wake_is_refused_for_an_unrelated_session() -> Result[Void]
+  calls: Channel[Core.Call] = Channel.new(4)
+  replies = ["spawn.sse", "text.sse", "spawn.sse", "text.sse", "text.sse"]
+  H.using(H.Setup(replies: replies, registry: some(with_spawn(calls)), approvals: false)) do |h|
+    parent = try H.new_session(h)
+    other = try H.new_session(h)
+    a = try H.subscribe(h, parent)
+    _ = try H.send(h, parent, "Go.")
+    a = try H.until(a, Protocol.EventKind.TurnFinished)
+    H.close(a)
+    host = try host_of(calls)
+    child = try host.create.call(Core.NewChild())
+    _ = try host.send.call(child, "Say hi.")
+    c = try H.subscribe(h, child)
+    c = try H.until(c, Protocol.EventKind.TurnFinished)
+    H.close(c)
+    child_host = try host_of(calls)
+    wake = try child_host.wake.to_result("the child host has no wake")
+    refused = wake.call(other, "hello", "job:job-1")
+    try Test.eq(kind_of(refused), "session.not_found")
+    try Test.eq(kind_of(wake.call("s-nope", "hello", "job:job-1")), "session.not_found")
+
+    b = try H.subscribe(h, parent)
+    woke = try wake.call(parent, "from the child", "job:job-1")
+    try Test.assert(not woke.turn_id.empty?, "the wake to the parent did not start a turn")
+    b = try H.until(b, Protocol.EventKind.TurnFinished)
+    H.close(b)
+    ok()
+  end
+end
+
+def with_spawn(calls: Channel[Core.Call]) -> Core.Registry = Core.registry() |> Core.add_tool(spawn_tool(calls))
+
+def spawn_tool(calls: Channel[Core.Call]) -> Core.Tool
+  Core.Tool(
+    name: "spawn",
+    description: "Gives the test its call.",
+    input_schema: JSON.object({"type": JSON.from("object")}),
+    asks: false,
+    run: ->(call: Core.Call) {
+      _ = calls.send(call, 1000)
+      ok("ok")
+    },
+    target: ->(_call: Core.Call) { ok("") },
+  )
+end
+
+def host_of(calls: Channel[Core.Call]) -> Result[Core.Host]
+  call = try calls.recv(5000)
+  call.host.to_result("the call has no host")
+end
+
+def kind_of[T](result: Result[T]) -> String
+  case result
+    ok(_) -> "ok"
+    error(e) -> e.kind
   end
 end
 

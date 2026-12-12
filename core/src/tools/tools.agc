@@ -123,7 +123,9 @@ def all() -> List[Spec.Tool]
         "`list` (each job's id, command, state, start time and run time), `output` (a job's output tail, or from " +
         "the byte `offset` a previous call answered with, so only the new part comes; the answer ends with the next " +
         "offset), `wait` (until the job ends, at most `timeout_ms` as a `bash` call allows; on a timeout the job " +
-        "keeps running), or `kill` (its whole process group, children included). When a job ends, a note with its " +
+        "keeps running), or `kill` (its whole process group, children included). `list` shows at most the 50 most " +
+        "recent jobs (with the total) and truncates long commands; a command that starts its own session (`setsid`) " +
+        "escapes `kill`, as it escapes a normal `bash` timeout. When a job ends, a note with its " +
         "status and last output reaches this conversation by itself."
       ),
       input_schema: JSON.schema(Jobs.JobArgs),

@@ -8,6 +8,7 @@
 ## - The files a call reaches are checked before they are used, not as they are used: a command that runs in parallel
 ##   can swap a folder for a link between the check and the use.
 
+import Protocol from "pkg/protocol/protocol"
 import Spec from "spec"
 
 DEFAULT_TIMEOUT_MS = 120000
@@ -72,14 +73,23 @@ def start_background(ctx: Spec.Context, args: BashArgs) -> Result[String]
 end
 
 ## Tells the session a job ended: a wake with the job as its source when the host has one (`job:ID`), else a send.
-def note_to(host: Optional[Spec.Host], session: String, id: String, text: String) -> Void
+## The answer is the delivery's: an error leaves the job unnotified, for the next startup to tell again.
+def note_to(host: Optional[Spec.Host], session: String, id: String, text: String) -> Result[Void]
   for found in option_list(host)
     for wake in option_list(found.wake)
-      _ = wake.call(session, text, "job:#{id}")
-      return
+      return sent(wake.call(session, text, "job:#{id}"))
     end
 
-    _ = found.send.call(session, text)
+    return sent(found.send.call(session, text))
+  end
+
+  error("the session has no host to tell about job #{id}")
+end
+
+def sent(result: Result[Protocol.MessageAccepted]) -> Result[Void]
+  case result
+    ok(_) -> ok()
+    error(e) -> error(e.message, kind: e.kind)
   end
 end
 

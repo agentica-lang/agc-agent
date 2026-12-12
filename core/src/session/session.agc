@@ -65,7 +65,8 @@ def folder(options: Config.Options) -> String = "#{options.data_dir}/#{SESSIONS_
 def start(given: Config.Options, store: Optional[Store.Port] = none) -> Sessions
   observers = given.registry.map { |served| Extensions.observe(served.registry) }.unwrap_or([])
   jobs_dir = "#{folder(given)}/jobs"
-  jobs = Jobs.handle(Jobs.start(jobs_dir), jobs_dir)
+  jobs_ref = Jobs.start(jobs_dir)
+  jobs = Jobs.handle(jobs_ref, jobs_dir)
   options = given.with(
     logins: some(Logins.start(given.providers, given.login)),
     observers: observers,
@@ -80,6 +81,15 @@ def start(given: Config.Options, store: Optional[Store.Port] = none) -> Sessions
   }
 
   registry = Actor.start(Actor.Behaviour(init: init, handle: &handle, terminate: some(&terminate)))
+  # The jobs' startup replay tells the sessions that ended a job unnotified, through this registry.
+  Jobs.attach(jobs_ref) do |session, id, text|
+    woke = SessionActor.wake(try find_at(registry.address, session), text, "job:#{id}")
+    case woke
+      ok(_) -> ok()
+      error(e) -> error(e.message, kind: e.kind)
+    end
+  end
+
   gate: Channel[Bool] = Channel.new(1)
   _ = gate.send(true, 0)
   Sessions(
@@ -715,7 +725,10 @@ def without_session(registry: Registry, entry: Entry, reason: String) -> List[En
 
   Extensions.publish(registry.options.observers, ended_seen(entry, reason))
   for jobs in option_list(registry.options.jobs)
-    jobs.forget.call(id)
+    case jobs.forget.call(id)
+      ok(_) -> nil
+      error(e) -> Logger.warning("the jobs of session #{id} were not removed: #{e.message}")
+    end
   end
 
   sessions = registry.sessions.select { |e| e.summary.id != id }
@@ -1797,8 +1810,8 @@ end
 def host_wake(reach: Reach, id: String, text: String, source: String) -> Result[Protocol.MessageAccepted]
   return SessionActor.wake(try find_at(reach.at, id), text, source) if id == reach.session
 
-  for _parent in option_list(reach.parent)
-    return SessionActor.wake(try find_at(reach.at, id), text, source)
+  for parent in option_list(reach.parent)
+    return SessionActor.wake(try find_at(reach.at, id), text, source) if id == parent
   end
 
   error("no session #{id}", kind: Protocol.KIND_SESSION_NOT_FOUND)

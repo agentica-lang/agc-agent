@@ -65,7 +65,7 @@ struct JobStart
   root: String
   words: List[String]
   timeout_ms: Optional[Int]
-  notify: Fn[String, String, Void]
+  notify: Fn[String, String, Result[Void]]
 end
 
 ## A background job as the tools read it: `state` is `running`, `exited` or `lost` (the server restarted while it
@@ -77,6 +77,14 @@ struct JobInfo
   status: String
   started_ms: Int
   ended_ms: Optional[Int] = none
+  ## When a restart found the job lost; a lost job's run time freezes there.
+  lost_ms: Optional[Int] = none
+end
+
+## What a `list` of a session's jobs gives: the most recent ones, and how many there are in total.
+struct JobListing
+  infos: List[JobInfo]
+  total: Int
 end
 
 ## The background jobs of the server, by the session each belongs to: start one, list a session's, read a job's
@@ -85,11 +93,11 @@ end
 ## when the server stops.
 struct Jobs
   start: Fn[JobStart, Result[String]]
-  list: Fn[String, Result[List[JobInfo]]]
+  list: Fn[String, Result[JobListing]]
   output: Fn[String, String, Optional[Int], Result[String]]
   wait: Fn[String, String, Int, Result[String]]
   kill: Fn[String, String, Result[String]]
-  forget: Fn[String, Void]
+  forget: Fn[String, Result[Void]]
   stop_all: Fn[Void]
 end
 
