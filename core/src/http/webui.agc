@@ -200,23 +200,346 @@ def register_failure(store: Store, username: String) -> Void
   end
 end
 
-## The signed-in placeholder page. The username is escaped for HTML even though a stored one is already
-## `[a-z0-9._-]` only: defense in depth, not a load-bearing validation.
+## The signed-in page: the minimal app (session list, history, composer, live stream, stop, approvals) over
+## the same protocol routes the clients use, with the web cookie. The username is escaped for HTML even though
+## a stored one is already `[a-z0-9._-]` only: defense in depth, not a load-bearing validation.
 def home_page(username: String) -> String
-  [
-    "<!doctype html>",
-    "<html><head><title>Finn</title></head><body>",
-    "<p>logged in as #{html_escape(username)}</p>",
-    "<button id=\"logout\" type=\"button\">log out</button>",
-    "<script>document.getElementById('logout').addEventListener('click', async () => {",
-    "  await fetch('/webui/logout', {method: 'POST'});",
-    "  location.reload();",
-    "});</script>",
-    "</body></html>",
-  ].join("\n")
+  [APP_HEAD, "<p>logged in as #{html_escape(username)}</p>", APP_BODY].join("\n")
 end
 
 private
+
+APP_HEAD = <<~HTML
+  <!doctype html>
+  <html><head><title>Finn</title><meta name="viewport" content="width=device-width, initial-scale=1">
+  <style>
+  body { font-family: sans-serif; margin: 0; display: flex; }
+  #sidebar { width: 16em; border-right: 1px solid #999; padding: 1em; }
+  #main { flex: 1; display: flex; flex-direction: column; height: 100vh; }
+  #messages { flex: 1; overflow-y: auto; padding: 1em; }
+  .msg { margin: 0.5em 0; white-space: pre-wrap; }
+  .msg.user { font-weight: bold; }
+  .msg.error { border: 1px solid #b00; color: #b00; padding: 0.5em; }
+  .tool, .approval { border: 1px solid #999; padding: 0.5em; margin: 0.5em 0; }
+  pre { white-space: pre-wrap; }
+  #composer { display: flex; gap: 0.5em; padding: 1em; border-top: 1px solid #999; }
+  #input { flex: 1; }
+  </style></head>
+  <body>
+  <div id="sidebar">
+HTML
+
+APP_BODY = <<~HTML
+  <button id="logout" type="button">log out</button>
+  <button id="new-session" type="button">new session</button>
+  <ul id="sessions"></ul>
+  </div>
+  <div id="main">
+  <h2 id="session-title"></h2>
+  <div id="messages"></div>
+  <div id="approvals"></div>
+  <div id="todos"></div>
+  <div id="usage"></div>
+  <form id="composer">
+  <textarea id="input" rows="3"></textarea>
+  <button id="send" type="submit">Send</button>
+  <button id="stop" type="button" disabled>Stop</button>
+  </form>
+  </div>
+  <script>
+  const $ = (id) => document.getElementById(id);
+  let sessionId = null;
+  let lastEventId = 0;
+  let turnId = null;
+  let streaming = false;
+  let streamAbort = null;
+  let textBlock = null;
+  let thinkingBlock = null;
+  const tools = new Map();
+
+  function el(tag, text) {
+    const node = document.createElement(tag);
+    if (text !== undefined) { node.textContent = text; }
+    return node;
+  }
+  async function api(path, options) {
+    const reply = await fetch(path, options || {});
+    if (reply.status === 401) { location.reload(); }
+    return reply;
+  }
+  async function apiJson(path, options) {
+    const reply = await api(path, options);
+    if (!reply.ok) { throw new Error(await reply.text()); }
+    return reply.json();
+  }
+  function sessionPath(suffix) {
+    return "/v1/sessions/" + encodeURIComponent(sessionId) + suffix;
+  }
+  function scrollDown() {
+    const box = $("messages");
+    box.scrollTop = box.scrollHeight;
+  }
+  function addMessage(cls, text) {
+    const div = el("div", text);
+    div.className = "msg " + cls;
+    $("messages").appendChild(div);
+    scrollDown();
+    return div;
+  }
+  function setRunning(on) {
+    $("input").disabled = on;
+    $("send").disabled = on;
+    $("stop").disabled = !on;
+  }
+  function toolBlock(d) {
+    const div = el("div");
+    div.className = "tool";
+    div.appendChild(el("div", d.name + ": " + d.summary));
+    tools.set(d.call_id, div);
+    $("messages").appendChild(div);
+    return div;
+  }
+  function finishToolBlock(div, d) {
+    div.appendChild(el("div", (d.ok ? "ok: " : "failed: ") + d.summary));
+    if (d.output) { div.appendChild(el("pre", d.output)); }
+    if (d.diff) { div.appendChild(el("pre", d.diff)); }
+  }
+  function renderHistory(m) {
+    if (m.tool) {
+      const div = toolBlock(m.tool);
+      if (m.done) { finishToolBlock(div, m.done); }
+    } else if (m.thinking) {
+      const details = el("details");
+      details.appendChild(el("summary", "thinking"));
+      details.appendChild(el("pre", m.text));
+      $("messages").appendChild(details);
+    } else if (m.stop) {
+      addMessage("stop", "turn finished: " + m.stop.stop_reason);
+    } else {
+      addMessage(m.role === "user" ? "user" : "assistant", m.text);
+    }
+  }
+  function renderApproval(d) {
+    const card = el("div");
+    card.className = "approval";
+    card.id = "approval-" + d.approval_id;
+    card.appendChild(el("div", d.tool + ": " + d.preview));
+    if (d.detail) { card.appendChild(el("pre", d.detail)); }
+    const allow = el("button", "Approve");
+    allow.type = "button";
+    allow.addEventListener("click", () => answerApproval(d.approval_id, "allow"));
+    const deny = el("button", "Deny");
+    deny.type = "button";
+    deny.addEventListener("click", () => answerApproval(d.approval_id, "deny"));
+    card.appendChild(allow);
+    card.appendChild(deny);
+    $("approvals").appendChild(card);
+  }
+  async function answerApproval(approvalId, decision) {
+    await api(sessionPath("/approvals/" + encodeURIComponent(approvalId)), {
+      method: "POST",
+      headers: {"content-type": "application/json"},
+      body: JSON.stringify({decision: decision}),
+    });
+  }
+  function renderUsage(d) {
+    $("usage").textContent =
+      "input " + d.input + " · output " + d.output + " · context " + d.context;
+  }
+  function renderTodos(d) {
+    const box = $("todos");
+    box.replaceChildren();
+    for (const t of d.todos) { box.appendChild(el("div", t.status + ": " + t.content)); }
+  }
+  function handleEvent(name, d) {
+    if (name === "turn_started") {
+      turnId = d.turn_id;
+      textBlock = null;
+      thinkingBlock = null;
+      setRunning(true);
+    } else if (name === "text_delta") {
+      if (!textBlock) { textBlock = addMessage("assistant", ""); }
+      textBlock.textContent += d.text;
+    } else if (name === "thinking_delta") {
+      if (!thinkingBlock) {
+        const details = el("details");
+        details.appendChild(el("summary", "thinking"));
+        thinkingBlock = el("pre", "");
+        details.appendChild(thinkingBlock);
+        $("messages").appendChild(details);
+      }
+      thinkingBlock.textContent += d.text;
+    } else if (name === "tool_started") {
+      toolBlock(d);
+    } else if (name === "tool_finished") {
+      const div = tools.get(d.call_id);
+      if (div) { finishToolBlock(div, d); }
+    } else if (name === "approval_requested") {
+      renderApproval(d);
+    } else if (name === "approval_resolved") {
+      const card = document.getElementById("approval-" + d.approval_id);
+      if (card) { card.textContent = "approval " + d.decision + " (" + d.source + ")"; }
+    } else if (name === "usage") {
+      renderUsage(d);
+    } else if (name === "turn_finished") {
+      addMessage("stop", "turn finished: " + d.stop_reason);
+      turnId = null;
+      textBlock = null;
+      thinkingBlock = null;
+      setRunning(false);
+    } else if (name === "error") {
+      addMessage("error", "error: " + (d.message || d.kind || "unknown"));
+    } else if (name === "resync") {
+      openSession(sessionId);
+    } else if (name === "message_delivered") {
+      addMessage("user", d.text);
+    } else if (name === "message_queued") {
+      addMessage("queued", d.text);
+    } else if (name === "shell_finished") {
+      addMessage("tool", d.command + "\n" + d.output);
+    } else if (name === "todos") {
+      renderTodos(d);
+    }
+    scrollDown();
+  }
+  function handleFrame(frame) {
+    let name = "";
+    let data = "";
+    for (const line of frame.split("\n")) {
+      if (line.startsWith("id:")) {
+        const at = Number(line.slice(3).trim());
+        if (!Number.isNaN(at)) { lastEventId = at; }
+      } else if (line.startsWith("event:")) {
+        name = line.slice(6).trim();
+      } else if (line.startsWith("data:")) {
+        data += (data ? "\n" : "") + line.slice(5).trim();
+      }
+    }
+    if (!name || !data) { return; }
+    let parsed;
+    try { parsed = JSON.parse(data); } catch (e) { return; }
+    handleEvent(name, parsed);
+  }
+  async function subscribe() {
+    if (streaming || !sessionId) { return; }
+    streaming = true;
+    streamAbort = new AbortController();
+    let aborted = false;
+    try {
+      const reply = await fetch(sessionPath("/events"), {
+        headers: {"Last-Event-ID": String(lastEventId), "Accept": "text/event-stream"},
+        signal: streamAbort.signal,
+      });
+      if (reply.status === 401) { location.reload(); return; }
+      if (!reply.ok || !reply.body) { throw new Error("events " + reply.status); }
+      const reader = reply.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      for (;;) {
+        const piece = await reader.read();
+        if (piece.done) { break; }
+        buffer += decoder.decode(piece.value, {stream: true});
+        let cut = buffer.indexOf("\n\n");
+        while (cut >= 0) {
+          handleFrame(buffer.slice(0, cut));
+          buffer = buffer.slice(cut + 2);
+          cut = buffer.indexOf("\n\n");
+        }
+      }
+    } catch (e) {
+      aborted = !!(streamAbort && streamAbort.signal.aborted);
+    } finally {
+      streaming = false;
+      streamAbort = null;
+    }
+    if (sessionId && !aborted) { setTimeout(subscribe, 1000); }
+  }
+  function stopStream() {
+    if (streamAbort) { streamAbort.abort(); }
+  }
+  async function openSession(id) {
+    stopStream();
+    sessionId = id;
+    turnId = null;
+    textBlock = null;
+    thinkingBlock = null;
+    tools.clear();
+    const reply = await api(sessionPath(""));
+    if (!reply.ok) { sessionId = null; return; }
+    const session = await reply.json();
+    $("session-title").textContent = session.id;
+    $("messages").replaceChildren();
+    $("approvals").replaceChildren();
+    for (const m of session.history) { renderHistory(m); }
+    for (const a of session.pending_approvals || []) { renderApproval(a); }
+    turnId = session.turn_id || null;
+    lastEventId = turnId ? (session.turn_from_event_id ?? session.last_event_id) : session.last_event_id;
+    setRunning(!!turnId);
+    subscribe();
+  }
+  async function loadSessions() {
+    const reply = await api("/v1/sessions");
+    if (!reply.ok) { return; }
+    const data = await reply.json();
+    const list = $("sessions");
+    list.replaceChildren();
+    for (const s of data.sessions) {
+      const item = el("li");
+      const button = el("button", s.title || s.id);
+      button.type = "button";
+      button.addEventListener("click", () => openSession(s.id));
+      item.appendChild(button);
+      list.appendChild(item);
+    }
+  }
+  async function newSession() {
+    const data = await apiJson("/v1/sessions", {
+      method: "POST",
+      headers: {"content-type": "application/json"},
+      body: JSON.stringify({cwd: "."}),
+    });
+    await loadSessions();
+    openSession(data.id);
+  }
+  async function sendMessage(event) {
+    event.preventDefault();
+    if (!sessionId) { return; }
+    const text = $("input").value;
+    if (!text.trim()) { return; }
+    $("input").value = "";
+    addMessage("user", text);
+    const reply = await api(sessionPath("/messages"), {
+      method: "POST",
+      headers: {"content-type": "application/json"},
+      body: JSON.stringify({text: text}),
+    });
+    if (reply.ok) {
+      const accepted = await reply.json();
+      turnId = accepted.turn_id || turnId;
+      setRunning(true);
+      subscribe();
+    }
+  }
+  async function stopTurn() {
+    if (!sessionId) { return; }
+    const body = turnId ? {turn_id: turnId} : {};
+    await api(sessionPath("/stop"), {
+      method: "POST",
+      headers: {"content-type": "application/json"},
+      body: JSON.stringify(body),
+    });
+  }
+  loadSessions();
+  $("new-session").addEventListener("click", newSession);
+  $("logout").addEventListener("click", async () => {
+    await fetch("/webui/logout", {method: "POST"});
+    location.reload();
+  });
+  $("composer").addEventListener("submit", sendMessage);
+  $("stop").addEventListener("click", stopTurn);
+  </script>
+  </body></html>
+HTML
 
 struct LoginRequest
   username: String
