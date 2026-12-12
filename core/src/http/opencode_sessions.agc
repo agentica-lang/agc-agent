@@ -156,12 +156,17 @@ def encode_group(
   group: MessageGroup,
   session_key: String,
   agent: String,
-  model_ref_id: String,
+  model_ref_id: Optional[String],
   provider_id: String,
   fallback_ms: Int,
 ) -> EncodedMessage
   if group.kind == "user"
-    return encode_user(message_id(session_key, group.first_index), group.items[0].text, fallback_ms)
+    return encode_user(
+      message_id(session_key, group.first_index),
+      session_id(session_key),
+      group.items[0].text,
+      fallback_ms,
+    )
   end
 
   parts: List[String] = []
@@ -178,17 +183,22 @@ def encode_group(
     none -> nil
   end
 
-  model = Wire.encode_model_ref(model_ref_id, provider_id)
+  model_text = ""
+  case model_ref_id
+    some(ref) -> model_text = ",\"model\":#{Wire.encode_model_ref(ref, provider_id)}"
+    none -> nil
+  end
+
   id = message_id(session_key, group.first_index)
-  head = "{\"id\":#{Wire.quoted(id)},\"time\":{\"created\":#{fallback_ms}},\"type\":\"assistant\""
-  head = "#{head},\"agent\":#{Wire.quoted(agent)},\"model\":#{model},\"content\":[#{parts.join(",")}]"
+  head = "{\"id\":#{Wire.quoted(id)},\"sessionID\":#{Wire.quoted(session_id(session_key))}"
+  head = "#{head},\"time\":{\"created\":#{fallback_ms}},\"type\":\"assistant\""
+  head = "#{head},\"agent\":#{Wire.quoted(agent)}#{model_text},\"content\":[#{parts.join(",")}]"
   EncodedMessage(text: "#{head}#{finish_text}}")
 end
 
-def encode_user(id: String, text: String, created_ms: Int) -> EncodedMessage
-  body = (
-    "{\"id\":#{Wire.quoted(id)},\"time\":{\"created\":#{created_ms}},\"type\":\"user\",\"text\":#{Wire.quoted(text)}}"
-  )
+def encode_user(id: String, session_ref: String, text: String, created_ms: Int) -> EncodedMessage
+  body = "{\"id\":#{Wire.quoted(id)},\"sessionID\":#{Wire.quoted(session_ref)}"
+  body = "#{body},\"time\":{\"created\":#{created_ms}},\"type\":\"user\",\"text\":#{Wire.quoted(text)}}"
 
   EncodedMessage(text: body)
 end
@@ -201,10 +211,10 @@ def encode_part(item: Protocol.Message, id: String, fallback_ms: Int) -> String
 
   if item.thinking
     time = "\"time\":{\"created\":#{fallback_ms}}"
-    return "{\"type\":\"reasoning\",\"text\":#{Wire.quoted(item.text)},#{time}}"
+    return "{\"type\":\"reasoning\",\"id\":#{Wire.quoted(id)},\"text\":#{Wire.quoted(item.text)},#{time}}"
   end
 
-  "{\"type\":\"text\",\"text\":#{Wire.quoted(item.text)}}"
+  "{\"type\":\"text\",\"id\":#{Wire.quoted(id)},\"text\":#{Wire.quoted(item.text)}}"
 end
 
 def encode_tool_part(item: Protocol.Message, tool: Protocol.ToolStarted, id: String, fallback_ms: Int) -> String

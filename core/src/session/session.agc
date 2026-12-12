@@ -497,8 +497,16 @@ def fork(sessions: Sessions, id: String, entry: Optional[Int]) -> Result[Protoco
 end
 
 # A session on another provider or API than the server's takes that API's model, when it names one; else the server's
-# model on the server's provider, and `default` on another.
+# model on the server's provider, and `default` on another. A provider (or the server's) that is not offered any
+# more, or an API it does not have, takes `default` too: a session that still loads with it answers, never crashes.
 def default_model(options: Config.Options, provider: String, api: String) -> String
+  if not options.providers.has_key?(provider) or not options.providers.has_key?(options.provider)
+    return Config.DEFAULT_MODEL
+  end
+
+  own = options.providers[options.provider]
+  return Config.DEFAULT_MODEL if not own.apis.has_key?(own.api)
+
   if (options.model_unset or options.model == Config.DEFAULT_MODEL) and provider == options.provider
     # The provider of the last choice has no model of its own: the first model it lists, which the clients show too,
     # so a catalog that still loads is waited for.
@@ -510,8 +518,9 @@ def default_model(options: Config.Options, provider: String, api: String) -> Str
     return listed[0] if not listed.empty?
   end
 
-  own = options.providers[options.provider]
   return options.model if provider == options.provider and api == own.api
+
+  return Config.DEFAULT_MODEL if not options.providers[provider].apis.has_key?(api)
 
   model = options.providers[provider].apis[api].model
   return model if model != ""

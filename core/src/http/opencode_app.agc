@@ -190,17 +190,46 @@ end
 def active_sessions(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.Conn]
   case Sessions.running_ids(sessions)
     ok(ids) ->
-      entries = ids.map { |id| "#{Wire.quoted(Translate.session_id(id))}:{\"type\":\"running\"}" }
+      kept = running_in_location(sessions, conn, ids)
+      entries = kept.map { |id| "#{Wire.quoted(Translate.session_id(id))}:{\"type\":\"running\"}" }
       ok(json(conn, 200, "{\"data\":{#{entries.join(",")}}}"))
 
     error(_) -> ok(unknown_error(conn))
   end
 end
 
+## The running ids in the location a read names; an unscoped read is global, as the phase 0 captures are.
+def running_in_location(sessions: Sessions.Sessions, conn: Bond.Conn, ids: List[String]) -> List[String]
+  named = directory_of(conn)
+  return ids if named.empty?
+
+  kept: List[String] = []
+  for id in ids
+    case Sessions.folder_of(sessions, id)
+      ok(folder) ->
+        if folder == named
+          kept = kept.push(id)
+        end
+
+      error(_) -> nil
+    end
+  end
+
+  kept
+end
+
+## Whether a session of `directory` is in the location a read names; unscoped reads are global.
+def in_named_location(conn: Bond.Conn, directory: String) -> Bool
+  named = directory_of(conn)
+  named.empty? or directory == named
+end
+
 def get_session(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.Conn]
   oc_id = try Bond.param(conn, "sessionID")
   case Sessions.snapshot(sessions, Translate.finn_session_id(oc_id))
     ok(snapshot) ->
+      return ok(session_not_found(conn, oc_id)) if not in_named_location(conn, snapshot.cwd)
+
       info = Translate.snapshot_info(
         snapshot,
         updated_s_of(sessions, snapshot.id),
@@ -216,7 +245,11 @@ end
 def list_messages(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.Conn]
   oc_id = try Bond.param(conn, "sessionID")
   case Sessions.snapshot(sessions, Translate.finn_session_id(oc_id))
-    ok(snapshot) -> ok(messages_answer(sessions, conn, snapshot))
+    ok(snapshot) ->
+      return ok(session_not_found(conn, oc_id)) if not in_named_location(conn, snapshot.cwd)
+
+      ok(messages_answer(sessions, conn, snapshot))
+
     error(e) -> ok(session_error(conn, oc_id, e))
   end
 end
@@ -281,10 +314,11 @@ end
 def default_model(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.Conn]
   directory = directory_or_cwd(conn)
   list = Sessions.providers(sessions)
+  # Like the messages path, resolve against the last picked provider and model, not the startup options.
   named = Catalog.model_named(
     list,
     list.provider,
-    Sessions.default_model(sessions.options, list.provider, api_of(list)),
+    Sessions.default_model(Config.now(sessions.options), list.provider, api_of(list)),
   )
 
   case named
@@ -294,7 +328,7 @@ def default_model(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.C
 
   case Catalog.default_model(list)
     some(model) -> ok(json(conn, 200, Wire.encode_location_response(directory, Wire.encode_model(model))))
-    none -> ok(json(conn, 200, "{\"location\":{\"directory\":#{Wire.quoted(directory)}}}"))
+    none -> ok(json(conn, 404, Wire.encode_error("ModelNotFoundError", "no model is offered")))
   end
 end
 
@@ -444,16 +478,16 @@ def session_error(conn: Bond.Conn, oc_id: String, e: Error) -> Bond.Conn
     return json(conn, 503, Wire.encode_error("ServiceUnavailableError", "the session is not available yet"))
   end
 
-  if e.kind == Protocol.KIND_SESSION_NOT_FOUND
-    message = "no such session: #{oc_id}"
-    body = (
-      "{\"_tag\":\"SessionNotFoundError\",\"sessionID\":#{Wire.quoted(oc_id)},\"message\":#{Wire.quoted(message)}}"
-    )
-
-    return json(conn, 404, body)
-  end
+  return session_not_found(conn, oc_id) if e.kind == Protocol.KIND_SESSION_NOT_FOUND
 
   unknown_error(conn)
+end
+
+def session_not_found(conn: Bond.Conn, oc_id: String) -> Bond.Conn
+  message = "no such session: #{oc_id}"
+  body = "{\"_tag\":\"SessionNotFoundError\",\"sessionID\":#{Wire.quoted(oc_id)},\"message\":#{Wire.quoted(message)}}"
+
+  json(conn, 404, body)
 end
 
 def unknown_error(conn: Bond.Conn) -> Bond.Conn = json(conn, 500, Wire.encode_error("UnknownError", "internal error"))
@@ -505,20 +539,23 @@ end
 def updated_s_of(sessions: Sessions.Sessions, finn_id: String) -> Int = Sessions.updated_s(sessions, finn_id)
 
 ## The model a session's messages name: its own when it has one, else the resolved default (the `default`
-## sentinel is resolved per turn, never stored), else the catalog's first of the provider.
-def message_model_id(sessions: Sessions.Sessions, snapshot: Protocol.Session) -> String
+## sentinel is resolved per turn, never stored), else the first model the catalog offers for the session's
+## own provider. Another provider's model is never named for it, and the sentinel never is: a provider that
+## offers no model leaves the messages without a model, as a session detail without one does.
+def message_model_id(sessions: Sessions.Sessions, snapshot: Protocol.Session) -> Optional[String]
   case Translate.model_of(snapshot.model)
-    some(model) -> model
+    some(model) -> some(model)
     none ->
       provider = Translate.provider_of(snapshot.provider, snapshot.api)
       resolved = Sessions.default_model(Config.now(sessions.options), provider, snapshot.api)
       case Translate.model_of(resolved)
-        some(model) -> model
+        some(model) -> some(model)
         none ->
-          case Catalog.default_model(Sessions.providers(sessions))
-            some(model) -> model.model_id
-            none -> resolved
+          for model in Catalog.models(Sessions.providers(sessions).providers)
+            return some(model.model_id) if model.provider_id == provider
           end
+
+          none
       end
   end
 end

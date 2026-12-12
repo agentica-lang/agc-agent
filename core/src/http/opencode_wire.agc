@@ -51,26 +51,22 @@ def encode_session_list(infos: List[Types.SessionInfo], previous: Optional[Strin
   "{\"data\":[#{encoded}],\"cursor\":#{encode_cursor(previous, next)}}"
 end
 
-## The `{previous, next}` cursor object of a paged list; each side is an opaque string or null.
+## The `{previous, next}` cursor object of a paged list; each side is an opaque string or an explicit null,
+## as the recorded lists carry both keys always.
 def encode_cursor(previous: Optional[String], next: Optional[String]) -> String
-  fields = ""
+  previous_text = "null"
   case previous
-    some(text) -> fields = "\"previous\":#{quoted(text)}"
+    some(text) -> previous_text = quoted(text)
     none -> nil
   end
 
+  next_text = "null"
   case next
-    some(text) ->
-      if fields.empty?
-        fields = "\"next\":#{quoted(text)}"
-      else
-        fields = "#{fields},\"next\":#{quoted(text)}"
-      end
-
+    some(text) -> next_text = quoted(text)
     none -> nil
   end
 
-  "{#{fields}}"
+  "{\"previous\":#{previous_text},\"next\":#{next_text}}"
 end
 
 ## A model reference (`Model.Ref`): `id` is the bare model id, with its provider beside it;

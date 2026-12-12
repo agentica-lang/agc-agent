@@ -58,16 +58,20 @@ def model_named(list: Protocol.ProviderList, provider_id: String, name: String) 
   none
 end
 
-## The one agent the compat listener offers, with the schema default's permissions.
+## The one agent the compat listener offers: the recorded `build` agent, name, description and permissions.
 def agent() -> Types.AgentInfo
   Types.AgentInfo(
     id: "build",
-    name: "build",
+    name: "Build",
+    description: some("The default agent. Executes tools based on configured permissions."),
     permissions: [
       Types.PermissionRule(action: "*", resource: "*", effect: "allow"),
       Types.PermissionRule(action: "read", resource: "*.env", effect: "ask"),
       Types.PermissionRule(action: "read", resource: "*.env.*", effect: "ask"),
       Types.PermissionRule(action: "read", resource: "*.env.example", effect: "allow"),
+      Types.PermissionRule(action: "question", resource: "*", effect: "allow"),
+      Types.PermissionRule(action: "browser", resource: "*", effect: "deny"),
+      Types.PermissionRule(action: "skill", resource: "browser", effect: "deny"),
     ],
   )
 end

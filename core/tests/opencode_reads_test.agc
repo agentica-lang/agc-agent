@@ -2,8 +2,10 @@ import HTTP from "std/http"
 import Testing from "pkg/bond/testing"
 import Protocol from "pkg/protocol/protocol"
 import Exchange from "../src/providers/exchange"
+import Catalog from "../src/providers/catalog"
 import OpencodeApp from "../src/http/opencode_app"
 import Translate from "../src/http/opencode_sessions"
+import Fake from "support/fake_llm"
 import H from "support/harness"
 
 def good() -> List[HTTP.Header] = [HTTP.Header(name: "Authorization", value: "Basic b3BlbmNvZGU6c2VjcmV0")]
@@ -44,13 +46,54 @@ end
 
 def in_query(token: String) -> String = token.replace("%", "%25").replace("|", "%7C")
 
+def field(json: JSON.Value, key: String) -> JSON.Value = JSON.get(json, key).unwrap_or(JSON.object({}))
+
+def object_keys(json: JSON.Value) -> List[String]
+  case JSON.node(json)
+    JSON.Node.Object(map) -> map.keys.sort
+    _ -> []
+  end
+end
+
+def array_items(json: JSON.Value) -> List[JSON.Value]
+  case JSON.node(json)
+    JSON.Node.Array(items) -> items
+    _ -> []
+  end
+end
+
+## The models.dev catalog of the fixtures, served on localhost: body runs with it started and loaded.
+def with_catalog(body: Fn[Catalog.Catalog, Result[Void]]) -> Result[Void]
+  tmp = System.env("TMPDIR").unwrap_or("/tmp")
+  dir = "#{tmp}/core-compat-catalog-#{Random.int(0, 999999999)}"
+  try Dir.mkdir_private(dir)
+  json = try Fake.fixture("models_dev/api.json")
+  handler = ->(_request: HTTP.Request) {
+    ok(HTTP.Response(status: 200, headers: [HTTP.Header(name: "Content-Type", value: "application/json")], body: json))
+  }
+
+  http = try HTTP.serve("127.0.0.1", 0, HTTP.app(handler))
+  catalog = Catalog.start(
+    Catalog.Options(url: "http://127.0.0.1:#{HTTP.local_port(http)}/api.json", cache: "#{dir}/models.json"),
+  )
+
+  result = body.call(catalog)
+  Catalog.stop(catalog)
+  HTTP.close_server(http)
+  _ = HTTP.wait(http)
+  _ = Path.remove(dir)
+  result
+end
+
 # The session list, one session and the active map answer the OpenCode shapes, translated from Finn ids.
 def test_the_session_reads_answer_the_open_code_shapes() -> Result[Void]
   H.using(H.Setup(replies: ["text.sse"], compat_password: "secret")) do |h|
     empty = try body_of(try compat(h, "/api/session"))
-    try Test.eq(empty, "{\"data\":[],\"cursor\":{}}")
-    fixture = try File.read_text("tests/fixtures/opencode/session.list.json")
-    try Test.assert(fixture.include?("\"cursor\""), "the recorded phase 0 fixture")
+    try Test.eq(empty, "{\"data\":[],\"cursor\":{\"previous\":null,\"next\":null}}")
+    fixture = try JSON.parse(try File.read_text("tests/fixtures/opencode/session.list.json"))
+    empty_parsed = try JSON.parse(empty)
+    try Test.eq(object_keys(empty_parsed), object_keys(fixture))
+    try Test.eq(object_keys(field(empty_parsed, "cursor")), object_keys(field(fixture, "cursor")))
     active = try body_of(try compat(h, "/api/session/active"))
     try Test.eq(active, "{\"data\":{}}")
 
@@ -61,6 +104,26 @@ def test_the_session_reads_answer_the_open_code_shapes() -> Result[Void]
     listed = try body_of(try compat(h, "/api/session?location%5Bdirectory%5D=#{h.work}"))
     try Test.assert(listed.include?("\"id\":\"#{oc_session(id)}\""), "the list: #{listed}")
     try Test.assert(listed.include?("\"projectID\":\"prj_"), "the list: #{listed}")
+
+    # The server's list carries every key the recorded phase 0 list carries, at every level.
+    listed_parsed = try JSON.parse(listed)
+    fixture_items = array_items(field(fixture, "data"))
+    server_items = array_items(field(listed_parsed, "data"))
+    try Test.eq(server_items.size, fixture_items.size)
+    try Test.eq(object_keys(listed_parsed), object_keys(fixture))
+    try Test.eq(object_keys(field(listed_parsed, "cursor")), object_keys(field(fixture, "cursor")))
+    for key in object_keys(fixture_items[0])
+      try Test.assert(object_keys(server_items[0]).include?(key), "the list item #{key}: #{listed}")
+    end
+
+    for key in ["tokens", "time", "location"]
+      try Test.eq(object_keys(field(server_items[0], key)), object_keys(field(fixture_items[0], key)))
+    end
+
+    try Test.eq(
+      object_keys(field(field(server_items[0], "tokens"), "cache")),
+      object_keys(field(field(fixture_items[0], "tokens"), "cache")),
+    )
 
     one = try body_of(try compat(h, "/api/session/#{oc_session(id)}"))
     try Test.assert(one.include?("\"location\":{\"directory\":\"#{h.work}\"}"), "the session: #{one}")
@@ -88,8 +151,12 @@ def test_the_session_reads_answer_the_open_code_shapes() -> Result[Void]
     projected = try body_of(try compat(h, "/api/session?project=#{Translate.project_id(h.work)}"))
     try Test.assert(projected.include?(oc_session(id)), "the project filter: #{projected}")
     archived = try body_of(try compat(h, "/api/session?archived=true"))
-    try Test.eq(archived, "{\"data\":[],\"cursor\":{}}")
-    try Test.eq(try body_of(try compat(h, "/api/session?parentID=#{oc_session(id)}")), "{\"data\":[],\"cursor\":{}}")
+    try Test.eq(archived, "{\"data\":[],\"cursor\":{\"previous\":null,\"next\":null}}")
+    try Test.eq(
+      try body_of(try compat(h, "/api/session?parentID=#{oc_session(id)}")),
+      "{\"data\":[],\"cursor\":{\"previous\":null,\"next\":null}}",
+    )
+
     top_level = try body_of(try compat(h, "/api/session?parentID=null"))
     try Test.assert(top_level.include?(oc_session(id)), "the null parent: #{top_level}")
     try Test.eq((try compat(h, "/api/session?limit=0")).status, 400)
@@ -118,7 +185,8 @@ def test_messages_group_the_turn_and_page() -> Result[Void]
     try Test.assert(all.include?("\"name\":\"bash\""), "the messages: #{all}")
     try Test.assert(all.include?("Hello"), "the messages: #{all}")
     try Test.assert(all.include?("\"id\":\"qwen2.5-0.5b-instruct\""), "the messages: #{all}")
-    try Test.assert(not all.include?("\"type\":\"text\",\"id\""), "the messages: #{all}")
+    try Test.eq(all.split("\"sessionID\":\"#{oc_session(id)}\"").size - 1, 2)
+    try Test.assert(all.include?("\"type\":\"text\",\"id\":\"prt_"), "the messages: #{all}")
 
     again = try body_of(try compat(h, path))
     try Test.eq(again, all)
@@ -126,12 +194,23 @@ def test_messages_group_the_turn_and_page() -> Result[Void]
     first = try body_of(try compat(h, "#{path}&limit=1"))
     try Test.assert(first.include?("\"type\":\"user\""), "the first page: #{first}")
     try Test.assert(not first.include?("\"type\":\"assistant\""), "the first page: #{first}")
+    first_items = array_items(field(try JSON.parse(first), "data"))
+    try Test.eq(first_items.size, 1)
+    try Test.eq(JSON.string(field(first_items[0], "type")).unwrap_or(""), "user")
+    try Test.eq(JSON.string(field(first_items[0], "sessionID")).unwrap_or(""), oc_session(id))
     next = cursor_next(first)
     try Test.assert(not next.empty?, "the first page: #{first}")
     base = "/api/session/#{oc_session(id)}/message"
     second = try body_of(try compat(h, "#{base}?limit=1&cursor=#{in_query(next)}"))
     try Test.assert(second.include?("\"type\":\"assistant\""), "the second page: #{second}")
     try Test.assert(not second.include?("\"type\":\"user\""), "the second page: #{second}")
+    second_items = array_items(field(try JSON.parse(second), "data"))
+    try Test.eq(second_items.size, 1)
+    try Test.eq(JSON.string(field(second_items[0], "type")).unwrap_or(""), "assistant")
+    try Test.eq(JSON.string(field(second_items[0], "sessionID")).unwrap_or(""), oc_session(id))
+    second_model = field(second_items[0], "model")
+    try Test.eq(JSON.string(field(second_model, "id")).unwrap_or(""), "qwen2.5-0.5b-instruct")
+    try Test.eq(JSON.string(field(second_model, "providerID")).unwrap_or(""), "local")
 
     only_user = try body_of(try compat(h, "#{path}&type=user"))
     try Test.assert(not only_user.include?("\"type\":\"assistant\""), "the user page: #{only_user}")
@@ -148,7 +227,11 @@ def test_messages_group_the_turn_and_page() -> Result[Void]
     try Test.eq((try compat(h, "#{base}?type=bogus")).status, 400)
     try Test.eq((try compat(h, "#{base}?limit=201")).status, 400)
     try Test.eq((try compat(h, "#{base}?cursor=bogus")).status, 400)
-    try Test.eq(try body_of(try compat(h, "#{base}?type=system")), "{\"data\":[],\"cursor\":{}}")
+    try Test.eq(
+      try body_of(try compat(h, "#{base}?type=system")),
+      "{\"data\":[],\"cursor\":{\"previous\":null,\"next\":null}}",
+    )
+
     Test.eq((try compat(h, "/api/session/ses_nope/message")).status, 404)
   end
 end
@@ -161,12 +244,24 @@ def test_the_catalog_reads_answer_their_shapes() -> Result[Void]
     models = try body_of(try compat(h, "/api/model"))
     try Test.assert(models.include?("\"location\":{\"directory\":"), "the models: #{models}")
     try Test.assert(models.include?("\"modelID\":"), "the models: #{models}")
+    model_items = array_items(field(try JSON.parse(models), "data"))
+    try Test.eq(model_items.size, 1)
+    try Test.eq(JSON.string(field(model_items[0], "id")).unwrap_or(""), "qwen2.5-0.5b-instruct")
+    try Test.eq(JSON.string(field(model_items[0], "modelID")).unwrap_or(""), "qwen2.5-0.5b-instruct")
+    try Test.eq(JSON.string(field(model_items[0], "providerID")).unwrap_or(""), "local")
 
     default = try body_of(try compat(h, "/api/model/default"))
     try Test.assert(default.include?("qwen2.5-0.5b-instruct"), "the default model: #{default}")
 
     providers = try body_of(try compat(h, "/api/provider"))
     try Test.assert(providers.include?("\"id\":\"local\""), "the providers: #{providers}")
+    provider_items = array_items(field(try JSON.parse(providers), "data"))
+    try Test.eq(provider_items.map { |item| JSON.string(field(item, "id")).unwrap_or("") }, ["anthropic", "local"])
+    for item in provider_items
+      try Test.assert(object_keys(item).include?("activation"), "the provider: #{providers}")
+      try Test.assert(object_keys(item).include?("package"), "the provider: #{providers}")
+    end
+
     denied = try Exchange.whole(
       "GET",
       "#{h.compat_url}/api/provider",
@@ -182,6 +277,31 @@ def test_the_catalog_reads_answer_their_shapes() -> Result[Void]
 
     agents = try body_of(try compat(h, "/api/agent"))
     try Test.assert(agents.include?("\"id\":\"build\""), "the agents: #{agents}")
+    agent_items = array_items(field(try JSON.parse(agents), "data"))
+    try Test.eq(agent_items.size, 1)
+    try Test.eq(JSON.string(field(agent_items[0], "name")).unwrap_or(""), "Build")
+    try Test.eq(
+      JSON.string(field(agent_items[0], "description")).unwrap_or(""),
+      "The default agent. Executes tools based on configured permissions.",
+    )
+
+    rules = array_items(field(agent_items[0], "permissions"))
+    try Test.eq(rules.size, 7)
+    try Test.assert(
+      agents.include?("\"action\":\"question\",\"resource\":\"*\",\"effect\":\"allow\""),
+      "the agent rules: #{agents}",
+    )
+
+    try Test.assert(
+      agents.include?("\"action\":\"browser\",\"resource\":\"*\",\"effect\":\"deny\""),
+      "the agent rules: #{agents}",
+    )
+
+    try Test.assert(
+      agents.include?("\"action\":\"skill\",\"resource\":\"browser\",\"effect\":\"deny\""),
+      "the agent rules: #{agents}",
+    )
+
     one_agent = try body_of(try compat(h, "/api/agent/build"))
     try Test.assert(one_agent.include?("\"id\":\"build\""), "the agent: #{one_agent}")
     try Test.eq((try compat(h, "/api/agent/nope")).status, 404)
@@ -236,6 +356,20 @@ def test_the_session_list_pages_without_repeating_the_order() -> Result[Void]
     page2 = try body_of(try compat(h, "/api/session?limit=1&cursor=#{in_query(next)}"))
     try Test.assert(page2.include?(other_seen), "the second page: #{page2}")
     try Test.assert(not page2.include?(first_seen), "the second page: #{page2}")
+
+    # Naming a directory or a project lists only the session of that folder, never the other one's.
+    in_work = try body_of(try compat(h, "/api/session?location%5Bdirectory%5D=#{h.work}"))
+    try Test.assert(in_work.include?(oc_session(first_id)), "in the work folder: #{in_work}")
+    try Test.assert(not in_work.include?(oc_session(second_id)), "in the work folder: #{in_work}")
+    in_other = try body_of(try compat(h, "/api/session?location%5Bdirectory%5D=#{h.work}/other"))
+    try Test.assert(in_other.include?(oc_session(second_id)), "in the other folder: #{in_other}")
+    try Test.assert(not in_other.include?(oc_session(first_id)), "in the other folder: #{in_other}")
+    work_project = try body_of(try compat(h, "/api/session?project=#{Translate.project_id(h.work)}"))
+    try Test.assert(work_project.include?(oc_session(first_id)), "the work project: #{work_project}")
+    try Test.assert(not work_project.include?(oc_session(second_id)), "the work project: #{work_project}")
+    other_project = try body_of(try compat(h, "/api/session?project=#{Translate.project_id("#{h.work}/other")}"))
+    try Test.assert(other_project.include?(oc_session(second_id)), "the other project: #{other_project}")
+    try Test.assert(not other_project.include?(oc_session(first_id)), "the other project: #{other_project}")
     Test.eq((try compat(h, "/api/session?cursor=bogus")).status, 400)
   end
 end
@@ -271,16 +405,137 @@ def test_a_non_end_turn_finish_is_the_finish_not_an_empty_part() -> Result[Void]
   end
 end
 
-# Finn's `default` sentinel for "no model chosen" is never offered as a model, nor chosen as the default.
+# Finn's `default` sentinel for "no model chosen" is never offered as a model, nor chosen as the default;
+# with no model offered at all, the default read answers the not-found shape, not a location without data.
 def test_the_default_model_is_never_the_sentinel() -> Result[Void]
   H.using(H.Setup(replies: [], compat_password: "secret", model: "default")) do |h|
     models = try body_of(try compat(h, "/api/model"))
     try Test.assert(not models.include?("\"id\":\"default\""), "the models: #{models}")
-    default = try body_of(try compat(h, "/api/model/default"))
+    try Test.eq(array_items(field(try JSON.parse(models), "data")).size, 0)
+    missing = try compat(h, "/api/model/default")
+    try Test.eq(missing.status, 404)
+    default = try body_of(missing)
+    try Test.assert(default.include?("ModelNotFoundError"), "the default model: #{default}")
     try Test.assert(not default.include?("\"id\":\"default\""), "the default model: #{default}")
     id = try H.new_session(h)
     one = try body_of(try compat(h, "/api/session/#{oc_session(id)}"))
     Test.assert(not one.include?("\"model\":{"), "the session: #{one}")
+  end
+end
+
+# The default model is the one last picked, stored with the login choice: after a login and picking the catalog's
+# second model for its provider, the read names that model, not the server's first of the provider.
+def test_the_default_model_is_the_model_last_picked() -> Result[Void]
+  with_catalog do |catalog|
+    try Test.assert(Catalog.wait(catalog, 10_000), "the catalog did not load")
+    listed = Catalog.models(catalog, "openai")
+    try Test.assert(listed.size >= 2, "the catalog models: #{listed}")
+    picked = listed[1]
+    setup = H.Setup(
+      replies: ["models_small.json"],
+      logins: ["openai"],
+      catalog: some(catalog),
+      compat_password: "secret",
+    )
+
+    H.using(setup) do |h|
+      answer = try H.post(h, Protocol.auth_path("openai"), Protocol.encode_login(Protocol.Login(key: "sk-1")))
+      try Test.eq(answer.status, 200)
+      _id = try H.new_session_in(h, h.work, none, some("openai"), model: some(picked), remember: true)
+      response = try compat(h, "/api/model/default")
+      try Test.eq(response.status, 200)
+      default = try body_of(response)
+      data = field(try JSON.parse(default), "data")
+      try Test.eq(JSON.string(field(data, "id")).unwrap_or(""), picked)
+      Test.eq(JSON.string(field(data, "providerID")).unwrap_or(""), "openai")
+    end
+  end
+end
+
+# A session that names no model of its own names a model of its own provider in its messages, never the
+# server provider's first model paired with its provider; a provider that offers no model names none at all.
+def test_messages_name_a_model_of_the_sessions_own_provider() -> Result[Void]
+  try H.using(H.Setup(replies: ["text.sse"], providers: ["other"], compat_password: "secret")) do |h|
+    id = try H.new_session_in(h, h.work, none, some("other"), model: some("default"))
+    sub = try H.subscribe(h, id)
+    _ = try H.send(h, id, "Hello.")
+    _ = try H.until(sub, Protocol.EventKind.TurnFinished)
+    body = try body_of(try compat(h, "/api/session/#{oc_session(id)}/message?order=asc"))
+    try Test.assert(body.include?("\"model\":{\"id\":\"m1\",\"providerID\":\"other\"}"), "the messages: #{body}")
+    Test.assert(not body.include?("qwen2.5-0.5b-instruct"), "the messages: #{body}")
+  end
+
+  H.using(H.Setup(replies: ["text.sse"], presets: ["fireworks"], compat_password: "secret")) do |h|
+    id = try H.new_session_in(h, h.work, none, some("fireworks"), model: some("default"))
+    sub = try H.subscribe(h, id)
+    _ = try H.send(h, id, "Hello.")
+    _ = try H.until(sub, Protocol.EventKind.TurnFinished)
+    body = try body_of(try compat(h, "/api/session/#{oc_session(id)}/message?order=asc"))
+    try Test.assert(body.include?("\"type\":\"assistant\""), "the messages: #{body}")
+    try Test.assert(not body.include?("\"id\":\"default\""), "the messages: #{body}")
+    try Test.assert(not body.include?("\"model\":{"), "the messages: #{body}")
+    Test.assert(not body.include?("qwen2.5-0.5b-instruct"), "the messages: #{body}")
+  end
+end
+
+# A session whose provider is not offered any more still answers its messages, naming no model, not an error.
+def test_messages_answer_for_a_session_whose_provider_is_gone() -> Result[Void]
+  setup = H.Setup(replies: ["text.sse"], providers: ["other"], compat_password: "secret")
+  H.using(setup) do |h|
+    id = try H.new_session_in(h, h.work, none, some("other"), model: some("default"))
+    sub = try H.subscribe(h, id)
+    _ = try H.send(h, id, "Hello.")
+    _ = try H.until(sub, Protocol.EventKind.TurnFinished)
+    gone = setup.with(providers: [])
+    H.restarted(h, gone, "") do |r|
+      response = try compat(r, "/api/session/#{oc_session(id)}/message?order=asc")
+      try Test.eq(response.status, 200)
+      body = try body_of(response)
+      try Test.assert(not body.include?("\"id\":\"default\""), "the messages: #{body}")
+      Test.assert(not body.include?("\"model\":{"), "the messages: #{body}")
+    end
+  end
+end
+
+# A read that names a location only sees the sessions of that folder: detail and messages answer 404 for a
+# session of another folder, and active leaves it out; unscoped reads stay global.
+def test_a_named_location_scopes_detail_messages_and_active() -> Result[Void]
+  H.using(H.Setup(replies: ["bash_echo.sse", "text.sse"], compat_password: "secret")) do |h|
+    try Dir.mkdir("#{h.work}/other")
+    id = try H.new_session_in(h, "#{h.work}/other")
+    sub = try H.subscribe(h, id)
+    _ = try H.send(h, id, "Echo it.")
+    sub = try H.until(sub, Protocol.EventKind.ApprovalRequested)
+
+    active_elsewhere = try body_of(try compat(h, "/api/session/active?location%5Bdirectory%5D=#{h.work}"))
+    try Test.assert(not active_elsewhere.include?(oc_session(id)), "the active sessions: #{active_elsewhere}")
+    active_here = try body_of(try compat(h, "/api/session/active?location%5Bdirectory%5D=#{h.work}/other"))
+    try Test.assert(active_here.include?(oc_session(id)), "the active sessions: #{active_here}")
+    active_unscoped = try body_of(try compat(h, "/api/session/active"))
+    try Test.assert(active_unscoped.include?(oc_session(id)), "the active sessions: #{active_unscoped}")
+
+    detail_elsewhere = try compat(h, "/api/session/#{oc_session(id)}?location%5Bdirectory%5D=#{h.work}")
+    try Test.eq(detail_elsewhere.status, 404)
+    try Test.assert((try body_of(detail_elsewhere)).include?("SessionNotFoundError"), "the detail elsewhere")
+    try Test.eq((try compat(h, "/api/session/#{oc_session(id)}")).status, 200)
+    try Test.eq((try compat(h, "/api/session/#{oc_session(id)}?location%5Bdirectory%5D=#{h.work}/other")).status, 200)
+
+    try Test.eq(
+      (try compat(h, "/api/session/#{oc_session(id)}/message?location%5Bdirectory%5D=#{h.work}")).status,
+      404,
+    )
+
+    try Test.eq((try compat(h, "/api/session/#{oc_session(id)}/message")).status, 200)
+
+    asked = try H.approval(sub)
+    _ = try H.approve(h, id, asked.approval_id, Protocol.Decision.Allow)
+    _ = try H.until(sub, Protocol.EventKind.TurnFinished)
+    try Test.eq(
+      (try compat(h, "/api/session/#{oc_session(id)}/message?location%5Bdirectory%5D=#{h.work}/other")).status,
+      200,
+    )
+
+    Test.eq((try compat(h, "/api/session/#{oc_session(id)}/message?location%5Bdirectory%5D=#{h.work}")).status, 404)
   end
 end
 
@@ -311,7 +566,7 @@ def test_a_tool_part_keeps_the_diff() -> Result[Void]
   ]
 
   encoded = Translate.groups_of(history, 0).map do |group|
-    Translate.encode_group(group, "s1", "build", "model", "local", 0).text
+    Translate.encode_group(group, "s1", "build", some("model"), "local", 0).text
   end
 
   joined = encoded.join("\n")
