@@ -29,7 +29,7 @@ def cancel(stream: Stream) -> Void
 end
 
 ## The outcome of a call. It drops the events not read yet, then waits for the end of the call. Errors: those of the
-## stream (`llm.protocol`, `llm.api`, `llm.network`) and `llm.cancelled`.
+## stream (`llm.protocol`, `llm.api`, `llm.server`, `llm.overloaded`, `llm.network`) and `llm.cancelled`.
 def response(stream: Stream) -> Result[Response]
   while not (stream.events.closed? and stream.events.empty?)
     _ = stream.events.recv(STREAM_WAIT_MS)

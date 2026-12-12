@@ -92,8 +92,8 @@ def request_body(request: Types.Request) -> Result[String]
   ok(JSON.encode(JSON.object(Body.merge_extra(body, request.extra))))
 end
 
-## Folds the `data` of one SSE event. Errors: `llm.api` (an `error` event, its type in `details`), `llm.protocol`
-## (bad JSON).
+## Folds the `data` of one SSE event. Errors: the kind of the `error` event (`Errors.stream_kind`, its type in
+## `details`), `llm.protocol` (bad JSON).
 def take(turn: Turn, data: String) -> Result[Types.Fold[Turn]]
   json = try Body.protocol(JSON.parse(data))
   case Body.text_at(json, "type")
@@ -142,7 +142,8 @@ def api_error[T](json: JSON.Value) -> Result[T]
   err = Body.json_at(json, "error").unwrap_or(json)
   kind = Body.text_at(err, "type")
   text = "#{kind} #{Body.text_at(err, "message")}".strip
-  error("llm: the API failed in the stream: #{text}", kind: Errors.stream_kind(text), details: {"type": kind})
+  names = Errors.error_names(err)
+  error("llm: the API failed in the stream: #{text}", kind: Errors.stream_kind(text, names), details: {"type": kind})
 end
 
 def ephemeral() -> JSON.Value = JSON.object({"type": JSON.from("ephemeral")})

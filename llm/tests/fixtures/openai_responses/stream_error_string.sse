@@ -1,0 +1,6 @@
+event: response.created
+data: {"type":"response.created","response":{"id":"resp_hand","object":"response","status":"in_progress"}}
+
+event: error
+data: {"type":"error","error":"server_error"}
+

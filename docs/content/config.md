@@ -37,6 +37,7 @@ Finn reads environment variables when the server starts, and a few JSON files. A
 | `files` | `{"command": ["rg", "--files"]}`: the program that lists the files for the `@` completion, in place of the built-in walk ([The files command](#the-files-command)) |
 | `compact_at` | a fixed context in tokens, such as `400000`, past which the history compacts, even when the model's window is not known; past the window itself it does not count and the percent limits instead; `FINN_COMPACT_AT` wins over it ([Compaction](sessions.md#compaction); read when the server starts: restart it after a change) |
 | `compact_percent` | the percent of the model's window past which the history compacts, from 1 to 100 (95 by default); `FINN_COMPACT_PERCENT` wins over it ([Compaction](sessions.md#compaction); read when the server starts: restart it after a change) |
+| `tries`, `retry_base_ms`, `retry_max_ms`, `retry_after_max_ms` | how often a failed call is tried again while nothing of its answer reached you: `tries` in all (3 by default; 1 turns the retry off), waiting `retry_base_ms` first (500), doubled each time to at most `retry_max_ms` (30000), or what `Retry-After` asks, up to `retry_after_max_ms` (120000); `FINN_TRIES` and the like win over them (read when the server starts: restart it after a change) |
 
 Every key is optional, and so is the file. How the rules work is on [Approvals and security](security.md#rules), and where they fall short in [What rules cannot do](security.md#what-rules-cannot-do).
 
@@ -142,6 +143,7 @@ A config file that does not read stays as it was, with the reason as a warning: 
 | `FINN_SUBAGENTS_MAX` | how many subagents of one session run at once (`0` for no cap): an `agent` call that does not fit is refused whole before any child starts ([Tools](tools.md#sub-agents)) |
 | `FINN_SUBAGENT_TIMEOUT_MS` | how long a subagent's turn runs before it is stopped (`0` for no timeout); its wake keeps the part of the answer there is ([Tools](tools.md#sub-agents)) |
 | `FINN_HTTP2` | `0` or `off` keeps HTTP/1.1 to the model providers; by default an `https://` provider is reached over HTTP/2 (ALPN) and a plain `http://` one over HTTP/1.1 |
+| `FINN_TRIES`, `FINN_RETRY_BASE_MS`, `FINN_RETRY_MAX_MS`, `FINN_RETRY_AFTER_MAX_MS` | how often a failed call is tried again while nothing of its answer reached you, and the waits between tries (3, 500, 30000 and 120000 by default; `FINN_TRIES` 1 turns the retry off), over `tries`, `retry_base_ms`, `retry_max_ms` and `retry_after_max_ms` of the config file |
 | `FINN_STATE_DIR`, `FINN_DATA_DIR` | the folders above |
 | `FINN_SERVER_COMMAND` | the program a client runs to start a server |
 

@@ -1,0 +1,2 @@
+data: {"error":{"code":500,"message":"prompt is too long: 9000 tokens > 8000 maximum","type":"server_error"}}
+

@@ -149,14 +149,14 @@ def test_length_is_max_tokens() -> Result[Void]
   Test.eq(response.message.content, [Ev.text_block("Sure, here are")])
 end
 
-def test_an_error_inside_the_stream_is_llm_api() -> Result[Void]
+def test_a_server_error_inside_the_stream_is_llm_server() -> Result[Void]
   fake = try Fake.start([try Fake.sse("openai_chat/stream_error.sse")])
   call = try LLM.stream(provider(fake), LLM.Request(model: MODEL, messages: [Ev.user("Say hello.")]))
   events = Ev.collect(call)
   result = LLM.response(call)
   try Fake.stop(fake)
   try Test.eq(Ev.texts(events), "Hello!")
-  Test.eq(Ev.kind(result), "llm.api")
+  Test.eq(Ev.kind(result), "llm.server")
 end
 
 def test_a_429_is_tried_again_after_retry_after() -> Result[Void]

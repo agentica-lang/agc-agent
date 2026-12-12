@@ -13,6 +13,10 @@ EVENTS_CAPACITY = 64
 TAIL_WAIT_MS = 250
 POOL_WAIT_MS = 31_536_000_000
 BODY_POLL_MS = 120_000
+FRESH_KEY = "fresh"
+SHOWN_KEY = "shown"
+TRIES_KEY = "tries"
+STOPPED_KEY = "stopped"
 
 ## How a provider talks to its API.
 struct Options
@@ -24,8 +28,9 @@ struct Options
   timeout_ms: Int = 120_000
   ## The longest wait for the next piece of a stream: a stream silent for longer fails.
   read_timeout_ms: Int = 120_000
-  ## Tries of a request that fails before its stream starts (429, 5xx, network), with waits from `retry_base_ms`,
-  ## doubled each time, at most `retry_max_ms`, or what `Retry-After` asks when it asks for longer.
+  ## Tries of a call that fails before its stream starts (429, 5xx, network), and of one whose stream fails with
+  ## such an error before any output reached the client, with waits from `retry_base_ms`, doubled each time, at
+  ## most `retry_max_ms`, or what `Retry-After` asks when it asks for longer. 1 turns the retry off.
   tries: Int = 3
   retry_base_ms: Int = 500
   retry_max_ms: Int = 30_000
@@ -176,8 +181,20 @@ private
 struct Job[S]
   config: Config
   wire: Wire[S]
-  http: Client.Stream
+  ## The stream of the try in flight, in a channel of one: `start_stream` puts the stream it opened, a retry
+  ## replaces it (cancelling the old). `read` and `stop` always act on the stream found here. `fresh` says
+  ## the first try has not read it yet; `shown` says an event with output reached the client. `tried` counts
+  ## the opens of `start_stream`, so the tries of both stages add up to the configured ones. `stopped` says
+  ## `stop` was called, so a stream opened after `stop` looked in `current` is cancelled instead of read.
+  current: Channel[Client.Stream]
+  fresh: ATS[String, Bool]
+  shown: ATS[String, Bool]
+  tried: ATS[String, Int]
+  stopped: ATS[String, Bool]
   events: Channel[Types.Event]
+  body: Bytes
+  extra: Map[String, String]
+  lease: Lease
 end
 
 struct Lease
@@ -205,23 +222,56 @@ end
 def start_stream[S](config: Config, wire: Wire[S], request: Types.Request) -> Result[Api.Stream]
   body = (try wire.body.call(request)).bytes
   lease = try acquire(config)
-  case Errors.with_retry(retry(config), -> { open(lease, config, wire, body, request.headers) })
+  tried: ATS[String, Int] = ATS.new()
+  tried.put(TRIES_KEY, 0)
+  case Errors.with_retry(retry(config), -> { counted_open(lease, config, wire, body, request.headers, tried) })
     error(e) ->
       close_lease(lease)
       error(e)
     ok(http) ->
       events: Channel[Types.Event] = Channel.new(EVENTS_CAPACITY)
-      job = Job(config: config, wire: wire, http: http, events: events)
+      current: Channel[Client.Stream] = Channel.new(1)
+      _ = current.send(http, 0)
+      fresh: ATS[String, Bool] = ATS.new()
+      fresh.put(FRESH_KEY, true)
+      shown: ATS[String, Bool] = ATS.new()
+      shown.put(SHOWN_KEY, false)
+      stopped: ATS[String, Bool] = ATS.new()
+      stopped.put(STOPPED_KEY, false)
+      job = Job(
+        config: config,
+        wire: wire,
+        current: current,
+        fresh: fresh,
+        shown: shown,
+        tried: tried,
+        stopped: stopped,
+        events: events,
+        body: body,
+        extra: request.headers,
+        lease: lease,
+      )
+
       reader = Task.spawn do read(job, lease) end
       ok(Api.Stream(events: events, done: reader, stop: -> { stop(job, lease, reader) }))
   end
 end
 
 def stop[S](job: Job[S], lease: Lease, reader: Task[Result[Types.Response]]) -> Void
+  job.stopped.put(STOPPED_KEY, true)
   Task.cancel(reader)
-  Client.cancel(job.http)
+  for http in option_list(current_stream(job))
+    Client.cancel(http)
+  end
+
   job.events.close
   _ = Task.await(reader)
+  # The reader is gone, so it cannot publish again: cancel what it left in `current`, even if it opened that
+  # stream after the look-up above (its `stopped` check also refuses such a stream, this is the belt to that).
+  for http in option_list(current_stream(job))
+    cancel_unread(http)
+  end
+
   close_lease(lease)
 end
 
@@ -229,18 +279,58 @@ def read[S](job: Job[S], lease: Lease) -> Result[Types.Response]
   result = read_events(job)
   job.events.close
   if result.ok?
-    _ = drain(job.http, TAIL_WAIT_MS)
+    for http in option_list(current_stream(job))
+      _ = drain(http, TAIL_WAIT_MS)
+    end
   end
 
-  cancel_unread(job.http)
+  for http in option_list(current_stream(job))
+    cancel_unread(http)
+  end
+
   close_lease(lease)
   result
+end
+
+## The stream of the try in flight: what `current` holds now, put back for the next reader of it.
+def current_stream[S](job: Job[S]) -> Optional[Client.Stream]
+  case job.current.recv(0)
+    ok(http) ->
+      _ = job.current.send(http, 0)
+      some(http)
+    error(_) -> none
+  end
+end
+
+## Puts `http` in `current` as the stream of the try in flight, cancelling the one it replaces. The new stream
+## is published before the old is cancelled, so `current` is never empty across a cancel call a `stop` landing
+## in between could miss.
+def replace_current[S](job: Job[S], http: Client.Stream) -> Void
+  old = job.current.recv(0)
+  _ = job.current.send(http, 0)
+  case old
+    ok(previous) -> cancel_unread(previous)
+    error(_) -> nil
+  end
 end
 
 def cancel_unread(http: Client.Stream) -> Void
   if not http.body.closed?
     Client.cancel(http)
   end
+end
+
+## `open`, counted in `tried`: each try of `start_stream` spends one of the configured tries.
+def counted_open[S](
+  lease: Lease,
+  config: Config,
+  wire: Wire[S],
+  body: Bytes,
+  extra: Map[String, String],
+  tried: ATS[String, Int],
+) -> Result[Client.Stream]
+  tried.put(TRIES_KEY, tried.get(TRIES_KEY).unwrap_or(0) + 1)
+  open(lease, config, wire, body, extra)
 end
 
 # A 2xx answer comes back with its body unread; any other is read whole and becomes its error.
@@ -273,11 +363,80 @@ def open[S](
   Errors.from_status(http.status, http.headers, bytes)
 end
 
+## Reads the events of one call, trying it again while it fails with an error worth another try and nothing with
+## output reached the client yet (no text, thinking or tool call delta): the client sees one call. The first try
+## reads the stream `start_stream` opened; a later one opens its own.
 def read_events[S](job: Job[S]) -> Result[Types.Response]
+  Errors.with_retry_if(stream_retry(job), -> { attempt(job) }, ->(e) { Errors.retryable?(e) and not is_shown(job) })
+end
+
+## The retry of the stream stage: the tries `start_stream` already used to open the first stream leave the
+## ones that stay for it (the opened stream is its first try), and its first wait continues the doubling of
+## the waits already slept (`base_ms` doubled once per try spent), capped as configured. A long `Retry-After`
+## waited out in the first stage does not carry over: the doubling counts tries spent, not time waited, and
+## the configured cap bounds the wait either way.
+def stream_retry[S](job: Job[S]) -> Errors.Retry
+  configured = retry(job.config)
+  used = job.tried.get(TRIES_KEY).unwrap_or(1)
+  wait_ms = configured.base_ms
+  for _ in 1..(used - 1)
+    wait_ms = [wait_ms * 2, configured.max_ms].min.unwrap!
+  end
+
+  Errors.Retry(
+    tries: [configured.tries - used + 1, 1].max.unwrap!,
+    base_ms: wait_ms,
+    max_ms: configured.max_ms,
+    retry_after_max_ms: configured.retry_after_max_ms,
+  )
+end
+
+def is_shown[S](job: Job[S]) -> Bool = job.shown.get(SHOWN_KEY).unwrap_or(false)
+
+def is_stopped[S](job: Job[S]) -> Bool = job.stopped.get(STOPPED_KEY).unwrap_or(false)
+
+# A stream found or opened after `stop` was called: cancelled at once instead of read, and the cancelled error.
+def cancelled_stream(http: Client.Stream) -> Result[Client.Stream]
+  cancel_unread(http)
+  error("llm: the stream was cancelled", kind: "llm.cancelled")
+end
+
+def attempt[S](job: Job[S]) -> Result[Types.Response]
+  pristine = job.fresh.get(FRESH_KEY).unwrap_or(false)
+  job.fresh.put(FRESH_KEY, false)
+  http = try stream_of(job, pristine)
+  result = read_once(job, http)
+  case result
+    error(_) -> cancel_unread(http)
+    ok(_) -> nil
+  end
+
+  result
+end
+
+## The stream of a try: the one in `current` for the first, a new one for a later try, which replaces it
+## (cancelling the old) before returning.
+def stream_of[S](job: Job[S], pristine: Bool) -> Result[Client.Stream]
+  if pristine
+    case current_stream(job)
+      some(http) ->
+        return cancelled_stream(http) if is_stopped(job)
+        return ok(http)
+      none -> return error("llm: the stream was cancelled", kind: "llm.cancelled")
+    end
+  end
+
+  opened = try open(job.lease, job.config, job.wire, job.body, job.extra)
+  return cancelled_stream(opened) if is_stopped(job)
+  replace_current(job, opened)
+  ok(opened)
+end
+
+def read_once[S](job: Job[S], http: Client.Stream) -> Result[Types.Response]
   parser = SSE.parser()
   state = job.wire.begin.call()
   while not job.wire.ended.call(state)
-    case job.http.body.recv(BODY_POLL_MS)
+    case http.body.recv(BODY_POLL_MS)
       ok(piece) ->
         fed = try sse_error(SSE.feed(parser, piece))
         parser = fed.parser
@@ -302,10 +461,29 @@ end
 
 def send[S](job: Job[S], event: Types.Event) -> Result[Void]
   case job.events.send(event, job.config.options.timeout_ms)
-    ok(_) -> ok()
+    ok(_) ->
+      if output?(event)
+        job.shown.put(SHOWN_KEY, true)
+      end
+
+      ok()
     error(e) ->
       message = "llm: the events were not read for #{job.config.options.timeout_ms} ms"
       error(message, kind: "llm.slow_reader", cause: e)
+  end
+end
+
+# `UsageUpdate` is deliberately not output: it carries none of the answer, callers take usage from the final
+# Response, and a call tried again legitimately emits it again (pinned in `errors_test`). Keep this set in sync
+# with the agent's `output?` in core (`core/src/agent/agent.agc`): the two shown rules must agree.
+## Whether `event` carries output the client has seen: a text, thinking or tool call delta.
+def output?(event: Types.Event) -> Bool
+  case event
+    Types.Event.TextDelta(_) -> true
+    Types.Event.ThinkingDelta(_) -> true
+    Types.Event.ToolUseStart(_) -> true
+    Types.Event.ToolInputDelta(_) -> true
+    _ -> false
   end
 end
 

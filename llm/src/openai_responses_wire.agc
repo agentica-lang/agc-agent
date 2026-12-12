@@ -89,8 +89,8 @@ def body_of(request: Types.Request, max_output: Bool) -> Result[String]
   ok(JSON.encode(JSON.object(Body.merge_extra(body, request.extra))))
 end
 
-## Folds the `data` of one SSE event. Errors: `llm.api` (`response.failed`, an `error` event), `llm.protocol` (bad
-## JSON).
+## Folds the `data` of one SSE event. Errors: the kind of `response.failed` or of an `error` event
+## (`Errors.stream_kind`), `llm.protocol` (bad JSON).
 def take(turn: Turn, data: String) -> Result[Types.Fold[Turn]]
   json = try Body.protocol(JSON.parse(data))
   kind = Body.text_at(json, "type")
@@ -158,10 +158,9 @@ end
 
 def api_error[T](json: JSON.Value) -> Result[T]
   err = Body.json_at(json, "error").unwrap_or(json)
-  message = Body.text_at(err, "message")
-  code = Body.text_at(err, "code")
-  text = "#{code} #{message}".strip
-  error("llm: the API failed in the stream: #{text}", kind: Errors.stream_kind(text))
+  text = Errors.error_fields(err)
+  names = Errors.error_names(err)
+  error("llm: the API failed in the stream: #{text}", kind: Errors.stream_kind(text, names))
 end
 
 def tool_choice(choice: Types.ToolChoice) -> String

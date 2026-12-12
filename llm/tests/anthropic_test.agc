@@ -126,14 +126,14 @@ def test_a_tool_call_streams_in_pieces() -> Result[Void]
   )
 end
 
-def test_an_error_in_the_stream_is_llm_api() -> Result[Void]
+def test_an_overloaded_error_in_the_stream_is_llm_overloaded() -> Result[Void]
   fake = try Fake.start([try Fake.sse("anthropic/stream_error.sse")])
   call = try LLM.stream(provider(fake), LLM.Request(model: LLM.ANTHROPIC_MODEL, messages: [Ev.user("Say hello.")]))
   result = LLM.response(call)
   try Fake.stop(fake)
   case result
-    ok(_) -> error("expected llm.api")
-    error(e) -> Test.eq([e.kind, e.details.get("type").unwrap_or("")], ["llm.api", "overloaded_error"])
+    ok(_) -> error("expected llm.overloaded")
+    error(e) -> Test.eq([e.kind, e.details.get("type").unwrap_or("")], ["llm.overloaded", "overloaded_error"])
   end
 end
 
