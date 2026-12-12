@@ -22,6 +22,10 @@ Written by hand, from the documented shapes of the Anthropic API:
   (`overloaded_error`).
 - `stream_overloaded_error.sse`: `message_start`, then an `error` event
   (`overloaded_error`) before any delta.
+- `stream_api_error.sse`: `message_start`, then an `error` event (`api_error`)
+  before any delta.
+- `stream_tool_error.sse`: a `tool_use` block starts, then an `error` event
+  (`overloaded_error`): a tool call already shown, still no input pieces.
 - `stream_invalid_error.sse`: an `error` event (`invalid_request_error`) whose
   message names provider failures in words only.
 - `prompt_too_long.json` and `context_limit.json`: 400 bodies (`invalid_request_error`) when the prompt does not

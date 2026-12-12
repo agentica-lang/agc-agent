@@ -57,6 +57,7 @@ def test_a_provider_side_error_in_the_stream_before_any_output_is_tried_again() 
     ["openai_chat/stream_server_error.sse", "openai_chat/text.sse"],
     ["openai_responses/stream_server_error.sse", "openai_responses/text.sse"],
     ["anthropic/stream_overloaded_error.sse", "anthropic/text.sse"],
+    ["anthropic/stream_api_error.sse", "anthropic/text.sse"],
   ]
 
   for row in cases
@@ -281,6 +282,107 @@ def test_the_wait_grows_across_the_stages_of_a_call() -> Result[Void]
   try Fake.stop(fake)
   try Test.eq([Ev.kind(result), "#{again}"], ["ok", "false"])
   Test.assert(waited >= 300, "the waits across the stages: #{waited} ms")
+end
+
+## With `tries: 1` the retry is off: a provider-side stream error before any output ends the call at once.
+def test_a_stream_error_with_tries_1_is_not_tried_again() -> Result[Void]
+  fake = try Fake.start([try Fake.sse("openai_chat/stream_server_error.sse"), try Fake.sse("openai_chat/text.sse")])
+
+  options = LLM.Options(timeout_ms: 5000, tries: 1, retry_base_ms: 1)
+  call = try LLM.stream(provider_with("openai_chat", fake, options), request())
+  events = Ev.collect(call)
+  result = LLM.response(call)
+  try Fake.next_request(fake)
+  again = fake.seen.recv(0).ok?
+  try Fake.stop(fake)
+  try Test.eq([Ev.kind(result), Ev.texts(events), "#{again}"], ["llm.server", "", "false"])
+  ok()
+end
+
+## The same failure after a tool call already started is not tried again either: the start reached the client, so
+## a second try could show the tool twice.
+def test_a_provider_side_error_after_a_tool_call_start_is_not_tried_again() -> Result[Void]
+  fake = try Fake.start([try Fake.sse("anthropic/stream_tool_error.sse"), try Fake.sse("anthropic/text.sse")])
+  call = try LLM.stream(provider("anthropic/stream_tool_error.sse", fake), request())
+  events = Ev.collect(call)
+  result = LLM.response(call)
+  try Fake.next_request(fake)
+  again = fake.seen.recv(0).ok?
+  try Fake.stop(fake)
+  try Test.eq([Ev.kind(result), "#{again}"], ["llm.overloaded", "false"])
+  try Test.eq(Ev.starts(events), [0])
+  ok()
+end
+
+## An error sent as a bare string has no code or type field: the string itself is its name, so a string-shaped
+## `server_error` is classified and tried again like the object shape, before any output.
+def test_a_string_shaped_stream_error_naming_a_provider_failure_is_tried_again() -> Result[Void]
+  cases = [
+    ["openai_chat/stream_error_string.sse", "openai_chat/text.sse"],
+    ["openai_responses/stream_error_string.sse", "openai_responses/text.sse"],
+  ]
+
+  for row in cases
+    fake = try Fake.start([try Fake.sse(row[0]), try Fake.sse(row[1])])
+    call = try LLM.stream(provider(row[0], fake), request())
+    events = Ev.collect(call)
+    result = LLM.response(call)
+    try Fake.next_request(fake)
+    try Fake.next_request(fake)
+    again = fake.seen.recv(0).ok?
+    try Fake.stop(fake)
+    try Test.eq([row[0], Ev.kind(result)], [row[0], "ok"])
+    try Test.assert(Ev.texts(events).start_with?("Hello!"), "#{row[0]}: one answer, got #{Ev.texts(events).inspect}")
+    try Test.assert(not again, "#{row[0]} was asked a third time")
+  end
+
+  ok()
+end
+
+## A stream that sends nothing at all fails as `llm.network` at the read timeout; nothing reached the client, so
+## it is tried again like any retryable failure before output (the configured tries bound the total wait).
+def test_a_stream_silent_before_any_output_is_tried_again() -> Result[Void]
+  silent = (try Fake.sse("openai_chat/text.sse")).with(stall_after: 0)
+  fake = try Fake.start([silent, try Fake.sse("openai_chat/text.sse")])
+  options = LLM.Options(timeout_ms: 5000, read_timeout_ms: 300, tries: 2, retry_base_ms: 1)
+  call = try LLM.stream(provider_with("openai_chat", fake, options), request())
+  events = Ev.collect(call)
+  result = LLM.response(call)
+  try Fake.next_request(fake)
+  try Fake.next_request(fake)
+  again = fake.seen.recv(0).ok?
+  try Fake.stop(fake)
+  try Test.eq([Ev.kind(result), "#{again}"], ["ok", "false"])
+  try Test.assert(Ev.texts(events).start_with?("Hello!"), "one answer, got #{Ev.texts(events).inspect}")
+  ok()
+end
+
+## Cancelling while a retry waits for its response head frees the only pool slot: the head was never published
+## as the stream in flight, so it must be refused and cancelled when it lands, not read or leaked.
+def test_cancelling_a_call_while_its_retry_head_is_delayed_frees_the_pool_slot() -> Result[Void]
+  delayed = (try Fake.sse("openai_chat/text.sse")).with(head_wait_ms: 5000)
+  fake = try Fake.start([
+    try Fake.sse("openai_chat/stream_server_error.sse"),
+    delayed,
+    try Fake.json(200, "openai_chat/models.json"),
+  ])
+
+  shared = try LLM.transport(pool_size: 1)
+  options = LLM.Options(transport: some(shared), timeout_ms: 1500, read_timeout_ms: 10_000, retry_base_ms: 1)
+  provider = provider_with("openai_chat", fake, options)
+  call = try LLM.stream(provider, request())
+  try Fake.next_request(fake)
+  try Fake.next_request(fake)
+  started = Time.monotonic_ms()
+  LLM.cancel(call)
+  waited = Time.monotonic_ms() - started
+  kind = Ev.kind(LLM.response(call))
+  models = LLM.models(provider)
+  LLM.close_transport(shared)
+  try Fake.stop(fake)
+  try Test.eq(kind, "llm.cancelled")
+  try Test.assert(waited < 2000, "the cancel waited #{waited} ms")
+  Test.eq(models, ok(chat_models()))
 end
 
 def test_an_error_in_the_stream_that_says_the_prompt_does_not_fit_is_context_overflow() -> Result[Void]

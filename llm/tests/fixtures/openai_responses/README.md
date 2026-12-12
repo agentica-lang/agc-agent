@@ -23,6 +23,8 @@ Changed or written by hand, from the documented event shapes:
   before any delta of the answer.
 - `stream_server_error_type.sse`: `response.failed` with the type
   `server_error` and no code, before any delta.
+- `stream_error_string.sse`: an `error` event whose error is the string
+  `server_error` itself, before any delta.
 - `stream_invalid_error.sse`: `response.failed` (`invalid_request_error`)
   whose message names provider failures in words only.
 - `encrypted_reasoning.sse`: as OpenAI and Codex stream it: a reasoning item

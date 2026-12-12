@@ -147,7 +147,7 @@ def take_step(turn: Turn, data: String) -> Result[Step]
   json = try Body.protocol(JSON.parse(data))
   case JSON.get(json, "error")
     ok(err) ->
-      names = [Body.text_at(err, "code"), Body.text_at(err, "type")]
+      names = Errors.error_names(err)
       return error(
         "llm: the API failed in the stream: #{err}",
         kind: Errors.stream_kind(Errors.error_fields(err), names),

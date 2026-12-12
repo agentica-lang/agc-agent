@@ -77,6 +77,15 @@ def stream_kind(text: String, names: List[String]) -> String
   KIND_API
 end
 
+## The code and type alone of an API's error object, the values `stream_kind` matches its markers against, or
+## the error itself when it is a string: a string error has no code or type fields, so the string is its name.
+def error_names(err: JSON.Value) -> List[String]
+  case JSON.string(err)
+    ok(text) -> [text]
+    error(_) -> ["code", "type"].map { |key| field_text(err, key) }
+  end
+end
+
 ## The code, type and message of an API's error object, or the error itself when it is a string: what a refusal says,
 ## without the values of the request that it echoes.
 def error_fields(err: JSON.Value) -> String

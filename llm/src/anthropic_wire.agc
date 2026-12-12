@@ -142,7 +142,7 @@ def api_error[T](json: JSON.Value) -> Result[T]
   err = Body.json_at(json, "error").unwrap_or(json)
   kind = Body.text_at(err, "type")
   text = "#{kind} #{Body.text_at(err, "message")}".strip
-  names = [kind, Body.text_at(err, "code")]
+  names = Errors.error_names(err)
   error("llm: the API failed in the stream: #{text}", kind: Errors.stream_kind(text, names), details: {"type": kind})
 end
 
