@@ -473,6 +473,9 @@ def send[S](job: Job[S], event: Types.Event) -> Result[Void]
   end
 end
 
+# `UsageUpdate` is deliberately not output: it carries none of the answer, callers take usage from the final
+# Response, and a call tried again legitimately emits it again (pinned in `errors_test`). Keep this set in sync
+# with the agent's `output?` in core (`core/src/agent/agent.agc`): the two shown rules must agree.
 ## Whether `event` carries output the client has seen: a text, thinking or tool call delta.
 def output?(event: Types.Event) -> Bool
   case event

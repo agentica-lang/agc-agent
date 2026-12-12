@@ -385,6 +385,45 @@ def test_cancelling_a_call_while_its_retry_head_is_delayed_frees_the_pool_slot()
   Test.eq(models, ok(chat_models()))
 end
 
+## A usage update is not output: it carries none of the answer, so a provider failure after one is still tried
+## again, and the retry legitimately emits a second usage update (callers take usage from the final response).
+def test_a_usage_update_before_a_provider_failure_does_not_block_the_retry() -> Result[Void]
+  fake = try Fake.start([try Fake.sse("openai_chat/stream_usage_error.sse"), try Fake.sse("openai_chat/text.sse")])
+  call = try LLM.stream(provider("openai_chat/stream_usage_error.sse", fake), request())
+  events = Ev.collect(call)
+  result = LLM.response(call)
+  try Fake.next_request(fake)
+  try Fake.next_request(fake)
+  try Fake.stop(fake)
+  usage = 0
+  for event in events
+    case event
+      LLM.Event.UsageUpdate(_) -> usage = usage + 1
+      _ -> nil
+    end
+  end
+
+  try Test.eq(Ev.kind(result), "ok")
+  try Test.assert(Ev.texts(events).start_with?("Hello!"), "one answer, got #{Ev.texts(events).inspect}")
+  try Test.eq(usage, 2)
+  ok()
+end
+
+## Context overflow wins over the provider markers: an error that names a provider failure as its type and says
+## the prompt does not fit is `llm.context_overflow`, and is not tried again.
+def test_a_provider_failure_that_says_the_prompt_does_not_fit_is_context_overflow() -> Result[Void]
+  fake = try Fake.start([try Fake.sse("openai_chat/stream_server_overflow.sse"), try Fake.sse("openai_chat/text.sse")])
+
+  call = try LLM.stream(provider("openai_chat/stream_server_overflow.sse", fake), request())
+  _ = Ev.collect(call)
+  result = LLM.response(call)
+  try Fake.next_request(fake)
+  again = fake.seen.recv(0).ok?
+  try Fake.stop(fake)
+  try Test.eq([Ev.kind(result), "#{again}"], [OVERFLOW, "false"])
+  ok()
+end
+
 def test_an_error_in_the_stream_that_says_the_prompt_does_not_fit_is_context_overflow() -> Result[Void]
   for name in [
     "anthropic/stream_context_overflow.sse", "openai_chat/stream_context_overflow.sse",

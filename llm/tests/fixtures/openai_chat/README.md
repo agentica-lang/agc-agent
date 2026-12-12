@@ -39,6 +39,10 @@ Written by hand, since llama-server does not send them on demand:
   before any chunk of the answer.
 - `stream_error_string.sse`: the error is the string `server_error` itself,
   before any chunk of the answer.
+- `stream_usage_error.sse`: a usage-only chunk, then an error object
+  (`server_error`): usage shown, but no answer yet.
+- `stream_server_overflow.sse`: an error object (`server_error`) whose message
+  also says the prompt does not fit.
 - `stream_invalid_error.sse`: an error object (`invalid_request_error`) whose
   message names provider failures in words only.
 - `tool_calls_no_index.sse`: two whole tool calls with no `index`, as some

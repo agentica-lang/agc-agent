@@ -1200,7 +1200,8 @@ def subagent_timeout_ms(read: Fn[String, Result[String]]) -> Result[Int]
 end
 
 # One setting of the retry of a failed call: `variable`, else `key` of the user's config file, else `fallback`:
-# a number of at least `least`, said as `what`; anything else stops the start.
+# a number of at least `least`, said as `what`; anything else stops the start. No upper bound, like `drain_ms`:
+# an absurd `tries` only retries until the call is stopped, and stopping cancels at once.
 def retry_setting(
   read: Fn[String, Result[String]],
   found: UserFile,

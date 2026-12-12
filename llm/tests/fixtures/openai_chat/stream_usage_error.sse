@@ -1,0 +1,4 @@
+data: {"id":"chatcmpl-hand","object":"chat.completion.chunk","choices":[],"created":1794777256,"model":"qwen2.5-0.5b-instruct","usage":{"prompt_tokens":40,"completion_tokens":0,"total_tokens":40}}
+
+data: {"error":{"code":500,"message":"The model failed to generate a response.","type":"server_error"}}
+
