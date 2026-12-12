@@ -59,7 +59,7 @@ A `status_line` that is not an object, or whose `left` or `right` is not a list 
 
 ## The users file
 
-The web users for the web UI login live beside this file, in `webui-users.json` (mode 0600), managed with `finn user add|passwd|list|remove` ([CLI and TUI](cli.md#commands)): `{"users": [{"username", "user_id", "password_hash"}]}`, with only scrypt hashes of the passwords, never the passwords themselves.
+The web users for the web UI login live beside this file, in `webui-users.json` (mode 0600), managed with `finn user add|passwd|list|remove` ([CLI and TUI](cli.md#commands)): `{"users": [{"username", "user_id", "password_hash"}]}`, with only scrypt hashes of the passwords, never the passwords themselves. Run one `finn user` command at a time: commands that run at the same time are last-writer-wins (the file is never torn by a half-written save).
 
 ## The project file
 

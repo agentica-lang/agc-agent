@@ -30,6 +30,12 @@ def test_add_refuses_duplicates_bad_names_and_bad_passwords() -> Result[Void]
   within_users do |dir|
     path = "#{dir}/webui-users.json"
     try Users.save(path, [seeded("ana", "0")])
+    try File.chmod(path, 0o644)
+    loose = Users.load(path)
+    try Test.assert(not loose.ok? and loose.message.include?("chmod 600"), loose.message)
+    try Test.error?(Users.add(path, "bob", "correct horse battery"))
+    try File.chmod(path, 0o600)
+    try Test.eq(try Users.load(path), [seeded("ana", "0")])
     duplicate = Users.add(path, "ANA", "another password")
     try Test.assert(not duplicate.ok? and duplicate.message.include?("ana"), duplicate.message)
     for bad in ["ab", "a!", "has space", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]
@@ -72,19 +78,46 @@ def test_a_malformed_file_is_refused_and_never_overwritten() -> Result[Void]
   within_users do |dir|
     path = "#{dir}/webui-users.json"
     try File.write_text(path, "{not json")
+    try File.chmod(path, 0o600)
     try Test.error?(Users.load(path))
     try Test.error?(Users.add(path, "ana", "correct horse battery"))
     try Test.eq(try File.read_text(path), "{not json")
-    record = "\"user_id\":\"123e4567-e89b-42d3-a456-426614174000\",\"password_hash\":\"scrypt$hash\""
+    # Each body but the hash rows carries a format-valid dummy digest, so it fails for its own reason only.
+    record = [
+      "\"user_id\":\"123e4567-e89b-42d3-a456-426614174000\",",
+      "\"password_hash\":\"scrypt$65536$8$2$AAECAwQFBgcICQoLDA0ODw==$AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=\"",
+    ].join("")
+
+    no_hash = [
+      "\"username\":\"ana\",\"user_id\":\"123e4567-e89b-42d3-a456-426614174000\",",
+      "\"password_hash\":\"\"",
+    ].join("")
+
+    x_hash = [
+      "\"username\":\"ana\",\"user_id\":\"123e4567-e89b-42d3-a456-426614174000\",",
+      "\"password_hash\":\"x\"",
+    ].join("")
+
+    bad_salt = [
+      "\"username\":\"ana\",\"user_id\":\"123e4567-e89b-42d3-a456-426614174000\",",
+      "\"password_hash\":\"scrypt$65536$8$2$not-base64!!$AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=\"",
+    ].join("")
+
     for body in [
       "{\"users\":[{\"username\":\"Ana\",#{record}}]}",
       "{\"users\":[{\"username\":\"ana\",#{record}},{\"username\":\"ana\",#{record}}]}",
       "{\"users\":[{\"username\":\"ana\",#{record}},{\"username\":\"bob\",#{record}}]}",
-      "{\"users\":[{\"username\":\"ana\",\"user_id\":\"nope\",\"password_hash\":\"scrypt$hash\"}]}",
-      "{\"users\":[{\"username\":\"ana\",\"password_hash\":\"scrypt$hash\"}]}",
+      "{\"users\":[{\"username\":\"ana\",\"user_id\":\"nope\",\"password_hash\":\"x\"}]}",
+      "{\"users\":[{\"username\":\"ana\",\"password_hash\":\"x\"}]}",
+      "{\"users\":[{\"username\":\"ana\",#{record},\"extra\":true}]}",
+      "{\"users\":[{\"username\":\"ana\",#{record}}],\"extra\":true}",
       "{\"users\":{}}",
+      "{\"users\":[{#{no_hash}}]}",
+      "{\"users\":[{#{x_hash}}]}",
+      "{\"users\":[{#{bad_salt}}]}",
     ]
       try File.write_text(path, body)
+      try File.chmod(path, 0o600)
       try Test.error?(Users.load(path))
       try Test.eq(try File.read_text(path), body)
     end
@@ -105,6 +138,7 @@ def test_the_path_is_beside_the_config_file() -> Result[Void]
   xdg = {"XDG_CONFIG_HOME": "/xdg"}
   try Test.eq(Users.path(->(n) { from_map(xdg, n) }), some("/xdg/finn/webui-users.json"))
   try Test.eq(Users.path(->(n) { from_map({"FINN_CONFIG": "config.json"}, n) }), some("webui-users.json"))
+  try Test.eq(Users.path(->(n) { from_map({"FINN_CONFIG": "/config.json"}, n) }), some("/webui-users.json"))
   Test.eq(Users.path(->(_) { error("not set") }), none)
 end
 
@@ -123,7 +157,7 @@ def seeded(username: String, number: String) -> Users.Account
   Users.Account(
     username: username,
     user_id: "123e4567-e89b-42d3-a456-42661417400#{number}",
-    password_hash: "scrypt$seeded",
+    password_hash: "scrypt$65536$8$2$AAECAwQFBgcICQoLDA0ODw==$AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
   )
 end
 

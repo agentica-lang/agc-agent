@@ -14,6 +14,7 @@ import Password from "pkg/password/password"
 import Regex from "std/regex"
 import Cli from "cli"
 import Permissions from "../approval/permissions"
+import Auth from "../providers/auth"
 import Xdg from "../xdg"
 
 FILE = "webui-users.json"
@@ -49,18 +50,16 @@ def username_problem(username: String) -> Optional[String]
   none
 end
 
-## The users of the file at `path`, none when it is missing. A file that is there but does not load — invalid
-## JSON, a wrong shape, a record that is not as `add` writes it, a duplicate — is an error, so no caller ever
-## works from (or writes over) a part of it.
+## The users of the file at `path`, none when it is missing. A file that is there but does not load — not a
+## regular file, readable by others, another user's, invalid JSON, a wrong shape, a record that is not as `add`
+## writes it, a duplicate — is an error, so no caller ever works from (or writes over) a part of it. The mode
+## and owner are refused as `auth.json` is (`Auth.refusal`): anyone who can rewrite a hash must not be able to
+## make it theirs, nor even read the hashes offline.
 def load(path: String) -> Result[List[Account]]
   case File.lstat(path)
-    error(_) -> return ok([])
-    ok(info) -> return error("#{path}: not a regular file") if info.kind != "file"
-  end
-
-  case decoded(path)
-    ok(file) -> validated(path, file.users)
-    error(e) -> error(e)
+    ok(info) -> load_found(path, info.kind, info.mode, info.user_id)
+    error(e) if e.kind == "io.not_found" -> ok([])
+    error(e) -> error("#{path}: #{e.message}", kind: e.kind)
   end
 end
 
@@ -167,10 +166,36 @@ def ask_hidden(prompt: String) -> Result[String]
   try Terminal.raw(on: true)
   print(prompt)
   IO.flush()
-  result = read_hidden_line()
+  result = read_typed_line(&terminal_byte)
   _ = Terminal.raw(on: false)
   print("\n")
   result
+end
+
+## The line typed on a terminal, byte by byte from `read_byte` (each call the next byte; an error is the end of
+## the input): escape sequences (arrows, Home, a bracketed paste's markers) are discarded whole, their content
+## kept; backspace (DEL or Ctrl-H) erases a whole character, a multibyte one included; Ctrl-C cancels; Enter
+## ends. Control bytes are ignored. At most 4096 bytes are kept — the rest of the line is read but not kept, so
+## the password checks refuse it by name instead of the line growing without bound.
+def read_typed_line(read_byte: Fn[Result[Int]]) -> Result[String]
+  typed: List[Int] = []
+  while true
+    byte = try read_byte.call()
+    return error("password entry cancelled") if byte == 3
+    return password_of(typed) if byte == 10 or byte == 13
+
+    if byte == 27
+      try discard_escape(read_byte)
+    elsif byte == 127 or byte == 8
+      if not typed.empty?
+        typed = pop_char(typed)
+      end
+    elsif byte >= 32 and typed.size < MAX_TYPED_BYTES
+      typed = typed.push(byte)
+    end
+  end
+
+  error("end of input while reading the password")
 end
 
 ## The stdin lines a command with `--password-stdin` will read (the first two); for any other command a reader
@@ -189,6 +214,22 @@ HEX_VALUES = {
   "0": 0, "1": 1, "2": 2, "3": 3, "4": 4, "5": 5, "6": 6, "7": 7, "8": 8, "9": 9, "a": 10, "b": 11, "c": 12, "d": 13,
   "e": 14, "f": 15,
 }
+
+# The bytes of a typed or stdin password line that are kept; past it the line is still read to its end but not
+# kept, so a huge line is refused by the password checks instead of being held whole in memory.
+MAX_TYPED_BYTES = 4096
+
+# The bounds of a `password` package digest (see `hash_problem`): 6 fields, cost a power of 2 from 1024, block
+# size at most 32, parallelism at most 16, work at most 256 MiB, salt 8..64 bytes, key 16..64 bytes.
+HASH_FIELDS = 6
+HASH_MIN_COST = 1024
+HASH_MAX_BLOCK_SIZE = 32
+HASH_MAX_PARALLELISM = 16
+HASH_MAX_WORK_BYTES = 268_435_456
+HASH_MIN_SALT_BYTES = 8
+HASH_MAX_SALT_BYTES = 64
+HASH_MIN_KEY_BYTES = 16
+HASH_MAX_KEY_BYTES = 64
 
 struct UsersFile
   users: List[Account]
@@ -248,62 +289,98 @@ def get_password(
 ) -> Result[String]
   case input
     Cli.PasswordInput.Hidden -> ask.call(prompt)
-    Cli.PasswordInput.Stdin ->
-      case read_line.call(index)
-        ok(line) -> ok(line)
-        error(_) -> error("end of input while reading the password from stdin")
-      end
+    Cli.PasswordInput.Stdin -> read_line.call(index)
   end
 end
 
-def read_hidden_line() -> Result[String]
-  typed: List[Int] = []
-  while true
-    chunk = try IO.read_bytes(1)
-    return error("end of input while reading the password") if chunk.empty?
+def terminal_byte() -> Result[Int]
+  chunk = try IO.read_bytes(1)
+  return error("end of input while reading the password") if chunk.empty?
 
-    byte = chunk[0]
-    return error("password entry cancelled") if byte == 3
-    return password_of(typed) if byte == 10 or byte == 13
+  ok(chunk[0])
+end
 
-    if byte == 127 or byte == 8
-      if not typed.empty?
-        typed = typed.take(typed.size - 1)
-      end
-    elsif byte >= 32 and typed.size < 4096
-      # Past 4096 typed bytes the rest of the line is read but not kept: a password is at most 256 bytes, and
-      # `hashed` then refuses what was kept, by name, instead of the line growing without bound.
-      typed = typed.push(byte)
+# The rest of an escape sequence whose ESC was just read, discarded whole: a CSI sequence (`ESC [ …` up to its
+# final byte, so arrows, Home and the `ESC[200~`/`ESC[201~` paste markers go but pasted text stays), an SS3
+# sequence (`ESC O x`), or ESC plus one char.
+def discard_escape(read_byte: Fn[Result[Int]]) -> Result[Void]
+  byte = try read_byte.call()
+  if byte == 91
+    while true
+      next_byte = try read_byte.call()
+      return ok() if next_byte >= 64 and next_byte <= 126
     end
+  elsif byte == 79
+    _ = try read_byte.call()
   end
 
-  error("end of input while reading the password")
+  ok()
+end
+
+# `typed` without its last character: its last byte, and the continuation bytes (128..191) before it back to the
+# lead byte, so erasing after a multibyte character never orphans half of it.
+def pop_char(typed: List[Int]) -> List[Int]
+  cut = typed.size - 1
+  while cut > 0 and typed[cut] >= 128 and typed[cut] <= 191
+    cut = cut - 1
+  end
+
+  typed.take(cut)
 end
 
 def password_of(typed: List[Int]) -> Result[String]
-  # Every item is a byte read from the terminal, so in 0..255 as `Bytes.from_list` requires.
+  # Every item is a byte read from the terminal or stdin, so in 0..255 as `Bytes.from_list` requires.
   String.from_bytes(Bytes.from_list(typed).unwrap!)
 end
 
-# The two lines a password is asked from; more of stdin is not read, so an endless stdin cannot grow this.
-def read_stdin_lines() -> List[String]
+# The two lines a password is asked from, read in chunks: a line is decoded strict UTF-8 (as a typed one is)
+# and at most MAX_TYPED_BYTES of it are kept — the rest is read to the line's end but not held, so a huge line
+# is refused by the password checks instead of being allocated whole first. More of stdin is not read, so an
+# endless stdin cannot grow this either. A final line without LF counts, its trailing CR stripped like a CRLF.
+def read_stdin_lines() -> Result[List[String]]
   lines: List[String] = []
+  current: List[Int] = []
   while lines.size < 2
-    case IO.gets
-      ok(line) -> lines = lines.push(line)
-      error(_) -> break
+    chunk = try IO.read_bytes(4096)
+    if chunk.empty?
+      if not current.empty?
+        lines = lines.push(try line_text(current))
+      end
+
+      break
+    end
+
+    for byte in chunk.to_a
+      if byte == 10
+        lines = lines.push(try line_text(current))
+        current = []
+      elsif current.size < MAX_TYPED_BYTES
+        current = current.push(byte)
+      end
     end
   end
 
-  lines
+  ok(lines)
 end
 
-def stdin_lines_reader(lines: List[String]) -> Fn[Int, Result[String]] = ->(index) { line_at(lines, index) }
+# A read line as text: one trailing CR (of a CRLF, or at the end of input) is the terminator's, not the
+# password's.
+def line_text(bytes: List[Int]) -> Result[String]
+  kept = bytes
+  if not kept.empty? and kept[kept.size - 1] == 13
+    kept = kept.take(kept.size - 1)
+  end
 
-def line_at(lines: List[String], index: Int) -> Result[String]
-  return ok(lines[index]) if index < lines.size
+  password_of(kept)
+end
 
-  error("end of input")
+def stdin_lines_reader(lines: Result[List[String]]) -> Fn[Int, Result[String]] = ->(index) { line_from(lines, index) }
+
+def line_from(lines: Result[List[String]], index: Int) -> Result[String]
+  found = try lines
+  return ok(found[index]) if index < found.size
+
+  error("end of input while reading the password from stdin")
 end
 
 def checked_name(username: String) -> Result[String]
@@ -346,9 +423,35 @@ def account_of(accounts: List[Account], username: String) -> Optional[Account]
   end
 end
 
+def load_found(path: String, kind: String, mode: Int, user_id: Int) -> Result[List[Account]]
+  return error("#{path}: not a regular file") if kind != "file"
+
+  for why in option_list(refusal(path, mode, user_id))
+    return error(why)
+  end
+
+  case decoded(path)
+    ok(file) -> validated(path, file.users)
+    error(e) -> error(e)
+  end
+end
+
+# Why the users file at `path` (which is there) is not used, as for `auth.json`: others may read it, or another
+# user owns it. The owner is this process's (`Auth.owner`).
+def refusal(path: String, mode: Int, user_id: Int) -> Optional[String]
+  return some("#{path} may be read by others: its users are not used (chmod 600 #{path})") if mode % 64 != 0
+
+  if Auth.owner(->(name) { System.env(name) }).map { |id| id != user_id } == some(true)
+    return some("#{path} belongs to another user: its users are not used")
+  end
+
+  none
+end
+
 def decoded(path: String) -> Result[UsersFile]
-  # A decode error may quote the file (its hashes): only its place is said.
-  case JSON.decode(try File.read_text(path), UsersFile)
+  # Strict, so an unknown key is refused here instead of being silently stripped by the next save. A decode
+  # error may quote the file (its hashes): only its place is said.
+  case JSON.decode(try File.read_text(path), UsersFile, true)
     ok(file) -> ok(file)
     error(_) -> error("#{path}: not a users file (invalid JSON, or not {\"users\": [...]})")
   end
@@ -382,9 +485,76 @@ def record_problem(account: Account) -> Optional[String]
   end
 
   return some("the user_id #{account.user_id.inspect} is not a UUIDv4") if not uuid?(account.user_id)
-  return some("the password_hash of user #{account.username.inspect} is empty") if account.password_hash.empty?
+
+  for why in option_list(hash_problem(account.password_hash))
+    return some("the password_hash of user #{account.username.inspect} #{why}")
+  end
 
   none
+end
+
+# Why a stored hash is not one the `password` package could have written, or none when it is: the bounds of its
+# digest (`scrypt$N$r$p$salt$key`, salt and key in base64), mirrored here because the package's public module
+# exports `hash`/`verify` but no way to ask whether a digest is well-formed — and a store that accepts any text
+# as a hash can neither log that user in nor ever re-add the name. The text of the hash is never in the reason.
+def hash_problem(hash: String) -> Optional[String]
+  case digest_problem(hash)
+    ok(_) -> none
+    error(e) -> some(e.message)
+  end
+end
+
+def digest_problem(hash: String) -> Result[Void]
+  fields = hash.split("$")
+  if fields.size != HASH_FIELDS or fields[0] != "scrypt"
+    return error("is not a digest of the form scrypt$N$r$p$salt$key")
+  end
+
+  cost = try hash_number(fields[1], "cost")
+  block_size = try hash_number(fields[2], "block size")
+  parallelism = try hash_number(fields[3], "parallelism")
+  return error("has a cost that is not a power of 2 from #{HASH_MIN_COST}") if not power_of_two?(cost)
+  return error("has a block size over #{HASH_MAX_BLOCK_SIZE}") if block_size > HASH_MAX_BLOCK_SIZE
+  return error("has a parallelism over #{HASH_MAX_PARALLELISM}") if parallelism > HASH_MAX_PARALLELISM
+
+  # Divides instead of multiplying, so a huge cost cannot overflow the check (as the package does).
+  if cost + parallelism + 2 > HASH_MAX_WORK_BYTES / (128 * block_size)
+    return error("asks for more than #{HASH_MAX_WORK_BYTES / 1_048_576} MiB of memory")
+  end
+
+  try hash_bytes(fields[4], "salt", HASH_MIN_SALT_BYTES, HASH_MAX_SALT_BYTES)
+  try hash_bytes(fields[5], "key", HASH_MIN_KEY_BYTES, HASH_MAX_KEY_BYTES)
+  ok()
+end
+
+def hash_number(text: String, name: String) -> Result[Int]
+  value = text.to_i
+  if not value.ok? or value.unwrap! <= 0 or value.unwrap!.to_s != text
+    return error("has a #{name} that is not a number")
+  end
+
+  value
+end
+
+def hash_bytes(text: String, name: String, least: Int, most: Int) -> Result[Void]
+  decoded = Base64.strict_decode64(text)
+  return error("has a #{name} that is not base64") if not decoded.ok?
+
+  size = decoded.unwrap!.size
+  return error("has a #{name} that is not #{least} to #{most} bytes") if size < least or size > most
+
+  ok()
+end
+
+def power_of_two?(value: Int) -> Bool
+  return false if value < HASH_MIN_COST
+
+  rest = value
+  while rest > 1 and rest % 2 == 0
+    rest = rest / 2
+  end
+
+  rest == 1
 end
 
 def written(temp: String, path: String, text: String) -> Result[Void]
@@ -395,6 +565,7 @@ end
 def beside(given: String) -> String
   folder = folder_of(given)
   return FILE if folder.empty?
+  return "/#{FILE}" if folder == "/"
 
   "#{folder}/#{FILE}"
 end
@@ -403,7 +574,11 @@ def folder_of(path: String) -> String
   parts = path.split("/")
   return "" if parts.size < 2
 
-  parts.take(parts.size - 1).join("/")
+  folder = parts.take(parts.size - 1).join("/")
+  # "/config.json" splits to ["", "config.json"], whose folder is "/" — not "" (this folder).
+  return "/" if folder.empty? and path.start_with?("/")
+
+  folder
 end
 
 def option_list[T](value: Optional[T]) -> List[T]

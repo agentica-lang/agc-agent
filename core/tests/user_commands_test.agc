@@ -77,6 +77,28 @@ def test_user_commands_ask_twice_when_the_password_is_not_from_stdin() -> Result
   end
 end
 
+def test_typed_line_discards_escape_sequences_and_keeps_paste_content() -> Result[Void]
+  arrows = bytes_of("ab") + [27, 91, 65] + bytes_of("c")
+  arrows = arrows + [27, 91, 72] + [27, 79, 72] + bytes_of("d")
+  arrows = arrows + [27, 120] + bytes_of("e") + [10]
+  try Test.eq(Users.read_typed_line(byte_source(arrows)), ok("abcde"))
+  paste = [27, 91, 50, 48, 48, 126] + bytes_of("pasted !") + [27, 91, 50, 48, 49, 126] + [13]
+  Test.eq(Users.read_typed_line(byte_source(paste)), ok("pasted !"))
+end
+
+def test_typed_line_backspace_erases_a_whole_character_and_ctrl_c_cancels() -> Result[Void]
+  typed = bytes_of("aé") + [127] + bytes_of("b") + [10]
+  try Test.eq(Users.read_typed_line(byte_source(typed)), ok("ab"))
+  try Test.error?(Users.read_typed_line(byte_source(bytes_of("ab") + [3])))
+  Test.error?(Users.read_typed_line(byte_source(bytes_of("ab"))))
+end
+
+def test_typed_line_keeps_at_most_4096_bytes() -> Result[Void]
+  line = try Users.read_typed_line(byte_source(repeated(97, 5000) + [10]))
+  try Test.eq(line.bytes.size, 4096)
+  Test.assert(Password.problem(line) != "", "a kept 4096-byte password was not refused")
+end
+
 private
 
 def within_users(body: Fn[String, Result[Void]]) -> Result[Void]
@@ -89,7 +111,11 @@ def within_users(body: Fn[String, Result[Void]]) -> Result[Void]
 end
 
 def seeded_ana() -> Users.Account
-  Users.Account(username: "ana", user_id: "123e4567-e89b-42d3-a456-426614174000", password_hash: "scrypt$seeded")
+  Users.Account(
+    username: "ana",
+    user_id: "123e4567-e89b-42d3-a456-426614174000",
+    password_hash: "scrypt$65536$8$2$AAECAwQFBgcICQoLDA0ODw==$AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
+  )
 end
 
 def from_map(values: Map[String, String], name: String) -> Result[String]
@@ -123,6 +149,27 @@ def swapped_answer(prompt: String) -> Result[String]
   else
     ok("second-password")
   end
+end
+
+def bytes_of(text: String) -> List[Int] = text.bytes.to_a
+
+def byte_source(bytes: List[Int]) -> Fn[Result[Int]]
+  ch: Channel[Int] = Channel.new(bytes.size + 1)
+  for byte in bytes
+    _ = ch.send(byte, 1000)
+  end
+
+  ch.close
+  -> { ch.recv(1000) }
+end
+
+def repeated(byte: Int, count: Int) -> List[Int]
+  out: List[Int] = []
+  while out.size < count
+    out = out.push(byte)
+  end
+
+  out
 end
 
 def account_of(found: Optional[Users.Account]) -> Result[Users.Account]
