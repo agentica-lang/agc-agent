@@ -24,6 +24,12 @@ def test_the_page_and_a_turn_over_the_cookie() -> Result[Void]
       try Test.assert(page_text.include?(marker), "the page is missing #{marker}")
     end
 
+    # The served JavaScript must carry literal `\n` escapes (two characters), not real newlines inside its
+    # string literals: the heredoc that serves it processes escapes, so a single backslash in the source
+    # would ship an unterminated literal and a dead page.
+    try Test.assert(page_text.include?("split(\"\\n\")"), "the served split is not a JS newline escape")
+    try Test.assert(page_text.include?("indexOf(\"\\n\\n\")"), "the served frame separator is not a JS newline escape")
+
     listed = try call(h, "GET", Protocol.SESSIONS_PATH, "", [xfp(), cookie(token)])
     try Test.eq(listed.status, 200)
     try Test.eq((try Protocol.decode_session_list(try text(listed))).sessions, [])

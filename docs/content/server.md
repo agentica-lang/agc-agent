@@ -71,7 +71,7 @@ If the compat port is already taken the server does not start at all, and outsid
 | `GET /v1/sessions/ID/profiles` | the profiles the session may take: `{"profiles": [{"name", "source", "description", "warnings"}]}`; one that does not load has an empty `source` |
 | `GET /v1/sessions/ID/files` | the files of the session folder that the deny rules do not hide, for the `@` completion: `{"files": [...], "truncated": false}`; `truncated` is true when the walk stopped at 5000 files, 2000 folders or about 2 s; with a [files command](config.md#the-files-command) they are the files of its output that the same rules let through, and `note` says why the walk listed them instead when it failed |
 | `POST /v1/sessions/ID/shell` | run `{"command": "...", "context": true}` in the session folder |
-| `GET /webui` | the web UI page: the login form, or (with a session cookie) the signed-in placeholder; over HTTPS only (see [The web UI](#the-web-ui)) |
+| `GET /webui` | the web UI page: the login form, or (with a session cookie) the app; over HTTPS only (see [The web UI](#the-web-ui)) |
 | `POST /webui/login` | sign in with `{"username", "password"}` against `webui-users.json`: `200` and a session cookie, or the same `401` for a wrong password and an unknown user; over HTTPS only |
 | `POST /webui/logout` | forget the cookie's session and clear the cookie; over HTTPS only |
 

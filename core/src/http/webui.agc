@@ -168,7 +168,7 @@ def logout(store: Store, sessions: Sessions.Sessions, conn: Bond.Conn) -> Result
   ok(Bond.header(json_conn(conn, 200, body), "set-cookie", cookie_value("", 0)))
 end
 
-## `GET /webui`: the login form, or — with a live session — the logged-in placeholder the app replaces later.
+## `GET /webui`: the login form, or — with a live session — the app page (`home_page`).
 def page(store: Store, sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.Conn]
   for username in option_list(username_of(store, sessions, conn))
     return ok(html(conn, home_page(username)))
@@ -256,6 +256,9 @@ APP_BODY = <<~HTML
   let textBlock = null;
   let thinkingBlock = null;
   const tools = new Map();
+  const approvalCards = new Map();
+  let openGeneration = 0;
+  let scrollQueued = false;
 
   function el(tag, text) {
     const node = document.createElement(tag);
@@ -267,17 +270,18 @@ APP_BODY = <<~HTML
     if (reply.status === 401) { location.reload(); }
     return reply;
   }
-  async function apiJson(path, options) {
-    const reply = await api(path, options);
-    if (!reply.ok) { throw new Error(await reply.text()); }
-    return reply.json();
-  }
   function sessionPath(suffix) {
     return "/v1/sessions/" + encodeURIComponent(sessionId) + suffix;
   }
   function scrollDown() {
-    const box = $("messages");
-    box.scrollTop = box.scrollHeight;
+    if (scrollQueued) { return; }
+    scrollQueued = true;
+    requestAnimationFrame(() => {
+      scrollQueued = false;
+      const box = $("messages");
+      const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
+      if (nearBottom) { box.scrollTop = box.scrollHeight; }
+    });
   }
   function addMessage(cls, text) {
     const div = el("div", text);
@@ -320,6 +324,7 @@ APP_BODY = <<~HTML
     }
   }
   function renderApproval(d) {
+    if (approvalCards.has(d.approval_id)) { return; }
     const card = el("div");
     card.className = "approval";
     card.id = "approval-" + d.approval_id;
@@ -333,14 +338,24 @@ APP_BODY = <<~HTML
     deny.addEventListener("click", () => answerApproval(d.approval_id, "deny"));
     card.appendChild(allow);
     card.appendChild(deny);
+    approvalCards.set(d.approval_id, card);
     $("approvals").appendChild(card);
   }
+  function markResolved(d) {
+    const card = approvalCards.get(d.approval_id);
+    if (!card) { return; }
+    card.querySelectorAll("button").forEach((button) => { button.disabled = true; });
+    card.replaceChildren(el("div", "approval " + d.decision + " (" + d.source + ")"));
+  }
   async function answerApproval(approvalId, decision) {
-    await api(sessionPath("/approvals/" + encodeURIComponent(approvalId)), {
+    const reply = await api(sessionPath("/approvals/" + encodeURIComponent(approvalId)), {
       method: "POST",
       headers: {"content-type": "application/json"},
       body: JSON.stringify({decision: decision}),
     });
+    if (!reply.ok) {
+      addMessage("error", "error: the approval was not answered (" + reply.status + "): " + (await reply.text()));
+    }
   }
   function renderUsage(d) {
     $("usage").textContent =
@@ -377,8 +392,7 @@ APP_BODY = <<~HTML
     } else if (name === "approval_requested") {
       renderApproval(d);
     } else if (name === "approval_resolved") {
-      const card = document.getElementById("approval-" + d.approval_id);
-      if (card) { card.textContent = "approval " + d.decision + " (" + d.source + ")"; }
+      markResolved(d);
     } else if (name === "usage") {
       renderUsage(d);
     } else if (name === "turn_finished") {
@@ -396,7 +410,7 @@ APP_BODY = <<~HTML
     } else if (name === "message_queued") {
       addMessage("queued", d.text);
     } else if (name === "shell_finished") {
-      addMessage("tool", d.command + "\n" + d.output);
+      addMessage("tool", d.command + "\\n" + d.output);
     } else if (name === "todos") {
       renderTodos(d);
     }
@@ -405,14 +419,14 @@ APP_BODY = <<~HTML
   function handleFrame(frame) {
     let name = "";
     let data = "";
-    for (const line of frame.split("\n")) {
+    for (const line of frame.split("\\n")) {
       if (line.startsWith("id:")) {
         const at = Number(line.slice(3).trim());
         if (!Number.isNaN(at)) { lastEventId = at; }
       } else if (line.startsWith("event:")) {
         name = line.slice(6).trim();
       } else if (line.startsWith("data:")) {
-        data += (data ? "\n" : "") + line.slice(5).trim();
+        data += (data ? "\\n" : "") + line.slice(5).trim();
       }
     }
     if (!name || !data) { return; }
@@ -422,15 +436,21 @@ APP_BODY = <<~HTML
   }
   async function subscribe() {
     if (streaming || !sessionId) { return; }
+    const mine = sessionId;
+    const mineAbort = new AbortController();
     streaming = true;
-    streamAbort = new AbortController();
+    streamAbort = mineAbort;
     let aborted = false;
     try {
       const reply = await fetch(sessionPath("/events"), {
         headers: {"Last-Event-ID": String(lastEventId), "Accept": "text/event-stream"},
-        signal: streamAbort.signal,
+        signal: mineAbort.signal,
       });
       if (reply.status === 401) { location.reload(); return; }
+      if (reply.status === 403 || reply.status === 404) {
+        addMessage("error", "error: events refused (" + reply.status + ")");
+        return;
+      }
       if (!reply.ok || !reply.body) { throw new Error("events " + reply.status); }
       const reader = reply.body.getReader();
       const decoder = new TextDecoder();
@@ -438,43 +458,55 @@ APP_BODY = <<~HTML
       for (;;) {
         const piece = await reader.read();
         if (piece.done) { break; }
+        if (mine !== sessionId) { return; }
         buffer += decoder.decode(piece.value, {stream: true});
-        let cut = buffer.indexOf("\n\n");
+        let cut = buffer.indexOf("\\n\\n");
         while (cut >= 0) {
           handleFrame(buffer.slice(0, cut));
           buffer = buffer.slice(cut + 2);
-          cut = buffer.indexOf("\n\n");
+          cut = buffer.indexOf("\\n\\n");
         }
       }
     } catch (e) {
-      aborted = !!(streamAbort && streamAbort.signal.aborted);
+      aborted = mineAbort.signal.aborted;
     } finally {
-      streaming = false;
-      streamAbort = null;
+      if (streamAbort === mineAbort) {
+        streaming = false;
+        streamAbort = null;
+      }
     }
     if (sessionId && !aborted) { setTimeout(subscribe, 1000); }
   }
   function stopStream() {
     if (streamAbort) { streamAbort.abort(); }
   }
-  async function openSession(id) {
+  async function openSession(id, title) {
+    const generation = ++openGeneration;
     stopStream();
     sessionId = id;
     turnId = null;
     textBlock = null;
     thinkingBlock = null;
     tools.clear();
+    approvalCards.clear();
     const reply = await api(sessionPath(""));
+    if (generation !== openGeneration) { return; }
     if (!reply.ok) { sessionId = null; return; }
     const session = await reply.json();
-    $("session-title").textContent = session.id;
+    if (generation !== openGeneration) { return; }
+    $("session-title").textContent = title || session.id;
     $("messages").replaceChildren();
     $("approvals").replaceChildren();
+    $("usage").textContent = "";
+    $("todos").replaceChildren();
     for (const m of session.history) { renderHistory(m); }
     for (const a of session.pending_approvals || []) { renderApproval(a); }
+    if (session.usage) { renderUsage(session.usage); }
+    if (session.todos && session.todos.length > 0) { renderTodos({todos: session.todos}); }
     turnId = session.turn_id || null;
     lastEventId = turnId ? (session.turn_from_event_id ?? session.last_event_id) : session.last_event_id;
     setRunning(!!turnId);
+    if (generation !== openGeneration) { return; }
     subscribe();
   }
   async function loadSessions() {
@@ -487,38 +519,62 @@ APP_BODY = <<~HTML
       const item = el("li");
       const button = el("button", s.title || s.id);
       button.type = "button";
-      button.addEventListener("click", () => openSession(s.id));
+      button.addEventListener("click", () => openSession(s.id, s.title || s.id));
       item.appendChild(button);
       list.appendChild(item);
     }
   }
   async function newSession() {
-    const data = await apiJson("/v1/sessions", {
-      method: "POST",
-      headers: {"content-type": "application/json"},
-      body: JSON.stringify({cwd: "."}),
-    });
+    let reply;
+    try {
+      reply = await api("/v1/sessions", {
+        method: "POST",
+        headers: {"content-type": "application/json"},
+        body: JSON.stringify({cwd: "."}),
+      });
+    } catch (e) {
+      addMessage("error", "error: the session was not created: " + e.message);
+      return;
+    }
+    if (!reply.ok) {
+      addMessage("error", "error: the session was not created (" + reply.status + "): " + (await reply.text()));
+      return;
+    }
+    const data = await reply.json();
     await loadSessions();
     openSession(data.id);
+  }
+  function restoreText(text) {
+    if (!$("input").value) { $("input").value = text; }
   }
   async function sendMessage(event) {
     event.preventDefault();
     if (!sessionId) { return; }
     const text = $("input").value;
     if (!text.trim()) { return; }
+    let reply;
+    try {
+      reply = await api(sessionPath("/messages"), {
+        method: "POST",
+        headers: {"content-type": "application/json"},
+        body: JSON.stringify({text: text}),
+      });
+    } catch (e) {
+      restoreText(text);
+      addMessage("error", "error: the message may not have been sent: " + e.message);
+      return;
+    }
+    if (!reply.ok) {
+      restoreText(text);
+      addMessage("error", "error: the message was not sent (" + reply.status + "): " + (await reply.text()));
+      return;
+    }
     $("input").value = "";
     addMessage("user", text);
-    const reply = await api(sessionPath("/messages"), {
-      method: "POST",
-      headers: {"content-type": "application/json"},
-      body: JSON.stringify({text: text}),
-    });
-    if (reply.ok) {
-      const accepted = await reply.json();
-      turnId = accepted.turn_id || turnId;
-      setRunning(true);
-      subscribe();
-    }
+    const accepted = await reply.json();
+    turnId = accepted.turn_id || turnId;
+    setRunning(true);
+    subscribe();
   }
   async function stopTurn() {
     if (!sessionId) { return; }
