@@ -4,13 +4,9 @@
 ## removes one. They run over the session's own handle (`Spec.Context.host`), so a stranger's id, a deleted child
 ## and the session itself are refused exactly as the handle refuses them. Each answer wakes the session as a message
 ## of its own, cut at `MAX_ANSWER_CHARS` characters, under the child's name and provider and model;
-## `Limits.timeout_ms` stops a turn that runs too long, and its wake keeps the part of the answer there is. A child
-## stays open for `agent_send` follow-up and dies with its parent. A child's turn has its own lifecycle: stopping
-## the parent's turn never reaches it, its timer runs in its watcher's task (armed when its turn starts, so a
-## follow-up queued into the running turn keeps that deadline), and `agent_stop` is the interrupt that reaches it.
-## A send to a running child queues into its session like a user message mid-turn, delivered at its next step
-## boundary; after an explicit stop of the parent, the child's wake still parks until the parent's next user
-## message. One watcher per child dispatches each
+## `Limits.timeout_ms` stops a turn that runs too long, and its wake keeps the part of the answer there is. A send
+## to a running child queues into its session like a user message mid-turn and steers its turn at the next step
+## boundary, without cancelling it. A child stays open for `agent_send` follow-up and dies with its parent. One watcher per child dispatches each
 ## `turn_finished` by turn id to the parent's wake, whose entry holds the real id of the session to wake. A turn
 ## nobody is owed a wake for is stale and never wakes. A wake is owed before its send runs. The send's accepted turn
 ## is recorded at once; a finish that lands before that finds no expectation and wakes nothing, and the send
@@ -35,9 +31,9 @@
 ## A task with `retain: true` keeps its child as a retained subagent instead: its conversation is kept on disk under
 ## the parent's id, so it stays discoverable after a server restart (`agent_list`) without appearing in the session
 ## list, and resumes with its prior context (`agent_send` with its id). A resumed child re-attaches to the same
-## parent identity and authority, and is refused while it runs, when its folder is gone, or when it would escape the
-## parent's confinement or trust; a send while it runs queues into its turn and steers it at its next step
-## boundary. A retained child is removed by `agent_delete` or with its parent; its worktree or
+## parent identity and authority, and is refused when its folder is gone or when it would escape the
+## parent's confinement or trust; a send while it runs queues into its turn instead. A retained child is removed
+## by `agent_delete` or with its parent; its worktree or
 ## folder, when it has one of its own, is always left in place for explicit cleanup by hand. A restart never restarts
 ## a child: its cut turn ends as `cancelled` in its file, with no tool call replayed and no new turn started. Without
 ## `retain` a child stays open for follow-up until it is deleted or its parent is.
@@ -73,11 +69,6 @@ struct Saving
   ## The timer of each background turn with a timeout, by `child\nturn`: the address its stop goes to, so a turn
   ## that ends first ends its timer. Every completion, timeout, delete or release clears it, as it does `wanted`.
   timers: ATS[String, Address[Bool]]
-  ## The timeout a send intends for the next turn its child starts, by child: recorded before the send runs and
-  ## consumed by the watcher when that turn starts (or by its finish when the turn already ended with the queued
-  ## text undelivered, starting the next). A follow-up queued into a running turn records here too and keeps
-  ## that turn's timer and deadline, which already runs in the child's watcher task.
-  intents: ATS[String, Int]
 end
 
 ## The subagent tools: a roster read fresh on every call (and naming the profiles in their description), the bounds,
@@ -755,7 +746,6 @@ def reconcile_async(
     error(e) ->
       forget_own(turns, wakes, child, accepted, prior)
       saving.wanted.delete(child)
-      saving.intents.delete(child)
       error(e.message)
   end
 end
@@ -813,9 +803,6 @@ def run_async(
       ok(_) -> nil
     end
 
-    # The timeout intent is recorded before the send runs: the watcher arms the timer from it when the turn
-    # starts, in its own task, so no stop of this turn can end it.
-    saving.intents.put(child, limits.timeout_ms)
     case send_turn(host, child, task.prompt)
       error(e) ->
         release_slots(resuming, slots)
@@ -830,7 +817,7 @@ def run_async(
         end
 
         case reconciled
-          ok(_) -> nil
+          ok(_) -> time_turn(host, child, limits, turns, wakes, names, locks, saving)
           error(e) ->
             release_slots(resuming, slots)
             cleanup_started(host, started, turns, wakes, names, saving)
@@ -844,35 +831,24 @@ def run_async(
   ok(started.map { |id| id + shown.get(id).unwrap_or("") + kept_suffix(kept, id) }.join("\n"))
 end
 
-# The timeout intent a send recorded for `child`, consumed: the timeout of the next turn it starts (0 for none).
-def take_intent(saving: Saving, child: String) -> Optional[Int]
-  case saving.intents.get(child)
-    ok(ms) ->
-      saving.intents.delete(child)
-      some(ms)
-    error(_) -> none
-  end
-end
-
-# Arms the timer of `turn` from a timeout intent: past `ms` that turn is stopped and wakes with the part of its
-# answer there is. One timer per turn (`timer` keeps the first): a follow-up queued into the running turn keeps
-# that turn's deadline, a later turn has its own, and a turn that ends first ends its timer (`end_timer`). The
-# timer is spawned here, in the child's watcher task, never in the turn that ran the sending call: it belongs to
-# the child turn it watches, so a `/stop` of the parent's turn cannot end it, and it ends with its own turn.
-def arm_timer(
+# The timeout of the turn a send just left tracked (none when it already ended):
+# past `limits.timeout_ms` that turn is stopped and wakes with the part of its answer there is. One timer per turn,
+# armed by the send that started it: a follow-up queued into the running turn keeps that turn's deadline, a later
+# turn has its own, and a turn that ends first ends its timer (`end_timer`). The timer runs as a task of the parent's
+# turn that ran the call: a `/stop` while that turn still runs ends it, and once that turn is over it runs on.
+def time_turn(
   host: Spec.Host,
   child: String,
-  turn: String,
-  ms: Int,
+  limits: Limits,
   turns: ATS[String, String],
   wakes: ATS[String, String],
   names: ATS[String, String],
   locks: ATS[String, Bool],
   saving: Saving,
 ) -> Void
-  return if ms <= 0 or turn.empty?
+  turn = turns.get(child).unwrap_or("")
+  return if limits.timeout_ms <= 0 or turn.empty? or not wakes.get(child).ok?
 
-  limits = Limits(timeout_ms: ms)
   _ = Task.spawn do timer(host, child, turn, limits, turns, wakes, names, locks, saving) end
 end
 
@@ -1017,9 +993,6 @@ def send_async(
     ok(_) -> nil
   end
 
-  # The timeout intent is recorded before the send runs, as in `run_async`: queued into a running turn it keeps
-  # that turn's timer and deadline, and consumed when the turn it starts is watched starting.
-  saving.intents.put(id, limits.timeout_ms)
   sent = send_turn(host, id, args.text)
   case sent
     error(e) ->
@@ -1028,7 +1001,6 @@ def send_async(
       end
 
       abandon_wake(wakes, id, prior)
-      saving.intents.delete(id)
 
       error(e.message)
     ok(accepted) ->
@@ -1039,7 +1011,9 @@ def send_async(
       end
 
       case reconciled
-        ok(_) -> ok(id)
+        ok(_) ->
+          time_turn(host, id, limits, turns, wakes, names, locks, saving)
+          ok(id)
         error(e) -> error(e.message)
       end
   end
@@ -1131,9 +1105,9 @@ def unstarted(
 end
 
 # The one watcher of a child: later watches of the same names keep this first handler by the `Watch` contract,
-# so every call registers through it. It arms each started turn's timer and wakes the parent when the turn owes
-# it a wake. The handler reads who to wake from the tables, never from what the registering call captured. A turn
-# id it does not expect is stale and dropped, so no duplicate or misdirected wake ever runs.
+# so every call registers through it. It wakes the parent when the turn owes it a wake. The handler reads who to wake
+# from the tables, never from what the registering call captured. A turn id it does not expect is stale and dropped,
+# so no duplicate or misdirected wake ever runs.
 def ensure_watch(
   host: Spec.Host,
   child: String,
@@ -1145,7 +1119,7 @@ def ensure_watch(
 ) -> Result[Void]
   host.watch.call(
     child,
-    ["turn_started", "turn_finished"],
+    ["turn_finished"],
     ->(seen: Spec.Seen) { dispatch(host, child, turns, wakes, names, locks, saving, seen) },
   )
 end
@@ -1160,11 +1134,6 @@ def dispatch(
   saving: Saving,
   seen: Spec.Seen,
 ) -> Void
-  if seen.name == "turn_started"
-    started(host, child, turns, wakes, names, locks, saving, seen)
-    return
-  end
-
   turn = turn_of(seen)
   reason = reason_of(seen)
   case turns.get(child)
@@ -1184,7 +1153,7 @@ def dispatch(
     ok(_) ->
       for own in option_list(take_wake(locks, child, turn, turns, wakes))
         end_timer(saving, child, turn)
-        adopted(host, own, child, turn, turns, wakes, names, locks, saving, reason)
+        wake_now(host, own, child, names, saving, reason)
       end
 
     error(_) ->
@@ -1192,70 +1161,8 @@ def dispatch(
       # turn nobody owns, with a deliverable nobody will collect.
       turns.delete(child)
       saving.wanted.delete(child)
-      saving.intents.delete(child)
       end_timer(saving, child, "")
   end
-end
-
-# A turn started: the timeout intent its send recorded before running is consumed here, in the watcher's task, and
-# arms this turn's timer there (see `arm_timer`). The turn is tracked from here when its send has not recorded it
-# yet, so the cap counts it however the wake goes. A started turn nobody owes a wake for arms and tracks nothing.
-def started(
-  host: Spec.Host,
-  child: String,
-  turns: ATS[String, String],
-  wakes: ATS[String, String],
-  names: ATS[String, String],
-  locks: ATS[String, Bool],
-  saving: Saving,
-  seen: Spec.Seen,
-) -> Void
-  turn = turn_of(seen)
-  return if turn.empty?
-
-  for ms in option_list(take_intent(saving, child))
-    if wakes.get(child).ok?
-      if not turns.get(child).ok?
-        turns.put(child, turn)
-      end
-
-      arm_timer(host, child, turn, ms, turns, wakes, names, locks, saving)
-    end
-  end
-end
-
-# The finish of `turn` claimed its wake. When the child already runs the next turn with a send's text still
-# undelivered — its intent unconsumed, because that text queued into `turn` and `turn` ended before its next step
-# boundary, so the session starts the next turn with it — the new turn takes over the owed wake and its own timer
-# from the intent, and the one wake comes when it ends. Otherwise this finish wakes as before.
-def adopted(
-  host: Spec.Host,
-  own: String,
-  child: String,
-  turn: String,
-  turns: ATS[String, String],
-  wakes: ATS[String, String],
-  names: ATS[String, String],
-  locks: ATS[String, Bool],
-  saving: Saving,
-  reason: String,
-) -> Void
-  intent = take_intent(saving, child)
-  next = case host.snapshot.call(child)
-    ok(session) -> session.turn_id.unwrap_or("")
-    error(_) -> ""
-  end
-
-  for ms in option_list(intent)
-    if not next.empty? and next != turn
-      turns.put(child, next)
-      wakes.put(child, own)
-      arm_timer(host, child, next, ms, turns, wakes, names, locks, saving)
-      return
-    end
-  end
-
-  wake_now(host, own, child, names, saving, reason)
 end
 
 # The wake of an answer: the answer the child's snapshot holds now, under its headed line; a child gone since is no
@@ -1333,7 +1240,6 @@ def forget(turns: ATS[String, String], wakes: ATS[String, String], saving: Savin
   turns.delete(child)
   wakes.delete(child)
   saving.wanted.delete(child)
-  saving.intents.delete(child)
   end_timer(saving, child, "")
 end
 
@@ -1440,7 +1346,7 @@ def release_slots(resuming: ATS[String, Bool], slots: List[String]) -> Void
   end
 end
 
-# Inspect `turns` outside `CAP_LOCK`: a child whose turn has ended since (a stop of the child ended it, or its answer
+# Inspect `turns` outside `CAP_LOCK`: a child whose turn has ended since (its parent `/stop` stopped it, or its answer
 # is on its way) frees its slot at once, while an async turn still owed its wake keeps its entry and is recorded in
 # the returned map so `active_count` skips that turn id. Freeing the slot never drops a deliverable flag unless the
 # child itself is gone (`KIND_SESSION_NOT_FOUND`).
@@ -1497,7 +1403,6 @@ end
 def forget_turn(turns: ATS[String, String], saving: Saving, id: String) -> Void
   turns.delete(id)
   saving.wanted.delete(id)
-  saving.intents.delete(id)
   end_timer(saving, id, "")
 end
 

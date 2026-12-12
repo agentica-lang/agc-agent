@@ -453,7 +453,7 @@ def rig_broken(answer: String) -> Result[Rig]
     read: rig.bare.read,
   )
 
-  saving = Agents.Saving(port: some(counting), wanted: ATS.new(), timers: ATS.new(), intents: ATS.new())
+  saving = Agents.Saving(port: some(counting), wanted: ATS.new(), timers: ATS.new())
   wakes: ATS[String, String] = ATS.new()
   locks: ATS[String, Bool] = ATS.new()
   tools = Agents.tools(-> { [] }, Agents.Limits(max: 0, timeout_ms: 0), rig.turns, wakes, rig.names, locks, saving)
@@ -484,8 +484,8 @@ def rig_capped(answer1: String, answer2: String) -> Result[Rig]
   ok(rig.with(release: some(release)))
 end
 
-# The same rig, but the watcher never fires a finish: the child's turn ends unseen, so its 50 ms timeout wakes
-# from its snapshot. The first two snapshots still run the turn (the start and its check); later ones are idle.
+# The same rig, but the watcher never fires: the child's turn ends unseen, so its 50 ms timeout wakes from its
+# snapshot. The first two snapshots still run the turn (the start and its check); later ones are idle.
 def rig_dropped(answer: String) -> Result[Rig]
   handlers: Channel[Fn[Spec.Seen, Void]] = Channel.new(1)
   woken: Channel[Woke] = Channel.new(4)
@@ -532,7 +532,7 @@ def rigged_limits(
   wakes: ATS[String, String] = ATS.new()
   names: ATS[String, String] = ATS.new()
   locks: ATS[String, Bool] = ATS.new()
-  saving = Agents.Saving(port: some(counting), wanted: ATS.new(), timers: ATS.new(), intents: ATS.new())
+  saving = Agents.Saving(port: some(counting), wanted: ATS.new(), timers: ATS.new())
   tools = Agents.tools(-> { [] }, limits, turns, wakes, names, locks, saving)
   ctx = Spec.Context(
     root: "/tmp",
@@ -628,9 +628,8 @@ def fire_once(handlers: Channel[Fn[Spec.Seen, Void]], child: String, turn: Strin
   end
 end
 
-# A handle that drops every finish: `send` to the child answers with the running turn and fires its start, so
-# the timer arms, but fires no finish, so the watcher never learns the turn ended. The snapshots after the start
-# are idle with the answer.
+# A handle that drops every finish: `send` to the child answers with the running turn but fires nothing, so the
+# watcher never learns the turn ended. The snapshots after the start are idle with the answer.
 def dropped_host(
   handlers: Channel[Fn[Spec.Seen, Void]],
   woken: Channel[Woke],
@@ -640,10 +639,7 @@ def dropped_host(
   Spec.Host(
     create: ->(_child: Spec.NewChild) { ok("child-1") },
     send: ->(id: String, text: String) {
-      if id == "child-1"
-        fire_started(handlers, id, "turn-1")
-        return ok(Protocol.MessageAccepted(turn_id: "turn-1"))
-      end
+      return ok(Protocol.MessageAccepted(turn_id: "turn-1")) if id == "child-1"
 
       _ = woken.send(Woke(id: id, text: text), 1000)
       ok(Protocol.MessageAccepted(turn_id: "wake-turn"))
@@ -716,26 +712,6 @@ def fire_now(handlers: Channel[Fn[Spec.Seen, Void]], child: String, turn: String
     ok(handler) ->
       _ = handlers.send(handler, 1000)
       handler.call(finish_seen(child, turn))
-    error(_) -> nil
-  end
-end
-
-def started_seen(child: String, turn: String) -> Spec.Seen
-  Spec.Seen(
-    session: child,
-    root: "/tmp",
-    name: "turn_started",
-    data: JSON.object({"turn_id": JSON.from(turn)}),
-    parent: none,
-  )
-end
-
-# Fires the watcher kept for `child` with its `turn_started`, keeping it for the next fire.
-def fire_started(handlers: Channel[Fn[Spec.Seen, Void]], child: String, turn: String) -> Void
-  case handlers.recv(0)
-    ok(handler) ->
-      _ = handlers.send(handler, 1000)
-      handler.call(started_seen(child, turn))
     error(_) -> nil
   end
 end

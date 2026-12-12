@@ -883,7 +883,7 @@ def retained_tools(limits: Optional[Agents.Limits] = none) -> RetainedTools
     ATS.new(),
     ATS.new(),
     ATS.new(),
-    Agents.Saving(port: none, wanted: ATS.new(), timers: ATS.new(), intents: ATS.new()),
+    Agents.Saving(port: none, wanted: ATS.new(), timers: ATS.new()),
   )
 
   RetainedTools(agent: tools[0], send: tools[1], stop: tools[2], list: tools[3], delete: tools[4])
@@ -931,7 +931,7 @@ def retained_rig(
     ATS.new(),
     ATS.new(),
     ATS.new(),
-    Agents.Saving(port: none, wanted: ATS.new(), timers: ATS.new(), intents: ATS.new()),
+    Agents.Saving(port: none, wanted: ATS.new(), timers: ATS.new()),
     trusted,
   )
 
@@ -1148,7 +1148,7 @@ def deterministic_distinct_resume_cap_race() -> Result[Void]
     ATS.new(),
     ATS.new(),
     ATS.new(),
-    Agents.Saving(port: none, wanted: ATS.new(), timers: ATS.new(), intents: ATS.new()),
+    Agents.Saving(port: none, wanted: ATS.new(), timers: ATS.new()),
   )
 
   send_tool = tools[1]

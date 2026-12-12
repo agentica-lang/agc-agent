@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-- **Breaking:** subagents are always asynchronous, with no reach-through from the parent turn: `/stop` of a session now stops that session only, never the turns of the children it started, and a child's timeout timer runs with the child's own turn, so it fires even after the parent's turn stopped (superseding the `/stop` reach-through described under the background-subagents entry below). A child turn ends by finishing, by `agent_stop`, by `agent_delete`, or by `FINN_SUBAGENT_TIMEOUT_MS`. `agent_send` to a child whose turn runs no longer is refused: the message queues into the child's turn like a user message landing mid-turn, is delivered at its next step boundary, keeps that turn's deadline, and takes no cap slot. After an explicit stop of the parent, a child's wake still parks until the parent's next user message.
+- `agent_send` to a subagent whose turn runs is no longer refused, retained or not: the message queues into the child's turn like a user message landing mid-turn, is delivered at its next step boundary steering the running turn without cancelling it, keeps that turn's timeout deadline, and takes no cap slot (`agent_stop` remains the interrupt).
 
 - The signed-in `/webui` page is now the minimal app: session list and creation, a session's history, a composer that sends turns and disables while one runs, the live event stream (text and thinking deltas, tool blocks, errors, usage, stop reason), Stop for a running turn, and approval requests answered Approve/Deny over the existing approval route — all with the web cookie, all text rendered escaped. No settings, branch/tree, shell or compaction controls yet.
 
