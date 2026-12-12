@@ -18,10 +18,14 @@ DEFAULT_PATH = "/usr/local/bin:/usr/bin:/bin"
 struct BashArgs
   command: String
   timeout_ms: Optional[Int]
+  ## Run in the background as a job (see `jobs.agc`): no time limit unless `timeout_ms` is given.
+  background: Optional[Bool] = none
 end
 
 def bash(ctx: Spec.Context, input: JSON.Value) -> Result[String]
   args = try Spec.args(input, BashArgs.codec)
+  return start_background(ctx, args) if args.background.unwrap_or(false)
+
   timeout_ms = args.timeout_ms.unwrap_or(DEFAULT_TIMEOUT_MS)
   return error("timeout_ms must be from 1 to #{MAX_TIMEOUT_MS}") if timeout_ms < 1 or timeout_ms > MAX_TIMEOUT_MS
 
@@ -32,6 +36,58 @@ def bash(ctx: Spec.Context, input: JSON.Value) -> Result[String]
   result = finish(process, timeout_ms)
   Process.close(process)
   result
+end
+
+## A background call: the same command, folder and clean environment as a normal one, run by the jobs of the server
+## in its own process group with its output to a file, and no time limit unless the call gives `timeout_ms`. The
+## approval of the call already happened, on the same target a normal call has.
+def start_background(ctx: Spec.Context, args: BashArgs) -> Result[String]
+  for timeout in option_list(args.timeout_ms)
+    return error("timeout_ms must be at least 1") if timeout < 1
+  end
+
+  jobs = try Spec.jobs_of(ctx)
+  session = try Spec.session_of(ctx)
+
+  words = ["-i"] + environment(ctx.env) + ["bash", "-c", args.command]
+  id = try jobs.start.call(
+    Spec.JobStart(
+      session: session,
+      command: args.command,
+      root: ctx.root,
+      words: words,
+      timeout_ms: args.timeout_ms,
+      notify: ->(job: String, text: String) { note_to(ctx.host, session, job, text) },
+    ),
+  )
+
+  limit = case args.timeout_ms
+    some(ms) -> " with a time limit of #{ms} ms"
+    none -> " with no time limit"
+  end
+
+  ok(
+    "background job #{id} started#{limit}; read it with the job tool (`output`), wait for it with `wait`, stop it with `kill`",
+  )
+end
+
+## Tells the session a job ended: a wake with the job as its source when the host has one (`job:ID`), else a send.
+def note_to(host: Optional[Spec.Host], session: String, id: String, text: String) -> Void
+  for found in option_list(host)
+    for wake in option_list(found.wake)
+      _ = wake.call(session, text, "job:#{id}")
+      return
+    end
+
+    _ = found.send.call(session, text)
+  end
+end
+
+def option_list[T](value: Optional[T]) -> List[T]
+  case value
+    some(v) -> [v]
+    none -> []
+  end
 end
 
 ## `NAME=value` words for `env -i`: only the variables bash needs, so the command's environment has none of the keys of

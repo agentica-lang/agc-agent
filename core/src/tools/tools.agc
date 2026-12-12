@@ -16,6 +16,7 @@
 
 import Diff from "diff"
 import Files from "files"
+import Jobs from "jobs"
 import Patch from "patch"
 import Sandbox from "sandbox"
 import Search from "search"
@@ -105,11 +106,30 @@ def all() -> List[Spec.Tool]
     ),
     Spec.Tool(
       name: BASH,
-      description: "Run a command with bash in the session folder. It has no input. `timeout_ms` is at most 600000.",
+      description: (
+        "Run a command with bash in the session folder. It has no input. `timeout_ms` defaults to 120000 and is at " +
+        "most 600000. For anything longer, start a background job instead (`background: true`, with no time limit " +
+        "unless `timeout_ms` is given) and read or wait for it with the `job` tool."
+      ),
       input_schema: JSON.schema(Shell.BashArgs),
       asks: true,
       run: &Shell.bash,
       target: &command_target,
+    ),
+    Spec.Tool(
+      name: Jobs.NAME,
+      description: (
+        "Control the background jobs of this session, started with `bash` and `background: true`. `action` is " +
+        "`list` (each job's id, command, state, start time and run time), `output` (a job's output tail, or from " +
+        "the byte `offset` a previous call answered with, so only the new part comes; the answer ends with the next " +
+        "offset), `wait` (until the job ends, at most `timeout_ms` as a `bash` call allows; on a timeout the job " +
+        "keeps running), or `kill` (its whole process group, children included). When a job ends, a note with its " +
+        "status and last output reaches this conversation by itself."
+      ),
+      input_schema: JSON.schema(Jobs.JobArgs),
+      asks: false,
+      run: &Jobs.job,
+      target: &Jobs.job_target,
     ),
     WebFetch.tool(),
     Todos.tool(),

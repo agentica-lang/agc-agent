@@ -52,6 +52,45 @@ struct Host
   watch: Fn[String, List[String], Fn[Seen, Void], Result[Void]]
   ## The ids of the session's retained subagents, oldest first; other sessions have none to list.
   retained: Fn[Result[List[String]]]
+  ## Wakes the session itself (or its parent) with `source` kept, as `send` to those ids does; none falls back to
+  ## `send`, which wakes with `extension` or `child:ID`.
+  wake: Optional[Fn[String, String, String, Result[Protocol.MessageAccepted]]] = none
+end
+
+## A background job to start: the session it belongs to, the command (already as the words `env -i` runs it), the
+## folder it runs in, its time limit when the call gave one, and who gets the note (`job id`, text) when it ends.
+struct JobStart
+  session: String
+  command: String
+  root: String
+  words: List[String]
+  timeout_ms: Optional[Int]
+  notify: Fn[String, String, Void]
+end
+
+## A background job as the tools read it: `state` is `running`, `exited` or `lost` (the server restarted while it
+## ran); `status` tells the exit or why it has none, and `ended_ms` is when it ended.
+struct JobInfo
+  id: String
+  command: String
+  state: String
+  status: String
+  started_ms: Int
+  ended_ms: Optional[Int] = none
+end
+
+## The background jobs of the server, by the session each belongs to: start one, list a session's, read a job's
+## output (from a byte offset, or its tail), wait for one (the text of its end, or of the wait timing out while it
+## keeps running), kill one, forget a session's (killing theirs and removing their output files), and stop them all
+## when the server stops.
+struct Jobs
+  start: Fn[JobStart, Result[String]]
+  list: Fn[String, Result[List[JobInfo]]]
+  output: Fn[String, String, Optional[Int], Result[String]]
+  wait: Fn[String, String, Int, Result[String]]
+  kill: Fn[String, String, Result[String]]
+  forget: Fn[String, Void]
+  stop_all: Fn[Void]
 end
 
 ## An event of a session as an observer sees it: `name` is the event's name and `data` its JSON, as `GET
@@ -89,6 +128,8 @@ struct Context
   session: Optional[String] = none
   ## The handle of the session for the extension tools; none outside one.
   host: Optional[Host] = none
+  ## The background jobs of the server; none outside a server session, where a background `bash` is refused.
+  jobs: Optional[Jobs] = none
   ## The file tools reach only the session folder; off, any path (the rules of approval still apply).
   confine: Bool = false
 end
@@ -128,6 +169,22 @@ end
 ## The input of a call as the record `codec` reads. It is strict: a key the record has not is an error, and so is a
 ## `null` for a required field or for `path`, so a `null` path is no "default path". A `null` for another optional
 ## field is the same as leaving it out.
+## The background jobs of `ctx`, or why there are none.
+def jobs_of(ctx: Context) -> Result[Jobs]
+  case ctx.jobs
+    some(found) -> ok(found)
+    none -> error("background jobs are not available in this session")
+  end
+end
+
+## The id of the session `ctx` belongs to, or why it has none.
+def session_of(ctx: Context) -> Result[String]
+  case ctx.session
+    some(found) -> ok(found)
+    none -> error("background jobs need a session")
+  end
+end
+
 def args[T](input: JSON.Value, codec: Codec[T]) -> Result[T]
   case JSON.node(input)
     JSON.Node.Object(fields) ->

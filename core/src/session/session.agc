@@ -18,6 +18,7 @@ import Skills from "../ext/skills"
 import Logins from "../providers/logins"
 import Providers from "../providers/providers"
 import Extensions from "../config/registry"
+import Jobs from "../tools/jobs"
 import Sandbox from "../tools/sandbox"
 import Spec from "../tools/spec"
 import Tools from "../tools/tools"
@@ -63,7 +64,14 @@ def folder(options: Config.Options) -> String = "#{options.data_dir}/#{SESSIONS_
 ## the providers.
 def start(given: Config.Options, store: Optional[Store.Port] = none) -> Sessions
   observers = given.registry.map { |served| Extensions.observe(served.registry) }.unwrap_or([])
-  options = given.with(logins: some(Logins.start(given.providers, given.login)), observers: observers)
+  jobs_dir = "#{folder(given)}/jobs"
+  jobs = Jobs.handle(Jobs.start(jobs_dir), jobs_dir)
+  options = given.with(
+    logins: some(Logins.start(given.providers, given.login)),
+    observers: observers,
+    jobs: some(jobs),
+  )
+
   warn_profiles(options)
   port = store.unwrap_or(Store.disk())
   init = -> {
@@ -664,6 +672,10 @@ def agent_summary(sessions: Sessions, parent_cwd: String, child: Entry) -> Proto
 end
 
 def terminate(registry: Registry) -> Void
+  for jobs in option_list(registry.options.jobs)
+    jobs.stop_all.call()
+  end
+
   for entry in registry.sessions
     for session in option_list(entry.session)
       _ = Actor.stop(session, CALL_MS)
@@ -702,6 +714,10 @@ def without_session(registry: Registry, entry: Entry, reason: String) -> List[En
   end
 
   Extensions.publish(registry.options.observers, ended_seen(entry, reason))
+  for jobs in option_list(registry.options.jobs)
+    jobs.forget.call(id)
+  end
+
   sessions = registry.sessions.select { |e| e.summary.id != id }
   for child in children(sessions, id)
     case child_ended(child)
@@ -1166,6 +1182,7 @@ def entry(
       before: before_of(options, header),
       session: some(header.id),
       host: some(host_of(opened.registry, options, header)),
+      jobs: options.jobs,
     ),
     builtins: builtins,
     keep_events: options.keep_events,
@@ -1771,7 +1788,20 @@ def host_of(at: Address[Msg], options: Config.Options, header: Store.Header) -> 
       host_watch(reach, id, names, handler)
     },
     retained: -> { retained_of(reach) },
+    wake: some(->(id: String, text: String, source: String) { host_wake(reach, id, text, source) }),
   )
+end
+
+# A wake of the session itself or its parent, with the source it was given (a job's end note: `job:ID`); other ids
+# are refused, as `host_send` refuses them.
+def host_wake(reach: Reach, id: String, text: String, source: String) -> Result[Protocol.MessageAccepted]
+  return SessionActor.wake(try find_at(reach.at, id), text, source) if id == reach.session
+
+  for _parent in option_list(reach.parent)
+    return SessionActor.wake(try find_at(reach.at, id), text, source)
+  end
+
+  error("no session #{id}", kind: Protocol.KIND_SESSION_NOT_FOUND)
 end
 
 ## The ids of the session's retained subagents, oldest first: the persisted children that stay after a restart.
