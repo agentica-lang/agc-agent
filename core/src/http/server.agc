@@ -173,10 +173,10 @@ def app(token: String, sessions: Sessions.Sessions, control: Control, host: Stri
   status_slots: Channel[Bool] = Channel.new(4)
   store = Webui.new_store()
   Bond.app()
-    |> Bond.before(->(conn) { ok(guard(token, control, host, store, conn)) })
-    |> Bond.get("/webui", ->(conn) { Webui.page(store, conn) })
+    |> Bond.before(->(conn) { ok(guard(token, control, host, store, sessions, conn)) })
+    |> Bond.get("/webui", ->(conn) { Webui.page(store, sessions, conn) })
     |> Bond.post("/webui/login", ->(conn) { Webui.login(store, sessions, conn) })
-    |> Bond.post("/webui/logout", ->(conn) { Webui.logout(store, conn) })
+    |> Bond.post("/webui/logout", ->(conn) { Webui.logout(store, sessions, conn) })
     |> Bond.get(Protocol.HEALTH_PATH, &health)
     |> Bond.get(Protocol.SERVER_PATH, ->(conn) { reply(conn, 200, status(sessions, control)) })
     |> Bond.get(Protocol.LOGS_PATH, ->(conn) { reply(conn, 200, logs(control, conn)) })
@@ -677,14 +677,27 @@ def events(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.Conn]
   end
 end
 
-# `Host` must name this machine, so a web page of another name that resolves here (DNS rebinding) is refused. A
-# browser sends `Origin`: only a page of this server may call it, over http or over the https the web UI's
-# terminator provides. Then, on every other path, the Bearer token — or a web session cookie over HTTPS (the
-# gate in `webui.agc`), which the draining check covers as it covers the token. The `/webui` paths need no
-# Bearer: login does its own credential check, and the gate is all that stands in front of the page and logout.
-def guard(token: String, control: Control, host: String, store: Webui.Store, conn: Bond.Conn) -> Bond.Conn
+# `Host` must name this machine, so a web page of another name that resolves here (DNS rebinding) is refused —
+# unless the HTTPS gate is trusted (loopback bind, exactly one `X-Forwarded-Proto: https`): then any non-empty
+# `Host` may name it, so a TLS terminator can serve a public hostname. A browser cannot forge that header
+# (`fetch` forbids it and forms cannot set it), a rebinding page is http-only and fails the gate, credentials
+# are still required, and `Origin` must still equal `http(s)://<that same Host>`. A browser sends `Origin`:
+# only a page of this server may call it, over http or over the https the terminator provides. Then, on every
+# other path, the Bearer token — or a web session cookie over HTTPS (the gate in `webui.agc`), which the
+# draining check covers as it covers the token. The `/webui` paths need no Bearer: login does its own
+# credential check, the gate stands in front of the page and logout, and a login POST during a drain is
+# refused like work-starting routes.
+def guard(
+  token: String,
+  control: Control,
+  host: String,
+  store: Webui.Store,
+  sessions: Sessions.Sessions,
+  conn: Bond.Conn,
+) -> Bond.Conn
+  trusted = Webui.https?(host, conn)
   sent = header(conn, "host")
-  return refuse(conn, 403, Protocol.KIND_FORBIDDEN, "host not allowed") if not allowed_host?(sent, host)
+  return refuse(conn, 403, Protocol.KIND_FORBIDDEN, "host not allowed") if not allowed_host?(sent, host, trusted)
 
   for origin in HTTP.header_values(conn.headers, "origin")
     if origin != "http://#{sent}" and origin != "https://#{sent}"
@@ -693,7 +706,11 @@ def guard(token: String, control: Control, host: String, store: Webui.Store, con
   end
 
   if webui_path?(conn.path)
-    return refuse(conn, 403, Protocol.KIND_FORBIDDEN, Webui.HTTPS_MESSAGE) if not Webui.https?(host, conn)
+    return refuse(conn, 403, Protocol.KIND_FORBIDDEN, Webui.HTTPS_MESSAGE) if not trusted
+
+    if conn.method == "POST" and conn.path == "/webui/login" and flag?(control, "draining")
+      return refuse(conn, 503, Protocol.KIND_SERVER_STOPPING, "the server is stopping")
+    end
 
     return conn
   end
@@ -704,8 +721,8 @@ def guard(token: String, control: Control, host: String, store: Webui.Store, con
     return conn
   end
 
-  if Webui.username_of(store, conn).some?
-    return refuse(conn, 403, Protocol.KIND_FORBIDDEN, Webui.HTTPS_MESSAGE) if not Webui.https?(host, conn)
+  if Webui.username_of(store, sessions, conn).some?
+    return refuse(conn, 403, Protocol.KIND_FORBIDDEN, Webui.HTTPS_MESSAGE) if not trusted
     return refuse(conn, 503, Protocol.KIND_SERVER_STOPPING, "the server is stopping") if draining?(control, conn)
 
     return conn
@@ -723,10 +740,12 @@ def draining?(control: Control, conn: Bond.Conn) -> Bool = flag?(control, "drain
 
 def webui_path?(path: String) -> Bool = path == "/webui" or path.start_with?("/webui/")
 
-# Whether `Host` may name this server: a loopback name always; the configured bind host (port stripped) when
-# bound to one; and any `Host` when bound to a wildcard — the operator's explicit choice there, with `Origin`
-# and the credentials still guarding (the recorded decision of the web UI design).
-def allowed_host?(sent: String, bind_host: String) -> Bool
+# Whether `Host` may name this server: any non-empty name when the HTTPS gate is trusted (see `guard`); a
+# loopback name always; the configured bind host (port stripped) when bound to one; and any `Host` when bound
+# to a wildcard — the operator's explicit choice there, with `Origin` and the credentials still guarding (the
+# recorded decision of the web UI design). A port, when present, must be numeric.
+def allowed_host?(sent: String, bind_host: String, trusted: Bool) -> Bool
+  return true if trusted and not sent.empty?
   return true if bind_host == "0.0.0.0" or bind_host == "::"
   return true if local_host?(sent)
 
@@ -743,10 +762,19 @@ end
 def host_port_ok?(sent: String) -> Bool
   if sent.start_with?("[")
     rest = sent.split("]").drop(1).join("]")
-    return rest.empty? or rest.start_with?(":")
+    return rest.empty? or (rest.start_with?(":") and digits?(rest.slice(1, rest.length - 1)))
   end
 
-  sent.split(":").size <= 2
+  parts = sent.split(":")
+  return true if parts.size == 1
+
+  parts.size == 2 and digits?(parts[1])
+end
+
+def digits?(text: String) -> Bool
+  return false if text.empty?
+
+  text.bytes.to_a.all? { |byte| byte >= 48 and byte <= 57 }
 end
 
 # A request that would start a session, a turn, a shell command, a compaction or a branch.
@@ -769,8 +797,20 @@ def header(conn: Bond.Conn, name: String) -> String
 end
 
 def local_host?(host: String) -> Bool
-  name = host.split(":").first
-  ["127.0.0.1", "localhost"].include?(name) and host.split(":").size <= 2
+  name = host_name(host).downcase
+  if name.start_with?("[") and name.end_with?("]")
+    name = name.slice(1, name.length - 2)
+  end
+
+  loopback_name?(name) and host_port_ok?(host)
+end
+
+# A loopback name: `localhost`, `::1`, or anywhere in 127.0.0.0/8.
+def loopback_name?(name: String) -> Bool
+  return true if name == "localhost" or name == "::1"
+
+  parts = name.split(".")
+  parts.size == 4 and parts[0] == "127" and parts.all? { |part| digits?(part) }
 end
 
 # A path with a route for other methods is a 404 of the protocol, not a 405.

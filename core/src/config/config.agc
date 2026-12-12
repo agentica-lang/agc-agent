@@ -846,18 +846,32 @@ end
 
 # `FINN_HOST`, else `host` of the user's config file, else loopback: the address `serve` binds.
 def host_setting(read: Fn[String, Result[String]], found: UserFile) -> Result[String]
-  for given in option_list(set(read, "FINN_HOST"))
-    return ok(given) if not given.empty?
+  # Read directly, not through `set`: present but empty must be an error naming the variable, not a fall-back
+  # (`set` reads an empty value as unset). `FINN_HOST` is new with this setting, so it has no old name to check.
+  case read.call("FINN_HOST")
+    ok(given) ->
+      return error("FINN_HOST is empty: name a host or address") if given.empty?
+
+      return ok(normalize_host(given))
+    error(_) -> nil
   end
 
   for value in option_list(setting(found, "host"))
     case JSON.string(value)
-      ok(text) if not text.empty? -> return ok(text)
+      ok(text) if not text.empty? -> return ok(normalize_host(text))
       _ -> return error("#{found.path}: host must be a host name or address, not #{JSON.kind(value)}")
     end
   end
 
   ok("127.0.0.1")
+end
+
+# A bind host as the server compares it: trimmed, lowercased, IPv6 brackets off (`[::1]` binds as `::1`).
+def normalize_host(host: String) -> String
+  text = host.strip.downcase
+  return text.slice(1, text.length - 2) if text.start_with?("[") and text.end_with?("]") and text.length > 2
+
+  text
 end
 
 # A warning when `FINN_TRUSTED_DIRS` names folders but trust is not required, so the list limits nothing.

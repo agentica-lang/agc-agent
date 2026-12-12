@@ -81,6 +81,31 @@ def load(path: String) -> Result[List[Account]]
   end
 end
 
+## The snapshot of the file at `path`, with the checks `load` makes before reading (regular file, private,
+## this user's, within the size limit) but without reading it: `none` when the file is missing. A caller that
+## may re-read the file later (a web session revalidating) compares snapshots with `changed?` to know whether
+## the file changed since, and re-loads only then.
+def snapshot(path: String) -> Result[Optional[FileSnap]]
+  owner = Auth.owner(->(name) { System.env(name) })
+  case File.lstat(path)
+    ok(info) ->
+      snap = snap_of(info)
+      return error("#{path}: not a regular file") if snap.kind != "file"
+
+      for why in option_list(refusal(path, snap.mode, snap.user_id, owner))
+        return error(why)
+      end
+
+      if snap.size_bytes > MAX_USERS_FILE_BYTES
+        return error("#{path}: over the #{MAX_USERS_FILE_BYTES} byte limit of a users file")
+      end
+
+      ok(some(snap))
+    error(e) if e.kind == "io.not_found" -> ok(none)
+    error(e) -> error("#{path}: #{e.message}", kind: e.kind)
+  end
+end
+
 ## Whether two snapshots of (presumably) the same file differ in kind, mode, owner or size.
 def changed?(before: FileSnap, now: FileSnap) -> Bool
   differ = before.kind != now.kind or before.mode != now.mode

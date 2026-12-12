@@ -28,6 +28,32 @@ def test_the_user_commands_parse() -> Result[Void]
   Test.eq(Cli.parse(["user", "--help"]), ok(Cli.Command.Help))
 end
 
+def test_the_bind_host_comes_from_the_environment_or_the_config_file() -> Result[Void]
+  trimmed = try Config.from_env(->(n) { located({"FINN_HOST": " Example.COM "}, n) })
+  try Test.eq(trimmed.host, "example.com")
+  bracketed = try Config.from_env(->(n) { located({"FINN_HOST": "[::1]"}, n) })
+  try Test.eq(bracketed.host, "::1")
+  empty = Config.from_env(->(n) { located({"FINN_HOST": ""}, n) })
+  try Test.assert(not empty.ok? and empty.message.include?("FINN_HOST"), empty.message)
+  home = "#{System.env("TMPDIR").unwrap_or("/tmp")}/core-host-#{Random.int(0, 999999999)}"
+  try Dir.mkdir(home)
+  try Dir.mkdir("#{home}/.config")
+  try Dir.mkdir("#{home}/.config/finn")
+  at = {"HOME": home}
+  try File.write_text("#{home}/.config/finn/config.json", "{\"host\": \"[FE80::1]\"}")
+  try Test.eq((try Config.from_env(->(n) { located(at, n) })).host, "fe80::1")
+  try File.write_text("#{home}/.config/finn/config.json", "{\"host\": \"\"}")
+  blank = Config.from_env(->(n) { located(at, n) })
+  try Test.assert(not blank.ok? and blank.message.include?("host"), blank.message)
+  try File.write_text("#{home}/.config/finn/config.json", "{\"host\": 123}")
+  wrong_type = Config.from_env(->(n) { located(at, n) })
+  try Test.assert(not wrong_type.ok? and wrong_type.message.include?("host"), wrong_type.message)
+  _ = Path.remove(home)
+  # With the folder gone no config file names a host: the loopback default.
+  try Test.eq((try Config.from_env(->(n) { located(at, n) })).host, "127.0.0.1")
+  ok()
+end
+
 def test_the_user_commands_refuse_other_forms() -> Result[Void]
   for args in [
     ["user"],
