@@ -850,15 +850,22 @@ def host_setting(read: Fn[String, Result[String]], found: UserFile) -> Result[St
   # (`set` reads an empty value as unset). `FINN_HOST` is new with this setting, so it has no old name to check.
   case read.call("FINN_HOST")
     ok(given) ->
-      return error("FINN_HOST is empty: name a host or address") if given.empty?
+      # Normalized first: an all-whitespace (or bracketed-whitespace) value is empty after trimming, and must
+      # error here rather than reach the bind as "".
+      normalized = normalize_host(given)
+      return error("FINN_HOST is empty: name a host or address") if normalized.empty?
 
-      return ok(normalize_host(given))
+      return ok(normalized)
     error(_) -> nil
   end
 
   for value in option_list(setting(found, "host"))
     case JSON.string(value)
-      ok(text) if not text.empty? -> return ok(normalize_host(text))
+      ok(text) ->
+        normalized = normalize_host(text)
+        return ok(normalized) if not normalized.empty?
+
+        return error("#{found.path}: host must be a host name or address, not empty")
       _ -> return error("#{found.path}: host must be a host name or address, not #{JSON.kind(value)}")
     end
   end
@@ -866,10 +873,11 @@ def host_setting(read: Fn[String, Result[String]], found: UserFile) -> Result[St
   ok("127.0.0.1")
 end
 
-# A bind host as the server compares it: trimmed, lowercased, IPv6 brackets off (`[::1]` binds as `::1`).
+# A bind host as the server compares it: trimmed, lowercased, IPv6 brackets off (`[::1]` binds as `::1`),
+# and trimmed again inside the brackets (`[ ]` normalizes to empty).
 def normalize_host(host: String) -> String
   text = host.strip.downcase
-  return text.slice(1, text.length - 2) if text.start_with?("[") and text.end_with?("]") and text.length > 2
+  return text.slice(1, text.length - 2).strip if text.start_with?("[") and text.end_with?("]") and text.length > 2
 
   text
 end

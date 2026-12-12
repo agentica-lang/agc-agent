@@ -8,6 +8,7 @@ import Password from "pkg/password/password"
 import Protocol from "pkg/protocol/protocol"
 import Exchange from "../src/providers/exchange"
 import Users from "../src/config/users"
+import Webui from "../src/http/webui"
 import H from "support/harness"
 
 def test_sessions_die_when_the_password_changes_or_the_user_is_removed() -> Result[Void]
@@ -25,6 +26,23 @@ def test_sessions_die_when_the_password_changes_or_the_user_is_removed() -> Resu
     try Users.remove(path, "ana")
     Test.eq((try call(h, "GET", Protocol.SESSIONS_PATH, "", [xfp(), cookie(second)])).status, 401)
   end
+end
+
+def test_the_session_store_is_capped_at_the_nearest_expiry() -> Result[Void]
+  store = Webui.new_store()
+  snap = Users.FileSnap(kind: "file", mode: 384, user_id: 1000, size_bytes: 42, content_hash: "hash")
+  base = Time.monotonic_ms() + 100000
+  n = 0
+  while n < 1025
+    Webui.put_session(store, "token#{n}", "user#{n}", base + n, "fingerprint", snap)
+    n = n + 1
+  end
+
+  try Test.eq(ATS.keys(store.cells).size, 1024)
+  oldest = OpenSSL.Digest.sha256_hexdigest("token0".bytes)
+  try Test.assert(not ATS.get(store.cells, oldest).ok?, "the nearest-expiry session was not evicted")
+  newest = OpenSSL.Digest.sha256_hexdigest("token1024".bytes)
+  Test.assert(ATS.get(store.cells, newest).ok?, "the newest session is missing")
 end
 
 private

@@ -35,6 +35,8 @@ def test_the_bind_host_comes_from_the_environment_or_the_config_file() -> Result
   try Test.eq(bracketed.host, "::1")
   empty = Config.from_env(->(n) { located({"FINN_HOST": ""}, n) })
   try Test.assert(not empty.ok? and empty.message.include?("FINN_HOST"), empty.message)
+  blank_env = Config.from_env(->(n) { located({"FINN_HOST": "   "}, n) })
+  try Test.assert(not blank_env.ok? and blank_env.message.include?("FINN_HOST"), blank_env.message)
   home = "#{System.env("TMPDIR").unwrap_or("/tmp")}/core-host-#{Random.int(0, 999999999)}"
   try Dir.mkdir(home)
   try Dir.mkdir("#{home}/.config")
@@ -45,6 +47,9 @@ def test_the_bind_host_comes_from_the_environment_or_the_config_file() -> Result
   try File.write_text("#{home}/.config/finn/config.json", "{\"host\": \"\"}")
   blank = Config.from_env(->(n) { located(at, n) })
   try Test.assert(not blank.ok? and blank.message.include?("host"), blank.message)
+  try File.write_text("#{home}/.config/finn/config.json", "{\"host\": \"[ ]\"}")
+  bracket_blank = Config.from_env(->(n) { located(at, n) })
+  try Test.assert(not bracket_blank.ok? and bracket_blank.message.include?("host"), bracket_blank.message)
   try File.write_text("#{home}/.config/finn/config.json", "{\"host\": 123}")
   wrong_type = Config.from_env(->(n) { located(at, n) })
   try Test.assert(not wrong_type.ok? and wrong_type.message.include?("host"), wrong_type.message)

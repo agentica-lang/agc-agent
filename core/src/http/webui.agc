@@ -29,6 +29,9 @@ INVALID_LOGIN = "invalid username or password"
 ## Password checks at once: each verifies at the package's scrypt cost (64 MiB of memory), so two bound the
 ## login's memory whatever a client sends; more attempts get a busy refusal.
 LOGIN_SLOTS = 2
+## Sessions kept at most: past this many the one nearest expiry is evicted at the next login, so the store
+## (and the drain at each login) stays bounded however many valid logins arrive.
+MAX_SESSIONS = 1024
 ## Consecutive failures for one username before further attempts wait, doubling from 1 s to at most 60 s.
 THROTTLE_MIN_FAILURES = 3
 THROTTLE_BASE_MS = 1000
@@ -90,6 +93,25 @@ def new_store() -> Store
   failure_lock: Channel[Bool] = Channel.new(1)
   _ = failure_lock.send(true, 1000)
   Store(cells: ATS.new(), slots: slots, failures: ATS.new(), failure_lock: failure_lock)
+end
+
+## Records the session for `token` (its expiry in monotonic ms, the fingerprint of the hash verified at
+## login, and the users-file snapshot then), bounding the store first (see `MAX_SESSIONS`).
+def put_session(
+  store: Store,
+  token: String,
+  username: String,
+  expiry: Int,
+  fingerprint: String,
+  snap: Users.FileSnap,
+) -> Void
+  bound_sessions(store)
+  stored = [
+    "#{username}|#{expiry}|#{fingerprint}|#{snap.kind}",
+    "#{snap.mode}|#{snap.user_id}|#{snap.size_bytes}|#{snap.content_hash}",
+  ].join("|")
+
+  ATS.put(store.cells, token_hash(token), stored)
 end
 
 ## Whether the request arrived over HTTPS, as the gate in `server` reads it: the bind is loopback (this
@@ -159,9 +181,9 @@ end
 ## exponential wait (1 s doubling to 60 s) from the last one; attempts refused here do not extend it. The
 ## reading is taken under the failure lock, so the count it answers on is the count of completed failures.
 def throttled?(store: Store, username: String) -> Bool
-  acquire_failure_lock(store)
+  held = acquire_failure_lock(store)
   blocked = throttled_locked(store, username)
-  release_failure_lock(store)
+  release_failure_lock(store, held)
   blocked
 end
 
@@ -172,9 +194,9 @@ end
 ## names resetting everyone else's backoff.
 def register_failure(store: Store, username: String) -> Void
   if username.length <= 32
-    acquire_failure_lock(store)
+    held = acquire_failure_lock(store)
     register_locked(store, username)
-    release_failure_lock(store)
+    release_failure_lock(store, held)
   end
 end
 
@@ -327,6 +349,45 @@ def fingerprint_current?(accounts: List[Users.Account], session: Session) -> Boo
   end
 
   false
+end
+
+# Past MAX_SESSIONS, the entry nearest expiry out (the token key breaks ties, deterministically).
+def bound_sessions(store: Store) -> Void
+  return if ATS.keys(store.cells).size < MAX_SESSIONS
+
+  soonest_key: Optional[String] = none
+  soonest_expiry = 0
+  for key in ATS.keys(store.cells)
+    expiry = 0
+    for stored in option_list(stored_in(store.cells, key))
+      expiry = session_expiry(stored)
+    end
+
+    evict = soonest_key.none?
+    if expiry < soonest_expiry
+      evict = true
+    elsif expiry == soonest_expiry
+      for current in option_list(soonest_key)
+        evict = key.compare(current) < 0
+      end
+    end
+
+    if evict
+      soonest_key = some(key)
+      soonest_expiry = expiry
+    end
+  end
+
+  for key in option_list(soonest_key)
+    ATS.delete(store.cells, key)
+  end
+end
+
+def session_expiry(stored: String) -> Int
+  parts = stored.split("|")
+  return 0 if parts.size != 8
+
+  int_of(parts[1]).unwrap_or(0)
 end
 
 # Expired (or malformed) sessions out, at a login: the store's keys are few, and logins are slot-bounded.
@@ -530,14 +591,7 @@ def logged_in(
   end
 
   token = OpenSSL.Random.hex(32)
-  expiry = Time.monotonic_ms() + SESSION_MS
-  fingerprint = token_hash(password_hash)
-  stored = [
-    "#{username}|#{expiry}|#{fingerprint}|#{snap.kind}",
-    "#{snap.mode}|#{snap.user_id}|#{snap.size_bytes}|#{snap.content_hash}",
-  ].join("|")
-
-  ATS.put(store.cells, token_hash(token), stored)
+  put_session(store, token, username, Time.monotonic_ms() + SESSION_MS, token_hash(password_hash), snap)
   body = JSON.encode(JSON.object({"username": JSON.from(username)}))
   Bond.header(json_conn(conn, 200, body), "set-cookie", cookie_value(token, SESSION_MS / 1000))
 end
@@ -629,20 +683,29 @@ def evict_oldest_failure(store: Store) -> Void
 end
 
 def clear_failure_entry(store: Store, username: String) -> Void
-  acquire_failure_lock(store)
+  held = acquire_failure_lock(store)
   ATS.delete(store.failures, username)
-  release_failure_lock(store)
+  release_failure_lock(store, held)
 end
 
 # The failure lock: one token in a channel. Taken only around the short accounting sections above, never
 # across a password verify; a take that times out (a wedged holder) proceeds unlocked rather than stall a
 # login — the counts stay accurate for completed failures, which is all the throttle asks.
-def acquire_failure_lock(store: Store) -> Void
-  _ = store.failure_lock.recv(5000)
+# Acquire returns whether the token was actually taken: on a timeout the caller proceeds unlocked (bounded
+# sections, so this is a backstop, not a path taken in practice), and `release_failure_lock` must then not
+# send — an unconditional send would put a second token in the channel and admit a third caller while the
+# real holder is still inside.
+def acquire_failure_lock(store: Store) -> Bool
+  case store.failure_lock.recv(5000)
+    ok(_) -> true
+    error(_) -> false
+  end
 end
 
-def release_failure_lock(store: Store) -> Void
-  _ = store.failure_lock.send(true, 0)
+def release_failure_lock(store: Store, held: Bool) -> Void
+  if held
+    _ = store.failure_lock.send(true, 0)
+  end
 end
 
 def audit(username: String, outcome: String) -> Void

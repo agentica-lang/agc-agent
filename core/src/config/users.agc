@@ -106,9 +106,18 @@ def snapshot(path: String) -> Result[Optional[FileSnap]]
       end
 
       # The size was refused first, so this read is bounded; the hash is what makes a same-size rewrite (a
-      # password change: hashes are fixed-length) visible to `changed?`, which metadata alone cannot see.
+      # password change: hashes are fixed-length) visible to `changed?`, which metadata alone cannot see. The
+      # path is lstat-ed again after the read, as `load` re-checks after its read: a swap in between refuses
+      # rather than returning a snapshot that describes neither file (metadata of the first, hash of the bytes
+      # read).
       text = try File.read_text(path)
-      ok(some(snap.with(content_hash: OpenSSL.Digest.sha256_hexdigest(text.bytes))))
+      hashed = snap.with(content_hash: OpenSSL.Digest.sha256_hexdigest(text.bytes))
+      case File.lstat(path)
+        ok(now) -> return error("#{path}: changed while it was being read") if changed?(snap, snap_of(now))
+        error(e) -> return error("#{path}: #{e.message}", kind: e.kind)
+      end
+
+      ok(some(hashed))
     error(e) if e.kind == "io.not_found" -> ok(none)
     error(e) -> error("#{path}: #{e.message}", kind: e.kind)
   end
