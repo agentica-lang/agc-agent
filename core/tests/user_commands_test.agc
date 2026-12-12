@@ -93,6 +93,35 @@ def test_typed_line_backspace_erases_a_whole_character_and_ctrl_c_cancels() -> R
   Test.error?(Users.read_typed_line(byte_source(bytes_of("ab"))))
 end
 
+def test_typed_line_escaped_terminators_still_end_or_cancel() -> Result[Void]
+  try Test.eq(Users.read_typed_line(byte_source(bytes_of("a") + [27, 10])), ok("a"))
+  try Test.error?(Users.read_typed_line(byte_source(bytes_of("a") + [27, 3])))
+  try Test.error?(Users.read_typed_line(byte_source(bytes_of("a") + [27, 4])))
+  Test.error?(Users.read_typed_line(byte_source(bytes_of("a") + [4])))
+end
+
+def test_stdin_chunks_fold_lines_with_and_without_a_final_lf() -> Result[Void]
+  # No trailing LF: the final line is accepted as `IO.gets` read it.
+  no_lf = try Users.fold_stdin_chunk(Users.StdinLines(), "pass-one\npass-two".bytes)
+  try Test.eq(try Users.finish_stdin_lines(no_lf), ["pass-one", "pass-two"])
+  crlf = try Users.fold_stdin_chunk(Users.StdinLines(), "pw-one\r\npw-two\r\n".bytes)
+  try Test.eq(try Users.finish_stdin_lines(crlf), ["pw-one", "pw-two"])
+  split = try Users.fold_stdin_chunk(Users.StdinLines(), "pass-one\npass-".bytes)
+  folded = try Users.fold_stdin_chunk(split, "two".bytes)
+  Test.eq(try Users.finish_stdin_lines(folded), ["pass-one", "pass-two"])
+end
+
+def test_stdin_chunks_refuse_a_huge_line_and_invalid_utf8() -> Result[Void]
+  # Every item is 97 or 10, so in 0..255 as `Bytes.from_list` requires.
+  huge_chunk = Bytes.from_list(repeated(97, 5000) + [10]).unwrap!
+  huge = try Users.fold_stdin_chunk(Users.StdinLines(), huge_chunk)
+  lines = try Users.finish_stdin_lines(huge)
+  try Test.eq(lines[0].bytes.size, 4096)
+  try Test.assert(Password.problem(lines[0]) != "", "a kept 4096-byte line was not refused")
+  bad = Users.fold_stdin_chunk(Users.StdinLines(), Bytes.from_list([255, 254, 10]).unwrap!)
+  Test.error?(bad)
+end
+
 def test_typed_line_keeps_at_most_4096_bytes() -> Result[Void]
   line = try Users.read_typed_line(byte_source(repeated(97, 5000) + [10]))
   try Test.eq(line.bytes.size, 4096)

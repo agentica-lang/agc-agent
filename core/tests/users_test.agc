@@ -36,6 +36,12 @@ def test_add_refuses_duplicates_bad_names_and_bad_passwords() -> Result[Void]
     try Test.error?(Users.add(path, "bob", "correct horse battery"))
     try File.chmod(path, 0o600)
     try Test.eq(try Users.load(path), [seeded("ana", "0")])
+    # `save` itself refuses the loose file too (it is not a way around `load`), byte for byte intact.
+    try File.chmod(path, 0o644)
+    intact = try File.read_text(path)
+    try Test.error?(Users.save(path, [seeded("ana", "0")]))
+    try File.chmod(path, 0o600)
+    try Test.eq(try File.read_text(path), intact)
     duplicate = Users.add(path, "ANA", "another password")
     try Test.assert(not duplicate.ok? and duplicate.message.include?("ana"), duplicate.message)
     for bad in ["ab", "a!", "has space", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]
@@ -103,6 +109,9 @@ def test_a_malformed_file_is_refused_and_never_overwritten() -> Result[Void]
       "\"password_hash\":\"scrypt$65536$8$2$not-base64!!$AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=\"",
     ].join("")
 
+    salt = "AAECAwQFBgcICQoLDA0ODw=="
+    key = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="
+    key65 = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0+P0A="
     for body in [
       "{\"users\":[{\"username\":\"Ana\",#{record}}]}",
       "{\"users\":[{\"username\":\"ana\",#{record}},{\"username\":\"ana\",#{record}}]}",
@@ -115,6 +124,16 @@ def test_a_malformed_file_is_refused_and_never_overwritten() -> Result[Void]
       "{\"users\":[{#{no_hash}}]}",
       "{\"users\":[{#{x_hash}}]}",
       "{\"users\":[{#{bad_salt}}]}",
+      body_with_hash("scrypt$1000$8$2$#{salt}$#{key}"),
+      body_with_hash("scrypt$65536$33$2$#{salt}$#{key}"),
+      body_with_hash("scrypt$65536$8$17$#{salt}$#{key}"),
+      body_with_hash("scrypt$2097152$32$16$#{salt}$#{key}"),
+      body_with_hash("scrypt$65536$8$2$AAECAwQFBg==$#{key}"),
+      body_with_hash("scrypt$65536$8$2$#{salt}$#{key65}"),
+      body_with_hash("scrypt$08$8$2$#{salt}$#{key}"),
+      "{\"users\":[{\"username\":\"ana\\n\",#{record}}]}",
+      "{\"users\":[{\"username\":\"an\\na\",#{record}}]}",
+      "{\"users\":[{\"username\":\"ana\",#{record}}],\"users\":[]}",
     ]
       try File.write_text(path, body)
       try File.chmod(path, 0o600)
@@ -142,6 +161,42 @@ def test_the_path_is_beside_the_config_file() -> Result[Void]
   Test.eq(Users.path(->(_) { error("not set") }), none)
 end
 
+def test_load_refuses_an_oversized_file_and_too_many_users() -> Result[Void]
+  within_users do |dir|
+    path = "#{dir}/webui-users.json"
+    dummy = "scrypt$65536$8$2$AAECAwQFBgcICQoLDA0ODw==$AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="
+    # Doubled to size (a byte at a time would exhaust the step budget); written in two calls (a whole-text
+    # write is itself capped at 1 MiB), landing one byte past the load limit.
+    big = "x"
+    while big.length < 1048575
+      big = "#{big}#{big}"
+    end
+
+    try File.write_text(path, big.slice(0, 1048575))
+    try File.append_text(path, "xx")
+    try File.chmod(path, 0o600)
+    oversized = Users.load(path)
+    try Test.assert(not oversized.ok? and oversized.message.include?("1048576"), oversized.message)
+    records: List[String] = []
+    n = 0
+    while n < 1025
+      record = [
+        "{\"username\":\"user#{n}\",",
+        "\"user_id\":\"123e4567-e89b-42d3-a456-42661417#{1000 + n}\",",
+        "\"password_hash\":\"#{dummy}\"}",
+      ].join("")
+
+      records = records.push(record)
+      n = n + 1
+    end
+
+    try File.write_text(path, "{\"users\":[#{records.join(",")}]}")
+    try File.chmod(path, 0o600)
+    too_many = Users.load(path)
+    Test.assert(not too_many.ok? and too_many.message.include?("1024"), too_many.message)
+  end
+end
+
 private
 
 def within_users(body: Fn[String, Result[Void]]) -> Result[Void]
@@ -158,6 +213,12 @@ def seeded(username: String, number: String) -> Users.Account
     username: username,
     user_id: "123e4567-e89b-42d3-a456-42661417400#{number}",
     password_hash: "scrypt$65536$8$2$AAECAwQFBgcICQoLDA0ODw==$AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
+  )
+end
+
+def body_with_hash(hash: String) -> String
+  (
+    "{\"users\":[{\"username\":\"ana\",\"user_id\":\"123e4567-e89b-42d3-a456-426614174000\",\"password_hash\":\"#{hash}\"}]}"
   )
 end
 

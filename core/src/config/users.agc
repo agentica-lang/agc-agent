@@ -6,9 +6,11 @@
 ##
 ## `finn user add|passwd|list|remove` (see `Cli`) runs through `run`, offline: no server needed. The new password
 ## is asked twice, hidden on a terminal, or read as two lines of stdin; it is never an argument, and a password is
-## taken as it is typed (never stripped). A file that does not load is refused whole and never overwritten. The
-## commands are for one operator at a time: two running at once can lose the first save (last writer wins; the
-## file itself is never torn, by the rename-over in `save`).
+## taken as it is typed (never stripped). A file that does not load is refused whole and never overwritten, and
+## `save` refuses the same file `load` does — not a regular file, readable by others, or another user's — so
+## neither side ever works from, or writes over, a file neither trusts. The commands are for one operator at a
+## time: two running at once can lose the first save (last writer wins; the file itself is never torn, by the
+## rename-over in `save`).
 
 import Password from "pkg/password/password"
 import Regex from "std/regex"
@@ -23,6 +25,12 @@ struct Account
   username: String
   user_id: String
   password_hash: String
+end
+
+## The stdin read so far (`fold_stdin_chunk`): the lines complete, and the bytes of the line still coming.
+struct StdinLines
+  lines: List[String] = []
+  current: List[Int] = []
 end
 
 ## Where the file is: beside the user's config file (`FINN_CONFIG`, else the default `config.json` when it is
@@ -57,19 +65,27 @@ end
 ## make it theirs, nor even read the hashes offline.
 def load(path: String) -> Result[List[Account]]
   case File.lstat(path)
-    ok(info) -> load_found(path, info.kind, info.mode, info.user_id)
+    ok(info) -> load_found(path, info.kind, info.mode, info.user_id, info.size_bytes)
     error(e) if e.kind == "io.not_found" -> ok([])
     error(e) -> error("#{path}: #{e.message}", kind: e.kind)
   end
 end
 
 ## Writes `accounts` to `path` whole: a new private (0600) temp file beside it, then one rename over it, so a
-## reader sees the old file or the new one, never a part, and the mode is 0600 whoever owned the old file.
+## reader sees the old file or the new one, never a part. An existing file is refused as `load` refuses it (not
+## a regular file, readable by others, another user's), and the records are validated as `load` validates them,
+## so `save` is never a way around the store's checks; a missing file is made new, private from the start.
 def save(path: String, accounts: List[Account]) -> Result[Void]
   return error("no path for the users file") if path.empty?
 
   case File.lstat(path)
-    ok(info) -> return error("#{path}: not a regular file") if info.kind != "file"
+    ok(info) ->
+      return error("#{path}: not a regular file") if info.kind != "file"
+
+      for why in option_list(refusal(path, info.mode, info.user_id))
+        return error(why)
+      end
+
     error(_) -> nil
   end
 
@@ -175,7 +191,9 @@ end
 ## The line typed on a terminal, byte by byte from `read_byte` (each call the next byte; an error is the end of
 ## the input): escape sequences (arrows, Home, a bracketed paste's markers) are discarded whole, their content
 ## kept; backspace (DEL or Ctrl-H) erases a whole character, a multibyte one included; Ctrl-C cancels; Enter
-## ends. Control bytes are ignored. At most 4096 bytes are kept — the rest of the line is read but not kept, so
+## ends, Ctrl-D is the end of the input — also when one of them comes right after an ESC, where it is not
+## swallowed as escape payload. Other control bytes are ignored. At most 4096 bytes are kept — the rest of the
+## line is read but not kept, so
 ## the password checks refuse it by name instead of the line growing without bound.
 def read_typed_line(read_byte: Fn[Result[Int]]) -> Result[String]
   typed: List[Int] = []
@@ -183,9 +201,12 @@ def read_typed_line(read_byte: Fn[Result[Int]]) -> Result[String]
     byte = try read_byte.call()
     return error("password entry cancelled") if byte == 3
     return password_of(typed) if byte == 10 or byte == 13
+    return error("end of input while reading the password") if byte == 4
 
     if byte == 27
-      try discard_escape(read_byte)
+      escaped = try discard_escape(read_byte)
+      return error("password entry cancelled") if escaped == Escape.Cancelled
+      return password_of(typed) if escaped == Escape.Ended
     elsif byte == 127 or byte == 8
       if not typed.empty?
         typed = pop_char(typed)
@@ -206,6 +227,32 @@ def stdin_reader(command: Cli.Command) -> Fn[Int, Result[String]]
       stdin_lines_reader(read_stdin_lines())
     _ -> ->(_) { error("no password is read from stdin for this command") }
   end
+end
+
+## Folds one chunk of stdin into `state`: bytes up to each LF complete a line (strict UTF-8, one trailing CR
+## stripped as a CRLF's), at most MAX_TYPED_BYTES of a line kept — the rest is read past but not held, so a
+## huge line is refused by the password checks instead of being allocated whole first.
+def fold_stdin_chunk(state: StdinLines, chunk: Bytes) -> Result[StdinLines]
+  lines = state.lines
+  current = state.current
+  for byte in chunk.to_a
+    if byte == 10
+      lines = lines.push(try line_text(current))
+      current = []
+    elsif current.size < MAX_TYPED_BYTES
+      current = current.push(byte)
+    end
+  end
+
+  ok(StdinLines(lines: lines, current: current))
+end
+
+## The lines of `state` at the end of stdin: a final line without its LF counts (as `IO.gets` read it), and
+## lines already complete are kept as they are.
+def finish_stdin_lines(state: StdinLines) -> Result[List[String]]
+  return ok(state.lines.push(try line_text(state.current))) if state.lines.size < 2 and not state.current.empty?
+
+  ok(state.lines)
 end
 
 private
@@ -231,8 +278,21 @@ HASH_MAX_SALT_BYTES = 64
 HASH_MIN_KEY_BYTES = 16
 HASH_MAX_KEY_BYTES = 64
 
+# The bounds of the file itself, for a store re-read at every login (a later phase): at most 1 MiB on disk
+# (refused by the lstat size, before the read) and at most 1024 users — ample for an operator-managed list.
+MAX_USERS_FILE_BYTES = 1_048_576
+MAX_USERS = 1024
+
 struct UsersFile
   users: List[Account]
+end
+
+# What an escape sequence came to: discarded whole, or a byte that ends/cancels the line was its payload, so
+# it surfaces instead of being swallowed (ESC+Enter ends the line, ESC+Ctrl-C cancels, ESC+Ctrl-D ends input).
+enum Escape
+  Discarded
+  Ended
+  Cancelled
 end
 
 def run_at(
@@ -302,19 +362,40 @@ end
 
 # The rest of an escape sequence whose ESC was just read, discarded whole: a CSI sequence (`ESC [ …` up to its
 # final byte, so arrows, Home and the `ESC[200~`/`ESC[201~` paste markers go but pasted text stays), an SS3
-# sequence (`ESC O x`), or ESC plus one char.
-def discard_escape(read_byte: Fn[Result[Int]]) -> Result[Void]
+# sequence (`ESC O x`), or ESC plus one char. A terminator byte (Ctrl-C, Enter, Ctrl-D) anywhere in it is
+# surfaced, never eaten as payload.
+def discard_escape(read_byte: Fn[Result[Int]]) -> Result[Escape]
   byte = try read_byte.call()
+  return error("end of input while reading the password") if byte == 4
+
+  outcome = escape_outcome(byte)
+  return ok(outcome) if outcome != Escape.Discarded
+
   if byte == 91
     while true
       next_byte = try read_byte.call()
-      return ok() if next_byte >= 64 and next_byte <= 126
+      return error("end of input while reading the password") if next_byte == 4
+
+      outcome = escape_outcome(next_byte)
+      return ok(outcome) if outcome != Escape.Discarded
+      return ok(Escape.Discarded) if next_byte >= 64 and next_byte <= 126
     end
   elsif byte == 79
-    _ = try read_byte.call()
+    extra = try read_byte.call()
+    return error("end of input while reading the password") if extra == 4
+
+    return ok(escape_outcome(extra))
   end
 
-  ok()
+  ok(Escape.Discarded)
+end
+
+def escape_outcome(byte: Int) -> Escape
+  case byte
+    3 -> Escape.Cancelled
+    10, 13 -> Escape.Ended
+    _ -> Escape.Discarded
+  end
 end
 
 # `typed` without its last character: its last byte, and the continuation bytes (128..191) before it back to the
@@ -338,29 +419,15 @@ end
 # is refused by the password checks instead of being allocated whole first. More of stdin is not read, so an
 # endless stdin cannot grow this either. A final line without LF counts, its trailing CR stripped like a CRLF.
 def read_stdin_lines() -> Result[List[String]]
-  lines: List[String] = []
-  current: List[Int] = []
-  while lines.size < 2
+  state = StdinLines()
+  while state.lines.size < 2
     chunk = try IO.read_bytes(4096)
-    if chunk.empty?
-      if not current.empty?
-        lines = lines.push(try line_text(current))
-      end
+    return finish_stdin_lines(state) if chunk.empty?
 
-      break
-    end
-
-    for byte in chunk.to_a
-      if byte == 10
-        lines = lines.push(try line_text(current))
-        current = []
-      elsif current.size < MAX_TYPED_BYTES
-        current = current.push(byte)
-      end
-    end
+    state = try fold_stdin_chunk(state, chunk)
   end
 
-  ok(lines)
+  ok(state.lines)
 end
 
 # A read line as text: one trailing CR (of a CRLF, or at the end of input) is the terminator's, not the
@@ -423,43 +490,141 @@ def account_of(accounts: List[Account], username: String) -> Optional[Account]
   end
 end
 
-def load_found(path: String, kind: String, mode: Int, user_id: Int) -> Result[List[Account]]
+def load_found(path: String, kind: String, mode: Int, user_id: Int, size: Int) -> Result[List[Account]]
   return error("#{path}: not a regular file") if kind != "file"
 
   for why in option_list(refusal(path, mode, user_id))
     return error(why)
   end
 
+  # Refused by the size the lstat already gave, before the file is read whole into memory.
+  return error("#{path}: over the #{MAX_USERS_FILE_BYTES} byte limit of a users file") if size > MAX_USERS_FILE_BYTES
+
   case decoded(path)
-    ok(file) -> validated(path, file.users)
+    ok(file) -> after_read(path, file, kind, mode, user_id, size)
     error(e) -> error(e)
   end
 end
 
+# The checks of `load`, once more after the read: the path is lstat-ed again and any change of kind, mode,
+# owner or size since the first lstat refuses the file. The stdlib offers no stat of an open handle
+# (`File.fstat` does not exist), so this narrows the check-then-read race without closing it: a swap away and
+# back between the two lstats — to a FIFO that stalls the read, then restored — is not caught.
+def after_read(
+  path: String,
+  file: UsersFile,
+  kind: String,
+  mode: Int,
+  user_id: Int,
+  size: Int,
+) -> Result[List[Account]]
+  case File.lstat(path)
+    ok(now) ->
+      if now.kind != kind or now.mode != mode or now.user_id != user_id or now.size_bytes != size
+        return error("#{path}: changed while it was being read: its users are not used")
+      end
+
+      validated(path, file.users)
+    error(e) -> error("#{path}: #{e.message}", kind: e.kind)
+  end
+end
+
 # Why the users file at `path` (which is there) is not used, as for `auth.json`: others may read it, or another
-# user owns it. The owner is this process's (`Auth.owner`).
+# user owns it, or this process's owner (`Auth.owner`) cannot be proved — refused either way, never skipped.
 def refusal(path: String, mode: Int, user_id: Int) -> Optional[String]
   return some("#{path} may be read by others: its users are not used (chmod 600 #{path})") if mode % 64 != 0
 
-  if Auth.owner(->(name) { System.env(name) }).map { |id| id != user_id } == some(true)
-    return some("#{path} belongs to another user: its users are not used")
+  for owner in option_list(Auth.owner(->(name) { System.env(name) }))
+    return some("#{path} belongs to another user: its users are not used") if owner != user_id
+
+    return none
   end
 
-  none
+  # No owner could be proved for this process: fail closed rather than skip the check.
+  some("#{path} cannot be proved to belong to this user: its users are not used")
 end
 
 def decoded(path: String) -> Result[UsersFile]
-  # Strict, so an unknown key is refused here instead of being silently stripped by the next save. A decode
-  # error may quote the file (its hashes): only its place is said.
-  case JSON.decode(try File.read_text(path), UsersFile, true)
+  text = try File.read_text(path)
+  # Strict, so an unknown key is refused here instead of being silently stripped by the next save; but a
+  # duplicate key collapses (last wins) even then, so top-level duplicates are refused first. A decode error
+  # may quote the file (its hashes): only its place is said.
+  return error("#{path}: duplicate key in the users file") if duplicate_top_key?(text)
+
+  case JSON.decode(text, UsersFile, true)
     ok(file) -> ok(file)
     error(_) -> error("#{path}: not a users file (invalid JSON, or not {\"users\": [...]})")
   end
 end
 
+# Whether the top-level object of `text` names a key twice, in one linear scan (strings and escapes honored,
+# nesting skipped): the file is at most 1 MiB here, and its keys are the plain ones `save` writes — a duplicate
+# spelled with escapes (`"us\u0065rs"`) is the decode's business, not this scan's.
+def duplicate_top_key?(text: String) -> Bool
+  bytes = text.bytes.to_a
+  keys: Set[String] = Set.new([])
+  depth = 0
+  index = 0
+  while index < bytes.size
+    byte = bytes[index]
+    if byte == 34
+      end_index = string_end(bytes, index)
+      if depth == 1 and key_ahead?(bytes, end_index)
+        # Between two ASCII quotes of a valid UTF-8 text: the slice is itself valid UTF-8, and its items are
+        # bytes of that text, so in 0..255 as `Bytes.from_list` requires.
+        key = String.from_bytes(Bytes.from_list(bytes.drop(index + 1).take(end_index - index - 1)).unwrap!).unwrap!
+        return true if keys.include?(key)
+
+        keys = keys.add(key)
+      end
+
+      index = end_index
+    elsif byte == 123 or byte == 91
+      depth = depth + 1
+    elsif byte == 125 or byte == 93
+      depth = depth - 1
+    end
+
+    index = index + 1
+  end
+
+  false
+end
+
+# The index of the quote closing the string that opens at `start` (the text's size when it never closes).
+def string_end(bytes: List[Int], start: Int) -> Int
+  index = start + 1
+  escaped = false
+  while index < bytes.size
+    byte = bytes[index]
+    if escaped
+      escaped = false
+    elsif byte == 92
+      escaped = true
+    elsif byte == 34
+      return index
+    end
+
+    index = index + 1
+  end
+
+  bytes.size
+end
+
+def key_ahead?(bytes: List[Int], end_index: Int) -> Bool
+  index = end_index + 1
+  while index < bytes.size and (bytes[index] == 32 or bytes[index] == 9 or bytes[index] == 13 or bytes[index] == 10)
+    index = index + 1
+  end
+
+  index < bytes.size and bytes[index] == 58
+end
+
 def validated(path: String, accounts: List[Account]) -> Result[List[Account]]
-  names: List[String] = []
-  ids: List[String] = []
+  return error("#{path}: over #{MAX_USERS} users in a users file") if accounts.size > MAX_USERS
+
+  names: Set[String] = Set.new([])
+  ids: Set[String] = Set.new([])
   for account in accounts
     for problem in option_list(record_problem(account))
       return error("#{path}: #{problem}")
@@ -468,8 +633,8 @@ def validated(path: String, accounts: List[Account]) -> Result[List[Account]]
     return error("#{path}: duplicate username #{account.username.inspect}") if names.include?(account.username)
     return error("#{path}: duplicate user_id #{account.user_id.inspect}") if ids.include?(account.user_id)
 
-    names = names.push(account.username)
-    ids = ids.push(account.user_id)
+    names = names.add(account.username)
+    ids = ids.add(account.user_id)
   end
 
   ok(accounts)
