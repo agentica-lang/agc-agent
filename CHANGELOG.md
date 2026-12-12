@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- A call the provider fails inside its stream (`server_error`, `overloaded_error` and the like, on every wire) is tried again with the waits of a failed request, but only while nothing of its answer reached you: no text, thinking or tool call delta; a failure after output has streamed still ends the turn. The retry is configurable in the user's config file (`tries`, `retry_base_ms`, `retry_max_ms`, `retry_after_max_ms`) and by the variables `FINN_TRIES`, `FINN_RETRY_BASE_MS`, `FINN_RETRY_MAX_MS` and `FINN_RETRY_AFTER_MAX_MS` over it; `tries` 1 turns it off.
+
 - The automatic compaction is fully configurable, and its default percent is now 95 % of the model's window instead of 80 %: `FINN_COMPACT_PERCENT` (or `"compact_percent"` in the user's config file, with the variable over it) sets the percent, from 1 to 100, and `FINN_COMPACT_AT=400000` (or `"compact_at"`, likewise) folds the history past that fixed context, even when the provider does not give the window; a fixed context past the window itself does not count, and the percent limits instead.
 
 - With `FINN_COMPAT_PASSWORD` set, the server also opens an opt-in listener compatible with the OpenCode app (`FINN_COMPAT_PORT`, default 4096; `FINN_COMPAT_HOST`): Basic auth with user `opencode` answers `GET /api/info` and OpenCode-shaped errors for the rest of `/api/*` for now; `FINN_COMPAT_CORS` adds allowed origins. Without the password nothing changes.

@@ -275,6 +275,46 @@ def test_compaction_compacts_at_a_fixed_context_from_the_config_or_the_variable(
   Test.eq([words.ok?, zero.ok?, bad_env.ok?, many.ok?, bad_percent.ok?], [false, false, false, false, false])
 end
 
+# The retry of a failed call: `tries`, `retry_base_ms`, `retry_max_ms` and `retry_after_max_ms` of the user's
+# config file, with `FINN_TRIES` and the like over them; no key keeps the defaults (3 tries, waits from 500 ms
+# doubled to at most 30 s, and a `Retry-After` waited for up to 120 s). `tries` is 1 or more (1 turns the retry
+# off) and each wait is 0 or more; anything else stops the start.
+def test_the_retry_comes_from_the_user_config_or_the_variables() -> Result[Void]
+  dir = "#{System.env("TMPDIR").unwrap_or("/tmp")}/core-retry-#{Random.int(0, 999999999)}"
+  try Dir.mkdir_private(dir)
+  try File.write_text(
+    "#{dir}/retry.json",
+    "{\"tries\": 5, \"retry_base_ms\": 250, \"retry_max_ms\": 9000, \"retry_after_max_ms\": 60000}",
+  )
+
+  try File.write_text("#{dir}/zero.json", "{\"tries\": 0}")
+  try File.write_text("#{dir}/words.json", "{\"retry_base_ms\": \"soon\"}")
+  bare = try Config.from_env(->(n) { located({}, n) })
+  from_file = try Config.from_env(->(n) { located({"FINN_CONFIG": "#{dir}/retry.json"}, n) })
+  from_env = try Config.from_env(->(n) { located({"FINN_TRIES": "2", "FINN_RETRY_BASE_MS": "10"}, n) })
+  over = try Config.from_env(->(n) { located({"FINN_CONFIG": "#{dir}/retry.json", "FINN_TRIES": "2"}, n) })
+  zero = Config.from_env(->(n) { located({"FINN_CONFIG": "#{dir}/zero.json"}, n) })
+  words = Config.from_env(->(n) { located({"FINN_CONFIG": "#{dir}/words.json"}, n) })
+  bad_env = Config.from_env(->(n) { located({"FINN_RETRY_MAX_MS": "-1"}, n) })
+  bad_tries = Config.from_env(->(n) { located({"FINN_TRIES": "lots"}, n) })
+  _ = Path.remove(dir)
+  try Test.eq([bare.tries, bare.retry_base_ms, bare.retry_max_ms, bare.retry_after_max_ms], [3, 500, 30_000, 120_000])
+
+  try Test.eq(
+    [from_file.tries, from_file.retry_base_ms, from_file.retry_max_ms, from_file.retry_after_max_ms],
+    [5, 250, 9000, 60_000],
+  )
+
+  try Test.eq(
+    [from_env.tries, from_env.retry_base_ms, from_env.retry_max_ms, from_env.retry_after_max_ms],
+    [2, 10, 30_000, 120_000],
+  )
+
+  try Test.eq([over.tries, over.retry_base_ms, over.retry_max_ms, over.retry_after_max_ms], [2, 250, 9000, 60_000])
+
+  Test.eq([zero.ok?, words.ok?, bad_env.ok?, bad_tries.ok?], [false, false, false, false])
+end
+
 # `"mouse": false` in the user's config leaves the mouse to the terminal; no key or file leaves it on, and the status
 # of the server says which.
 def test_the_mouse_is_on_unless_the_user_config_turns_it_off() -> Result[Void]

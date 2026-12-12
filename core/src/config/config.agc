@@ -11,7 +11,9 @@
 ## (how long a subagent's turn runs before it is stopped, 0 for no timeout);
 ## `FINN_DRAIN_MS` (how long a stop waits for the turns, 60000); `FINN_MODELS_URL` (the models.dev catalog
 ## of prices and windows, `off` for none) and `FINN_MODELS_PROVIDER` (the provider of the model there); `FINN_HTTP2`
-## (`0` keeps HTTP/1.1 to the providers).
+## (`0` keeps HTTP/1.1 to the providers). The retry of a failed call: `FINN_TRIES` (else `tries` of the user's
+## config file; 3 by default, 1 turns it off), `FINN_RETRY_BASE_MS`, `FINN_RETRY_MAX_MS` and
+## `FINN_RETRY_AFTER_MAX_MS` likewise (500, 30000 and 120000 by default).
 ## Code mode is on unless `FINN_CODE_MODE=0` (`--no-codemode`); its Monty worker is `FINN_MONTY` (a trusted Monty 1.6.0
 ## binary: its hash is not checked), else the pinned one fetched at the first script into `$XDG_CACHE_HOME/finn` (else
 ## `~/.cache/finn`, which must be private to the user). With neither for this platform, there is no code mode.
@@ -124,6 +126,16 @@ struct Options
   subagents_max: Int = 0
   ## How long a subagent's turn runs before it is stopped (`FINN_SUBAGENT_TIMEOUT_MS`); 0 never stops it.
   subagent_timeout_ms: Int = 0
+  ## How many times a call is tried in all when it fails before any output reaches the client (`FINN_TRIES`, else
+  ## `tries` of the user's config file); 1 turns the retry off.
+  tries: Int = 3
+  ## The first wait between tries, doubled each time (`FINN_RETRY_BASE_MS`, else `retry_base_ms` of the file).
+  retry_base_ms: Int = 500
+  ## The longest wait between tries (`FINN_RETRY_MAX_MS`, else `retry_max_ms` of the file).
+  retry_max_ms: Int = 30_000
+  ## The longest `Retry-After` the API asks for that is waited for (`FINN_RETRY_AFTER_MAX_MS`, else
+  ## `retry_after_max_ms` of the file); a longer one gives its error at once.
+  retry_after_max_ms: Int = 120_000
   ## The model that writes the summary of a compaction; empty is the session's model.
   compact_model: String = ""
   ## A fixed context in tokens past which the history compacts (`FINN_COMPACT_AT`, else `compact_at` of the user's
@@ -269,6 +281,7 @@ def from_env_with(
   end
 
   first = try settings_of(read)
+  user_file = try settings(read)
   customs = first.customs
   auth_path = Auth.path(read)
   owner = Auth.owner(read)
@@ -285,8 +298,56 @@ def from_env_with(
   )
 
   claude_key = stored.keys.get(Providers.ANTHROPIC).unwrap_or("")
-  # `FINN_HTTP2=0` keeps HTTP/1.1 to every provider.
-  llm = llm.with(http2: http2_on(read))
+  # `FINN_HTTP2=0` keeps HTTP/1.1 to every provider. The retry of a failed call comes from its variables, else
+  # the user's config file, else the defaults `llm` brings.
+  retry_tries = try retry_setting(
+    read,
+    user_file,
+    "FINN_TRIES",
+    "tries",
+    llm.tries,
+    "a number of tries of 1 or more",
+    1,
+  )
+
+  retry_base = try retry_setting(
+    read,
+    user_file,
+    "FINN_RETRY_BASE_MS",
+    "retry_base_ms",
+    llm.retry_base_ms,
+    "a number of milliseconds of 0 or more",
+    0,
+  )
+
+  retry_max = try retry_setting(
+    read,
+    user_file,
+    "FINN_RETRY_MAX_MS",
+    "retry_max_ms",
+    llm.retry_max_ms,
+    "a number of milliseconds of 0 or more",
+    0,
+  )
+
+  retry_after_max = try retry_setting(
+    read,
+    user_file,
+    "FINN_RETRY_AFTER_MAX_MS",
+    "retry_after_max_ms",
+    llm.retry_after_max_ms,
+    "a number of milliseconds of 0 or more",
+    0,
+  )
+
+  llm = llm.with(
+    http2: http2_on(read),
+    tries: retry_tries,
+    retry_base_ms: retry_base,
+    retry_max_ms: retry_max,
+    retry_after_max_ms: retry_after_max,
+  )
+
   # `ant` runs here only: a login or a logout later builds the providers without it.
   at_start = try Offered.anthropic_access(read, api == "anthropic", ant, claude_key)
   rebuilding = ->(more: List[Providers.Custom]) {
@@ -366,7 +427,6 @@ def from_env_with(
     end
   end
 
-  user_file = try settings(read)
   required = try require_trust(read, user_file)
   dirs = set(read, "FINN_TRUSTED_DIRS").unwrap_or("")
   ok(
@@ -395,6 +455,10 @@ def from_env_with(
       wakes_max: try wakes_max(read),
       subagents_max: try subagents_max(read),
       subagent_timeout_ms: try subagent_timeout_ms(read),
+      tries: retry_tries,
+      retry_base_ms: retry_base,
+      retry_max_ms: retry_max,
+      retry_after_max_ms: retry_after_max,
       drain_ms: try drain_ms(read),
       compact_model: set(read, "FINN_COMPACT_MODEL").unwrap_or(""),
       compact_at: try compact_at(read, user_file),
@@ -1133,6 +1197,34 @@ def subagent_timeout_ms(read: Fn[String, Result[String]]) -> Result[Int]
   end
 
   ok(0)
+end
+
+# One setting of the retry of a failed call: `variable`, else `key` of the user's config file, else `fallback`:
+# a number of at least `least`, said as `what`; anything else stops the start.
+def retry_setting(
+  read: Fn[String, Result[String]],
+  found: UserFile,
+  variable: String,
+  key: String,
+  fallback: Int,
+  what: String,
+  least: Int,
+) -> Result[Int]
+  for text in option_list(set(read, variable))
+    case text.to_i
+      ok(n) if n >= least -> return ok(n)
+      _ -> return error("#{variable} must be #{what}, not #{text.inspect}")
+    end
+  end
+
+  for value in option_list(setting(found, key))
+    case JSON.int(value)
+      ok(n) if n >= least -> return ok(n)
+      _ -> return error("#{found.path}: #{key} must be #{what}")
+    end
+  end
+
+  ok(fallback)
 end
 
 def tokens_of(read: Fn[String, Result[String]], name: String) -> Result[Optional[Int]]

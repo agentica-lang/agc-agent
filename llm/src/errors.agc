@@ -1,5 +1,5 @@
-## The errors of every provider: a kind under `llm.`, the HTTP status as `code`, and the retry of a request that
-## failed before its first byte.
+## The errors of every provider: a kind under `llm.`, the HTTP status as `code`, and the retry of a call that
+## failed before anything of its answer reached the client.
 
 import HTTP from "std/http"
 
@@ -8,6 +8,8 @@ KIND_REQUEST_TOO_LARGE = "llm.request_too_large"
 KIND_CONTEXT_OVERFLOW = "llm.context_overflow"
 KIND_INVALID_REQUEST = "llm.invalid_request"
 KIND_API = "llm.api"
+KIND_SERVER = "llm.server"
+KIND_OVERLOADED = "llm.overloaded"
 ## What a provider's refusal says when the prompt does not fit the model's window: OpenAI, Codex, Groq and OpenRouter
 ## (`context_length_exceeded`), Anthropic (`prompt is too long`, `exceed context limit`), OpenRouter and DeepSeek
 ## (`maximum context length`), llama-server (`exceeds the available context size`). The last three also say it of an
@@ -21,6 +23,11 @@ OVERFLOW_MARKERS = [
 ]
 ## Kinds worth another try: the request never reached the model, or the API asked to come back.
 RETRYABLE = Set.new(["llm.rate_limit", "llm.overloaded", "llm.server", "llm.network"])
+## The names a provider gives a failure of its own inside a stream, in the code and type of its error object, per
+## wire: `server_error` and `internal_error` (OpenAI chat and responses), `api_error` (Anthropic's 500s), and
+## `overloaded_error` or `overloaded` (Anthropic and the compatible APIs).
+STREAM_SERVER_MARKERS = ["server_error", "internal_error", "api_error"]
+STREAM_OVERLOADED_MARKERS = ["overloaded_error", "overloaded"]
 
 ## How a request is tried again: at most `tries` times in all, waiting `base_ms`, then twice as long each time, at
 ## most `max_ms`. A `Retry-After` that asks for longer is followed as it is, up to `retry_after_max_ms`; one that asks
@@ -55,9 +62,15 @@ def overflow?(text: String) -> Bool
   OVERFLOW_MARKERS.any? { |marker| lower.include?(marker) }
 end
 
-## `llm.context_overflow` for an error inside the stream whose `text` says so, else `llm.api`.
+## The kind of an error inside a stream, from the code, type and message of the API's error object:
+## `llm.context_overflow` when it says the prompt does not fit, `llm.overloaded` or `llm.server` when it names
+## a failure of the provider's own (`STREAM_OVERLOADED_MARKERS`, `STREAM_SERVER_MARKERS`), else `llm.api`.
 def stream_kind(text: String) -> String
   return KIND_CONTEXT_OVERFLOW if overflow?(text)
+
+  lower = text.downcase
+  return KIND_OVERLOADED if STREAM_OVERLOADED_MARKERS.any? { |marker| lower.include?(marker) }
+  return KIND_SERVER if STREAM_SERVER_MARKERS.any? { |marker| lower.include?(marker) }
 
   KIND_API
 end
@@ -71,8 +84,15 @@ def error_fields(err: JSON.Value) -> String
   end
 end
 
+## Whether a failure is one worth another try: its kind is in `RETRYABLE`.
+def retryable?(e: Error) -> Bool = RETRYABLE.include?(e.kind)
+
 ## Calls `attempt` until it succeeds, fails with a kind that is not worth another try, or used its tries.
-def with_retry[T](retry: Retry, attempt: Fn[Result[T]]) -> Result[T]
+def with_retry[T](retry: Retry, attempt: Fn[Result[T]]) -> Result[T] = with_retry_if(retry, attempt, &retryable?)
+
+## Calls `attempt` again while it fails with an error `again` accepts, with the waits of `retry`: a stream, for
+## instance, whose caller accepted no output yet (`again` reads what reached it).
+def with_retry_if[T](retry: Retry, attempt: Fn[Result[T]], again: Fn[Error, Bool]) -> Result[T]
   tries = [retry.tries, 1].max.unwrap!
   wait_ms = backoff(retry, retry.base_ms)
   for n in 1..tries
@@ -81,7 +101,7 @@ def with_retry[T](retry: Retry, attempt: Fn[Result[T]]) -> Result[T]
       ok(_) -> return result
       error(e) ->
         asked = asked_ms(e)
-        return result if n == tries or not RETRYABLE.include?(e.kind) or asked > retry.retry_after_max_ms
+        return result if n == tries or not again.call(e) or asked > retry.retry_after_max_ms
 
         Task.sleep([wait_ms, asked].max.unwrap!)
     end

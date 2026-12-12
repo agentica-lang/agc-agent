@@ -92,8 +92,8 @@ def request_body(request: Types.Request) -> Result[String]
   ok(JSON.encode(JSON.object(Body.merge_extra(body, request.extra))))
 end
 
-## Folds the `data` of one SSE event. Errors: `llm.api` (an `error` event, its type in `details`), `llm.protocol`
-## (bad JSON).
+## Folds the `data` of one SSE event. Errors: the kind of the `error` event (`Errors.stream_kind`, its type in
+## `details`), `llm.protocol` (bad JSON).
 def take(turn: Turn, data: String) -> Result[Types.Fold[Turn]]
   json = try Body.protocol(JSON.parse(data))
   case Body.text_at(json, "type")

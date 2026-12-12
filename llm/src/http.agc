@@ -13,6 +13,9 @@ EVENTS_CAPACITY = 64
 TAIL_WAIT_MS = 250
 POOL_WAIT_MS = 31_536_000_000
 BODY_POLL_MS = 120_000
+FRESH_KEY = "fresh"
+SHOWN_KEY = "shown"
+TRIES_KEY = "tries"
 
 ## How a provider talks to its API.
 struct Options
@@ -24,8 +27,9 @@ struct Options
   timeout_ms: Int = 120_000
   ## The longest wait for the next piece of a stream: a stream silent for longer fails.
   read_timeout_ms: Int = 120_000
-  ## Tries of a request that fails before its stream starts (429, 5xx, network), with waits from `retry_base_ms`,
-  ## doubled each time, at most `retry_max_ms`, or what `Retry-After` asks when it asks for longer.
+  ## Tries of a call that fails before its stream starts (429, 5xx, network), and of one whose stream fails with
+  ## such an error before any output reached the client, with waits from `retry_base_ms`, doubled each time, at
+  ## most `retry_max_ms`, or what `Retry-After` asks when it asks for longer. 1 turns the retry off.
   tries: Int = 3
   retry_base_ms: Int = 500
   retry_max_ms: Int = 30_000
@@ -176,8 +180,18 @@ private
 struct Job[S]
   config: Config
   wire: Wire[S]
+  ## The stream of the first try, the one `start_stream` opened: a retry opens its own and reads it in the
+  ## reader task. `fresh` says the first try has not read it yet; `shown` says an event with output reached
+  ## the client. `tried` counts the opens of `start_stream`, so the tries of both stages add up to the
+  ## configured ones.
   http: Client.Stream
+  fresh: ATS[String, Bool]
+  shown: ATS[String, Bool]
+  tried: ATS[String, Int]
   events: Channel[Types.Event]
+  body: Bytes
+  extra: Map[String, String]
+  lease: Lease
 end
 
 struct Lease
@@ -205,13 +219,31 @@ end
 def start_stream[S](config: Config, wire: Wire[S], request: Types.Request) -> Result[Api.Stream]
   body = (try wire.body.call(request)).bytes
   lease = try acquire(config)
-  case Errors.with_retry(retry(config), -> { open(lease, config, wire, body, request.headers) })
+  tried: ATS[String, Int] = ATS.new()
+  tried.put(TRIES_KEY, 0)
+  case Errors.with_retry(retry(config), -> { counted_open(lease, config, wire, body, request.headers, tried) })
     error(e) ->
       close_lease(lease)
       error(e)
     ok(http) ->
       events: Channel[Types.Event] = Channel.new(EVENTS_CAPACITY)
-      job = Job(config: config, wire: wire, http: http, events: events)
+      fresh: ATS[String, Bool] = ATS.new()
+      fresh.put(FRESH_KEY, true)
+      shown: ATS[String, Bool] = ATS.new()
+      shown.put(SHOWN_KEY, false)
+      job = Job(
+        config: config,
+        wire: wire,
+        http: http,
+        fresh: fresh,
+        shown: shown,
+        tried: tried,
+        events: events,
+        body: body,
+        extra: request.headers,
+        lease: lease,
+      )
+
       reader = Task.spawn do read(job, lease) end
       ok(Api.Stream(events: events, done: reader, stop: -> { stop(job, lease, reader) }))
   end
@@ -241,6 +273,19 @@ def cancel_unread(http: Client.Stream) -> Void
   if not http.body.closed?
     Client.cancel(http)
   end
+end
+
+## `open`, counted in `tried`: each try of `start_stream` spends one of the configured tries.
+def counted_open[S](
+  lease: Lease,
+  config: Config,
+  wire: Wire[S],
+  body: Bytes,
+  extra: Map[String, String],
+  tried: ATS[String, Int],
+) -> Result[Client.Stream]
+  tried.put(TRIES_KEY, tried.get(TRIES_KEY).unwrap_or(0) + 1)
+  open(lease, config, wire, body, extra)
 end
 
 # A 2xx answer comes back with its body unread; any other is read whole and becomes its error.
@@ -273,11 +318,53 @@ def open[S](
   Errors.from_status(http.status, http.headers, bytes)
 end
 
+## Reads the events of one call, trying it again while it fails with an error worth another try and nothing with
+## output reached the client yet (no text, thinking or tool call delta): the client sees one call. The first try
+## reads the stream `start_stream` opened; a later one opens its own.
 def read_events[S](job: Job[S]) -> Result[Types.Response]
+  Errors.with_retry_if(stream_retry(job), -> { attempt(job) }, ->(e) { Errors.retryable?(e) and not is_shown(job) })
+end
+
+## The retry of the stream stage: the tries `start_stream` already used to open the first stream leave the
+## ones that stay for it (the opened stream is its first try), each wait as configured.
+def stream_retry[S](job: Job[S]) -> Errors.Retry
+  configured = retry(job.config)
+  used = job.tried.get(TRIES_KEY).unwrap_or(1)
+  Errors.Retry(
+    tries: [configured.tries - used + 1, 1].max.unwrap!,
+    base_ms: configured.base_ms,
+    max_ms: configured.max_ms,
+    retry_after_max_ms: configured.retry_after_max_ms,
+  )
+end
+
+def is_shown[S](job: Job[S]) -> Bool = job.shown.get(SHOWN_KEY).unwrap_or(false)
+
+def attempt[S](job: Job[S]) -> Result[Types.Response]
+  pristine = job.fresh.get(FRESH_KEY).unwrap_or(false)
+  job.fresh.put(FRESH_KEY, false)
+  http = try stream_of(job, pristine)
+  result = read_once(job, http)
+  case result
+    error(_) -> cancel_unread(http)
+    ok(_) -> nil
+  end
+
+  result
+end
+
+## The stream of a try: the one `start_stream` opened for the first, a new one for a later try.
+def stream_of[S](job: Job[S], pristine: Bool) -> Result[Client.Stream]
+  return ok(job.http) if pristine
+
+  open(job.lease, job.config, job.wire, job.body, job.extra)
+end
+
+def read_once[S](job: Job[S], http: Client.Stream) -> Result[Types.Response]
   parser = SSE.parser()
   state = job.wire.begin.call()
   while not job.wire.ended.call(state)
-    case job.http.body.recv(BODY_POLL_MS)
+    case http.body.recv(BODY_POLL_MS)
       ok(piece) ->
         fed = try sse_error(SSE.feed(parser, piece))
         parser = fed.parser
@@ -302,10 +389,26 @@ end
 
 def send[S](job: Job[S], event: Types.Event) -> Result[Void]
   case job.events.send(event, job.config.options.timeout_ms)
-    ok(_) -> ok()
+    ok(_) ->
+      if output?(event)
+        job.shown.put(SHOWN_KEY, true)
+      end
+
+      ok()
     error(e) ->
       message = "llm: the events were not read for #{job.config.options.timeout_ms} ms"
       error(message, kind: "llm.slow_reader", cause: e)
+  end
+end
+
+## Whether `event` carries output the client has seen: a text, thinking or tool call delta.
+def output?(event: Types.Event) -> Bool
+  case event
+    Types.Event.TextDelta(_) -> true
+    Types.Event.ThinkingDelta(_) -> true
+    Types.Event.ToolUseStart(_) -> true
+    Types.Event.ToolInputDelta(_) -> true
+    _ -> false
   end
 end
 
