@@ -149,6 +149,18 @@ def test_cors_preflight_and_cross_site_refusal() -> Result[Void]
     .push(HTTP.Header(name: "Sec-Fetch-Mode", value: "cors"))
 
   try Test.eq(Testing.request(app, "GET", "/api/info", same_site).status, 403)
+
+  # A rebinding name that resolves here is same-site with a Host matching its Origin: no same-host
+  # allowance may let it through, credentials or not.
+  rebinding = basic(GOOD)
+    .push(HTTP.Header(name: "Origin", value: "https://evil.example"))
+    .push(HTTP.Header(name: "Host", value: "evil.example"))
+    .push(HTTP.Header(name: "Sec-Fetch-Site", value: "same-site"))
+    .push(HTTP.Header(name: "Sec-Fetch-Mode", value: "cors"))
+
+  rebound = Testing.request(app, "GET", "/api/info", rebinding)
+  try Test.eq(rebound.status, 403)
+  try Test.eq(header_value(rebound, "access-control-allow-origin"), [])
   try Test.eq(Testing.request(app, "GET", "//api/info", evil).status, 403)
   try Test.eq(Testing.request(app, "GET", "/%61pi/info", evil).status, 403)
 
