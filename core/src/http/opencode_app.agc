@@ -144,7 +144,7 @@ def list_sessions(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.C
   case Sessions.list(sessions)
     ok(summaries) ->
       ordered = ordered_summaries(summaries, state)
-      return ok(invalid_cursor(conn)) if state.start > ordered.size
+      return ok(invalid_cursor(conn)) if state.start > 0 and state.start >= ordered.size
 
       page = page_of(ordered, state.start, limit).map { |summary|
         Translate.session_info(
@@ -305,7 +305,7 @@ def messages_answer(sessions: Sessions.Sessions, conn: Bond.Conn, snapshot: Prot
     ordered = reverse_of(filtered)
   end
 
-  return invalid_cursor(conn) if state.start > ordered.size
+  return invalid_cursor(conn) if state.start > 0 and state.start >= ordered.size
 
   page_groups = page_of(ordered, state.start, limit)
   page = page_groups.map { |group|
@@ -527,9 +527,10 @@ def query_text(conn: Bond.Conn, name: String) -> String
 end
 
 ## The directory a read is about: the `location[directory]` query, else the `x-opencode-directory` header
-## (percent-encoded by clients), else none. A repeated header takes its first value, as `query_text` does
-## for query parameters: treating repetition as absent would answer unscoped. The directory is named once,
-## canonically, so a trailing slash or a symlinked spelling still matches the folder Finn stored.
+## (percent-encoded by clients), else none. A repeated header takes its first non-empty value, as
+## `query_text` does for query parameters: treating repetition as absent would answer unscoped. The
+## directory is named once, canonically, so a trailing slash or a symlinked spelling still matches
+## the folder Finn stored.
 def directory_of(conn: Bond.Conn) -> String
   from_query = query_text(conn, "location[directory]")
   return canonical_directory(from_query) if not from_query.empty?
@@ -547,7 +548,7 @@ end
 
 def first_header(conn: Bond.Conn, name: String) -> String
   for value in HTTP.header_values(conn.headers, name)
-    return value
+    return value if not value.empty?
   end
 
   ""

@@ -643,6 +643,34 @@ def test_forged_cursors_answer_invalid_cursor_not_a_crash() -> Result[Void]
     try Test.eq(forged_messages.status, 400)
     try Test.assert((try body_of(forged_messages)).include?("InvalidCursorError"), "the forged message cursor")
 
+    # A forged cursor at exactly the end of a non-empty list is invalid too: the server never issues one
+    # (`next_start` is none there), but `start == size` must not answer an empty 200 page.
+    sessions_all = try body_of(try compat(h, "/api/session?limit=100"))
+    sessions_size = array_items(field(try JSON.parse(sessions_all), "data")).size
+    try Test.assert(sessions_size > 0, "the sessions: #{sessions_all}")
+    at_end = try compat(h, "/api/session?cursor=#{in_query("desc|#{sessions_size}|||||")}")
+    try Test.eq(at_end.status, 400)
+    try Test.assert((try body_of(at_end)).include?("InvalidCursorError"), "the at-end session cursor")
+
+    messages_all = try body_of(try compat(h, "/api/session/#{oc_session(id)}/message?order=asc"))
+    messages_size = array_items(field(try JSON.parse(messages_all), "data")).size
+    try Test.assert(messages_size > 0, "the messages: #{messages_all}")
+    at_end_messages = try compat(
+      h,
+      "/api/session/#{oc_session(id)}/message?cursor=#{in_query("asc|#{messages_size}|")}",
+    )
+
+    try Test.eq(at_end_messages.status, 400)
+    try Test.assert((try body_of(at_end_messages)).include?("InvalidCursorError"), "the at-end message cursor")
+
+    # The legitimate last page (its start is inside the list) still answers.
+    first_messages = try body_of(try compat(h, "/api/session/#{oc_session(id)}/message?order=asc&limit=1"))
+    messages_next = cursor_next(first_messages)
+    try Test.assert(not messages_next.empty?, "the first messages page: #{first_messages}")
+    last_page = try compat(h, "/api/session/#{oc_session(id)}/message?limit=1&cursor=#{in_query(messages_next)}")
+    try Test.eq(last_page.status, 200)
+    try Test.assert((try body_of(last_page)).include?("\"type\":\"assistant\""), "the last messages page")
+
     page1 = try body_of(try compat(h, "/api/session?order=asc&limit=1"))
     next = cursor_next(page1)
     try Test.assert(not next.empty?, "the first page: #{page1}")
@@ -652,7 +680,7 @@ def test_forged_cursors_answer_invalid_cursor_not_a_crash() -> Result[Void]
   end
 end
 
-# A repeated `x-opencode-directory` header takes its first value, never silently unscoped.
+# A repeated `x-opencode-directory` header takes its first non-empty value, never silently unscoped.
 def test_a_repeated_directory_header_takes_its_first_value() -> Result[Void]
   H.using(H.Setup(replies: [], compat_password: "secret")) do |h|
     try Dir.mkdir("#{h.work}/other")
@@ -680,7 +708,32 @@ def test_a_repeated_directory_header_takes_its_first_value() -> Result[Void]
       HTTP.ClientOptions(timeout_ms: 10000),
     )
 
-    Test.eq(here_first.status, 200)
+    try Test.eq(here_first.status, 200)
+
+    # An empty first value is skipped, as an empty query value is: the folder that follows scopes the read.
+    empty_first = try Exchange.whole(
+      "GET",
+      "#{h.compat_url}/api/session/#{oc_session(id)}",
+      "".bytes,
+      good()
+        .push(HTTP.Header(name: "x-opencode-directory", value: ""))
+        .push(HTTP.Header(name: "x-opencode-directory", value: h.work)),
+      HTTP.ClientOptions(timeout_ms: 10000),
+    )
+
+    try Test.eq(empty_first.status, 404)
+
+    empty_then_here = try Exchange.whole(
+      "GET",
+      "#{h.compat_url}/api/session/#{oc_session(id)}",
+      "".bytes,
+      good()
+        .push(HTTP.Header(name: "x-opencode-directory", value: ""))
+        .push(HTTP.Header(name: "x-opencode-directory", value: "#{h.work}/other")),
+      HTTP.ClientOptions(timeout_ms: 10000),
+    )
+
+    Test.eq(empty_then_here.status, 200)
   end
 end
 
