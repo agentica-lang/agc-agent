@@ -324,17 +324,12 @@ end
 
 def compact(sessions: Sessions, id: String) -> Result[Bool] = SessionActor.compact_now(try find(sessions, id))
 
-## Stops the running turn or shell command of a session; with `turn_id`, only that turn while it runs. The turns of
-## its children stop too, but only when the parent's stop applied, and they stay open.
+## Stops the running turn or shell command of a session; with `turn_id`, only that turn while it runs. A stop
+## reaches this session only: a background child's turn has its own lifecycle and ends by finishing, by an
+## explicit stop of the child (`agent_stop`, a child's own stop), by its deletion or its parent going away, or
+## by its timeout.
 def stop_turn(sessions: Sessions, id: String, turn_id: Optional[String]) -> Result[Bool]
-  stopped = try SessionActor.stop(try find(sessions, id), turn_id)
-  if stopped
-    for child in loaded(children(try entries(sessions), id))
-      _ = SessionActor.stop(child, none)
-    end
-  end
-
-  ok(stopped)
+  ok(try SessionActor.stop(try find(sessions, id), turn_id))
 end
 
 ## Lists the direct child subagents of `id`, oldest first, including both retained and ephemeral children.
@@ -935,6 +930,7 @@ def open_session(
   resuming: ATS[String, Bool] = ATS.new()
   wanted: ATS[String, Bool] = ATS.new()
   timers: ATS[String, Address[Bool]] = ATS.new()
+  intents: ATS[String, Int] = ATS.new()
 
   header = Store.Header(
     id: new_id(registry.sessions.size),
@@ -959,9 +955,9 @@ def open_session(
   end
 
   file = try Store.create(port, folder(options), header)
-  saving = Agents.Saving(port: none, wanted: wanted, timers: timers)
+  saving = Agents.Saving(port: none, wanted: wanted, timers: timers, intents: intents)
   if parent.none?
-    saving = Agents.Saving(port: some(Store.artifacts(file)), wanted: wanted, timers: timers)
+    saving = Agents.Saving(port: some(Store.artifacts(file)), wanted: wanted, timers: timers, intents: intents)
   end
 
   context = context.with(
@@ -1046,9 +1042,10 @@ def read(options: Config.Options, listed: Entry, at: Address[Msg]) -> Result[Loa
   resuming: ATS[String, Bool] = ATS.new()
   wanted: ATS[String, Bool] = ATS.new()
   timers: ATS[String, Address[Bool]] = ATS.new()
-  saving = Agents.Saving(port: none, wanted: wanted, timers: timers)
+  intents: ATS[String, Int] = ATS.new()
+  saving = Agents.Saving(port: none, wanted: wanted, timers: timers, intents: intents)
   if saved.header.parent.none?
-    saving = Agents.Saving(port: some(Store.artifacts(listed.file)), wanted: wanted, timers: timers)
+    saving = Agents.Saving(port: some(Store.artifacts(listed.file)), wanted: wanted, timers: timers, intents: intents)
   end
 
   context = base.with(

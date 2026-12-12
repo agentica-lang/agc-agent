@@ -99,10 +99,11 @@ def test_agent_answers_with_the_ids_and_the_answer_wakes_the_parent() -> Result[
   end
 end
 
-# A stop of the parent's running turn stops its background child's turn too, and the child stays open. Both the
-# parent's request after its call and the child's are held, so both turns still run when the stop lands.
-def test_a_stop_of_the_running_parent_turn_stops_the_children() -> Result[Void]
-  replies = ["agent_one.sse", "text.sse@hold", "text.sse@hold"]
+# A stop of the parent's running turn stops the parent only: the background child's turn keeps running and
+# completes, and its wake parks until the parent's next user message, so the wake alone starts no parent turn.
+# Both the parent's request after its call and the child's are held, so both turns still run when the stop lands.
+def test_a_stop_of_the_running_parent_turn_leaves_the_child_running_and_parks_its_wake() -> Result[Void]
+  replies = ["agent_one.sse", "text.sse@hold", "text.sse@hold", "text.sse"]
   H.using(H.Setup(replies: replies, approvals: false)) do |h|
     parent = try H.new_session(h)
     a = try H.subscribe(h, parent)
@@ -117,13 +118,62 @@ def test_a_stop_of_the_running_parent_turn_stops_the_children() -> Result[Void]
     c = try H.subscribe(h, child)
     try Test.eq((try H.post(h, Protocol.stop_path(parent), "{}")).status, 200)
     a = try H.until(a, Protocol.EventKind.TurnFinished)
+    try Test.eq(H.stop_reason(a), "cancelled")
+    try Test.assert((try H.session(h, child)).turn_id.some?, "the stop of the parent cancelled the child")
+    H.release(h)
+    H.release(h)
+    c = try H.until(c, Protocol.EventKind.TurnFinished)
+    H.close(c)
+    try Test.eq(H.stop_reason(c), "end_turn")
+    a = try H.until(a, Protocol.EventKind.MessageQueued)
+    queued = case a.seen.last.event
+      Protocol.Event.MessageQueued(message) -> message
+      _ -> Protocol.MessageQueued(turn_id: "none", text: "")
+    end
+
+    try Test.eq(queued.turn_id, "")
+    try Test.assert(queued.text.include?("build (local/"), "the parked wake has no headed answer: #{queued.text}")
+    try Test.eq((try H.session(h, parent)).turn_id, none)
+    _ = try H.send(h, parent, "Continue.")
+    a = try H.until(a, Protocol.EventKind.TurnFinished)
     H.close(a)
+    body = (try H.next_request(h)).body
+    try Test.assert(body.include?("Continue."), "the next turn lost the user message")
+    Test.assert(body.include?("build (local/"), "the next turn did not take the parked wake")
+  end
+end
+
+# A child's timeout still fires after the parent's turn stops: the timer belongs to the child's turn, not to the
+# parent turn that started it, so the stop neither ends the timer nor reaches the child, and the timeout wake
+# parks like any wake after an explicit stop.
+def test_a_child_timeout_fires_after_the_parent_turn_stops() -> Result[Void]
+  replies = ["agent_one.sse", "text.sse@1500", "text.sse@hold"]
+  setup = H.Setup(replies: replies, approvals: false, subagent_timeout_ms: 500)
+  H.using(setup) do |h|
+    parent = try H.new_session(h)
+    a = try H.subscribe(h, parent)
+    _ = try H.send(h, parent, "Go.")
+    a = try H.until(a, Protocol.EventKind.ToolFinished)
+    child = (try H.tool_output(a)).strip()
+    for _i in 1..3
+      _ = try H.next_request(h)
+    end
+
+    c = try H.subscribe(h, child)
+    try Test.eq((try H.post(h, Protocol.stop_path(parent), "{}")).status, 200)
+    a = try H.until(a, Protocol.EventKind.TurnFinished)
     try Test.eq(H.stop_reason(a), "cancelled")
     c = try H.until(c, Protocol.EventKind.TurnFinished)
     H.close(c)
     try Test.eq(H.stop_reason(c), "cancelled")
-    try Test.eq((try H.get(h, Protocol.session_path(child))).status, 200)
-    H.release(h)
+    a = try H.until(a, Protocol.EventKind.MessageQueued)
+    H.close(a)
+    queued = case a.seen.last.event
+      Protocol.Event.MessageQueued(message) -> message
+      _ -> Protocol.MessageQueued(turn_id: "none", text: "")
+    end
+
+    try Test.assert(queued.text.include?("timed out after 500 ms"), "the parked wake names no timeout: #{queued.text}")
     H.release(h)
     ok()
   end
@@ -193,7 +243,7 @@ def test_async_batch_over_cap_starts_nothing() -> Result[Void]
       wakes,
       names,
       locks,
-      Agents.Saving(port: none, wanted: ATS.new(), timers: ATS.new()),
+      Agents.Saving(port: none, wanted: ATS.new(), timers: ATS.new(), intents: ATS.new()),
     )
 
     ctx = Spec.Context(
@@ -239,7 +289,7 @@ def test_empty_profile_means_the_sessions_own() -> Result[Void]
       wakes,
       names,
       locks,
-      Agents.Saving(port: none, wanted: ATS.new(), timers: ATS.new()),
+      Agents.Saving(port: none, wanted: ATS.new(), timers: ATS.new(), intents: ATS.new()),
     )
 
     ctx = Spec.Context(
@@ -346,7 +396,7 @@ def test_an_idle_child_with_an_expected_turn_frees_its_cap_slot() -> Result[Void
     wakes,
     names,
     locks,
-    Agents.Saving(port: none, wanted: ATS.new(), timers: ATS.new()),
+    Agents.Saving(port: none, wanted: ATS.new(), timers: ATS.new(), intents: ATS.new()),
   )
 
   ctx = Spec.Context(
@@ -573,7 +623,7 @@ def immediate() -> Immediate
     wakes,
     names,
     locks,
-    Agents.Saving(port: none, wanted: ATS.new(), timers: ATS.new()),
+    Agents.Saving(port: none, wanted: ATS.new(), timers: ATS.new(), intents: ATS.new()),
   )
 
   ctx = Spec.Context(
@@ -614,7 +664,7 @@ def rig_on(
     wakes,
     names,
     locks,
-    Agents.Saving(port: none, wanted: ATS.new(), timers: ATS.new()),
+    Agents.Saving(port: none, wanted: ATS.new(), timers: ATS.new(), intents: ATS.new()),
   )
 
   ctx = Spec.Context(
@@ -867,6 +917,26 @@ def fire_now(handlers: Channel[Fn[Spec.Seen, Void]], child: String, turn: String
   end
 end
 
+def started_seen(child: String, turn: String) -> Spec.Seen
+  Spec.Seen(
+    session: child,
+    root: "/tmp",
+    name: "turn_started",
+    data: JSON.object({"turn_id": JSON.from(turn)}),
+    parent: none,
+  )
+end
+
+# Fires the watcher kept for `child` with its `turn_started`, keeping it for the next fire.
+def fire_started(handlers: Channel[Fn[Spec.Seen, Void]], child: String, turn: String) -> Void
+  case handlers.recv(0)
+    ok(handler) ->
+      _ = handlers.send(handler, 1000)
+      handler.call(started_seen(child, turn))
+    error(_) -> nil
+  end
+end
+
 # A child whose observer finish lands while the reconciling send delivers its wake: `send` answers with the
 # accepted turn but fires nothing, the snapshot is idle with an answer, and the first parent wake re-fires the
 # observer's finish for the same turn, so both paths claim the same owed wake.
@@ -999,6 +1069,29 @@ def test_a_stale_finish_ends_its_timer() -> Result[Void]
   Test.assert(not setup.rig.woken.recv(0).ok?, "a stale finish woke the session")
 end
 
+# A follow-up queued into a running turn that ends before its next step boundary starts the next turn with the
+# queued text: the finish adopts that turn, so the owed wake and its timer pass to it and exactly one wake comes
+# when it ends, never one for the finished turn alone.
+def test_a_queued_followup_adopts_the_next_turn() -> Result[Void]
+  setup = timing_rig(300)
+  try Test.eq(try setup.rig.tools[0].run.call(setup.rig.ctx, try start_input()), "child-1")
+  try Test.eq(try setup.rig.tools[1].run.call(setup.rig.ctx, try send_input()), "child-1")
+  # The first turn ends with the follow-up undelivered; the session has already started the next turn with it.
+  setup.running.put("child-1", "turn-2")
+  fire_now(setup.rig.handlers, "child-1", "turn-1")
+  try Test.assert(not setup.rig.woken.recv(0).ok?, "the finished turn woke before the next turn answered")
+  try Test.eq(setup.rig.turns.get("child-1").unwrap_or(""), "turn-2")
+  try Test.eq(setup.rig.wakes.get("child-1").unwrap_or(""), "parent")
+  setup.running.put("child-1", "")
+  fire_now(setup.rig.handlers, "child-1", "turn-2")
+  woke = try setup.rig.woken.recv(5000)
+  try Test.assert(woke.text.include?("build (local/m): end_turn"), "the adopted turn did not wake: #{woke.text}")
+  # The adopted turn's ended timer exits on its next run, which the wake can come before.
+  Task.sleep(100)
+  try Test.assert(setup.rig.turns.keys().empty?, "a turn is left behind")
+  Test.assert(setup.rig.wakes.keys().empty?, "a wake is left behind")
+end
+
 # A timed-out turn whose stop fails says so, and stays tracked so the cap still counts it.
 def test_a_failed_stop_keeps_the_turn_tracked() -> Result[Void]
   setup = timing_rig(100)
@@ -1070,6 +1163,7 @@ def timing_host(
         count = sent.get(id).unwrap_or(0) + 1
         sent.put(id, count)
         running.put(id, "turn-#{count}")
+        fire_started(handlers, id, "turn-#{count}")
         return ok(Protocol.MessageAccepted(turn_id: "turn-#{count}"))
       end
 
@@ -1189,7 +1283,7 @@ def test_async_send_records_its_turn_despite_a_missing_wake() -> Result[Void]
     wakes,
     names,
     locks,
-    Agents.Saving(port: none, wanted: ATS.new(), timers: ATS.new()),
+    Agents.Saving(port: none, wanted: ATS.new(), timers: ATS.new(), intents: ATS.new()),
   )
 
   ctx = Spec.Context(

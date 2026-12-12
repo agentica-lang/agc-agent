@@ -145,6 +145,80 @@ def competing_resumes_share_one_live_turn() -> Result[Void]
   end
 end
 
+# `agent_send` to a running retained child queues into its session like a user message mid-turn: the send
+# answers at once, the running turn is not cancelled, and the queued text reaches the child's next model
+# request exactly once, with one wake for the answer when the turn that carried it ends.
+def test_agent_send_to_a_running_retained_child_queues_and_steers_it() -> Result[Void]
+  calls: Channel[Core.Call] = Channel.new(4)
+  replies = ["spawn.sse", "text.sse", "text.sse@hold", "text.sse", "text.sse"]
+  setup = H.Setup(replies: replies, registry: some(with_spawn(calls)), approvals: false)
+  H.using(setup) do |h|
+    parent = try H.new_session(h)
+    host = try host_of_after(h, parent, calls)
+    _ = try H.next_request(h)
+    _ = try H.next_request(h)
+    tools = retained_tools()
+    ctx = retained_ctx(host, parent, h.work)
+    started = try tools.agent.run.call(
+      ctx,
+      try JSON.parse("{\"tasks\": [{\"prompt\": \"Say hi.\", \"retain\": true}]}"),
+    )
+
+    child = started.split("\n")[0].split(" ")[0]
+    try Test.assert((try H.next_request(h)).body.include?("Say hi."), "the child's first request lost its prompt")
+    steered = tools.send.run.call(ctx, try JSON.parse("{\"id\": \"#{child}\", \"text\": \"Steer left.\"}"))
+    try Test.eq(steered, ok(child))
+    c = try H.subscribe(h, child)
+    p = try H.subscribe(h, parent)
+    H.release(h)
+    c = try H.until(c, Protocol.EventKind.TurnFinished)
+    H.close(c)
+    try Test.eq(H.stop_reason(c), "end_turn")
+    steered_body = (try H.next_request(h)).body
+    try Test.assert(steered_body.include?("Steer left."), "the steered request lost the queued text")
+    said = (try H.session(h, child)).history.map { |m| m.text }.join("\n")
+    try Test.eq(said.split("Steer left.").size - 1, 1)
+    try Test.assert(said.include?(ANSWER), "the child's turn gave no answer")
+    p = try H.until(p, Protocol.EventKind.TurnFinished)
+    H.close(p)
+    _ = try H.next_request(h)
+    parent_history = (try H.session(h, parent)).history.map { |m| m.text }.join("\n")
+    Test.eq(parent_history.split("[retained as #{child}]").size - 1, 1)
+  end
+end
+
+# `agent_stop` is the interrupt that reaches a running child: it stops its turn (which wakes as cancelled),
+# and stopping the idle child after answers `idle`.
+def test_agent_stop_stops_a_running_retained_child() -> Result[Void]
+  calls: Channel[Core.Call] = Channel.new(4)
+  replies = ["spawn.sse", "text.sse", "text.sse@hold", "text.sse"]
+  setup = H.Setup(replies: replies, registry: some(with_spawn(calls)), approvals: false)
+  H.using(setup) do |h|
+    parent = try H.new_session(h)
+    host = try host_of_after(h, parent, calls)
+    tools = retained_tools()
+    ctx = retained_ctx(host, parent, h.work)
+    started = try tools.agent.run.call(
+      ctx,
+      try JSON.parse("{\"tasks\": [{\"prompt\": \"Say hi.\", \"retain\": true}]}"),
+    )
+
+    child = started.split("\n")[0].split(" ")[0]
+    _ = try H.next_request(h)
+    c = try H.subscribe(h, child)
+    stopped = try tools.stop.run.call(ctx, try JSON.parse("{\"id\": \"#{child}\"}"))
+    try Test.eq(stopped, "stopped")
+    c = try H.until(c, Protocol.EventKind.TurnFinished)
+    H.close(c)
+    try Test.eq(H.stop_reason(c), "cancelled")
+    idle = try tools.stop.run.call(ctx, try JSON.parse("{\"id\": \"#{child}\"}"))
+    try Test.eq(idle, "idle")
+    _ = try H.idle(h, parent)
+    H.release(h)
+    ok()
+  end
+end
+
 # A live child without `retain` is not listed: `agent_list` names no child the parent did not retain, while
 # `agent_send` still reaches the live child. Dropping the retained filter lists it, so this test closes that mutant.
 def test_a_live_child_without_retain_is_not_listed() -> Result[Void]
@@ -333,8 +407,10 @@ def test_a_child_without_retain_is_not_named_retained() -> Result[Void]
   end
 end
 
-# A resume is refused before anything is sent when the child runs, when its folder is gone, or when it would escape
-# the parent's confinement or trust. A stranger's id and the session's own are refused as the handle refuses them.
+# A resume is refused before anything is sent when its folder is gone or when it would escape the parent's
+# confinement or trust. A running child is not refused: the send queues into its turn, so here it passes
+# admission and reaches the rig's send, which refuses it as no child session. A stranger's id and the session's
+# own are refused as the handle refuses them.
 def test_resume_refusals_are_explicit() -> Result[Void]
   running = retained_rig(
     ["kept"],
@@ -344,7 +420,7 @@ def test_resume_refusals_are_explicit() -> Result[Void]
   )
 
   busy = running.send.run.call(running.ctx, try JSON.parse("{\"id\": \"kept\", \"text\": \"Again.\"}"))
-  try Test.assert(message_of(busy).include?("is running"), "a running child resumes: #{busy}")
+  try Test.assert(message_of(busy).include?("no child session"), "a running child was refused at admission: #{busy}")
 
   gone = retained_rig(
     ["kept"],
@@ -788,6 +864,7 @@ private
 struct RetainedTools
   agent: Spec.Tool
   send: Spec.Tool
+  stop: Spec.Tool
   list: Spec.Tool
   delete: Spec.Tool
 end
@@ -806,10 +883,10 @@ def retained_tools(limits: Optional[Agents.Limits] = none) -> RetainedTools
     ATS.new(),
     ATS.new(),
     ATS.new(),
-    Agents.Saving(port: none, wanted: ATS.new(), timers: ATS.new()),
+    Agents.Saving(port: none, wanted: ATS.new(), timers: ATS.new(), intents: ATS.new()),
   )
 
-  RetainedTools(agent: tools[0], send: tools[1], list: tools[3], delete: tools[4])
+  RetainedTools(agent: tools[0], send: tools[1], stop: tools[2], list: tools[3], delete: tools[4])
 end
 
 def retained_ctx(host: Core.Host, session: String, root: String) -> Spec.Context
@@ -854,7 +931,7 @@ def retained_rig(
     ATS.new(),
     ATS.new(),
     ATS.new(),
-    Agents.Saving(port: none, wanted: ATS.new(), timers: ATS.new()),
+    Agents.Saving(port: none, wanted: ATS.new(), timers: ATS.new(), intents: ATS.new()),
     trusted,
   )
 
@@ -1071,7 +1148,7 @@ def deterministic_distinct_resume_cap_race() -> Result[Void]
     ATS.new(),
     ATS.new(),
     ATS.new(),
-    Agents.Saving(port: none, wanted: ATS.new(), timers: ATS.new()),
+    Agents.Saving(port: none, wanted: ATS.new(), timers: ATS.new(), intents: ATS.new()),
   )
 
   send_tool = tools[1]
