@@ -68,7 +68,8 @@ def start_background(ctx: Spec.Context, args: BashArgs) -> Result[String]
   end
 
   ok(
-    "background job #{id} started#{limit}; read it with the job tool (`output`), wait for it with `wait`, stop it with `kill`",
+    "background job #{id} started#{limit}; read it with the job tool (`output`), " +
+    "wait for it with `wait`, stop it with `kill`",
   )
 end
 

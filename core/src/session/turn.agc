@@ -105,6 +105,22 @@ def start_turn(
     end
 
     message_id = "#{running.id}.#{running.queued + 1}"
+    case job_id_of(source.unwrap_or(""))
+      some(_) ->
+        case Stream.save(state, -> { Store.append_pending(state.setup.file, typed, source.unwrap!) })
+          ok(_) -> nil
+          error(e) ->
+            answer(
+              reply,
+              error("the session file cannot be written: #{e.message}", kind: Protocol.KIND_SESSION_STORAGE),
+            )
+
+            return state.with(broken: some(e.message))
+        end
+
+      none -> nil
+    end
+
     answer(reply, ok(Protocol.MessageAccepted(turn_id: running.id, message_id: some(message_id))))
     waiting = state.queued.push(Session.Unread(id: message_id, text: typed, source: source))
     cleared = state

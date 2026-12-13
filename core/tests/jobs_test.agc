@@ -308,6 +308,25 @@ def test_invalid_session_ids_are_refused_and_nothing_outside_is_touched() -> Res
   done(s)
 end
 
+def test_job_output_refuses_session_and_output_symlinks() -> Result[Void]
+  s = try setup()
+  jobs = "#{s.base}/jobs"
+  outside = "#{s.base}/outside"
+  try Dir.mkdir(jobs)
+  try Dir.mkdir("#{jobs}/s-jobtest")
+  try Dir.mkdir(outside)
+  try File.write_text("#{outside}/job-1.out", "outside")
+  try File.symlink(outside, "#{jobs}/s-evil")
+  try File.symlink("#{s.base}/victim.txt", "#{jobs}/s-jobtest/job-1.out")
+  try File.write_text("#{s.base}/victim.txt", "keep")
+
+  handle = Jobs.handle(s.ref, jobs)
+  try Test.assert(not handle.output.call("s-evil", "job-1", none).ok?, "output followed a session link")
+  try Test.assert(not handle.output.call("s-jobtest", "job-1", none).ok?, "output followed an output link")
+  try Test.eq(File.read_text("#{s.base}/victim.txt"), ok("keep"))
+  done(s)
+end
+
 # A meta whose id is not its file name loads nothing and is never written back under the name it arrived with;
 # the valid meta beside it loads normally.
 def test_a_meta_naming_another_job_is_not_loaded_or_written() -> Result[Void]

@@ -45,6 +45,8 @@ When a job ends, the session gets a note with its exit status, run time and last
 
 A job outlives the turn that started it and a client that quits; stopping the server stops its jobs (and says so in its log). A restart does not bring a job back: it shows as lost, with its output file kept. The output files are removed with their session.
 
+Ephemeral subagent sessions cannot start background jobs; their session state exists only in memory.
+
 ## web_fetch
 
 `web_fetch` takes a `url` and, optionally, a `method` (`GET` by default, `POST`, `PUT`, `DELETE`, `PATCH`, `HEAD` or `OPTIONS`), `headers`, and a `body` or a `json` (a string that holds JSON), not both. It gives `status`, the first 10 `headers`, `body`, `content_type`, `truncated`, `truncated_chars` and `processor_used`.

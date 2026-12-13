@@ -106,6 +106,10 @@ struct Saved
   ## record replaces the list whole: a branch writes one atomically with its own record, so the waiting wakes
   ## stay with the session and not with the branch history.
   parked: List[Parked] = []
+  ## Job wakes queued into an unfinished turn and not yet written as delivered.
+  pending: List[Parked] = []
+  ## Job wakes accepted, including those written as delivered or as a turn's first message.
+  job_receipts: List[String] = []
 end
 
 ## A wake parked for the next user message: its text and who sent it (`child:ID` or `extension`).
@@ -291,6 +295,11 @@ def append_queued(file: Ref, text: String, source: Optional[String] = none) -> R
   end
 
   append(file, fields)
+end
+
+## Saves a job wake in a running turn before its sender is acknowledged.
+def append_pending(file: Ref, text: String, source: String) -> Result[Void]
+  append(file, {"type": JSON.from("pending"), "text": JSON.from(text), "source": JSON.from(source)})
 end
 
 ## The messages a round added to the history, in one record so that a call never goes without its result, with the
@@ -1049,6 +1058,13 @@ def added(saved: Saved, json: JSON.Value) -> Result[Saved]
         end
       end
 
+      pending = saved.pending
+      if optional_string(json, "source").none?
+        for wake in parked_of(json)
+          pending = without_pending(pending, wake)
+        end
+      end
+
       ok(
         saved.with(
           history: saved.history.push(message),
@@ -1059,15 +1075,36 @@ def added(saved: Saved, json: JSON.Value) -> Result[Saved]
           marks: saved.marks + marks_of(json),
           shells: [],
           parked: parked,
+          pending: pending,
+          job_receipts: receipts(saved.job_receipts, optional_string(json, "source")),
         ),
       )
     "parked" ->
       parked = Parked(text: try field(json, "text"), source: try field(json, "source"))
       ok(saved.with(parked: saved.parked.push(parked)))
     "parked_set" -> ok(saved.with(parked: try parked_list_of(json)))
+    "pending" ->
+      wake = Parked(text: try field(json, "text"), source: try field(json, "source"))
+      ok(saved.with(pending: saved.pending.push(wake), job_receipts: receipts(saved.job_receipts, some(wake.source))))
     "queued" ->
       shown = Protocol.Message(role: Protocol.Role.User, text: try field(json, "text"))
-      ok(saved.with(shown: saved.shown.push(shown)))
+      text = try field(json, "text")
+      source = optional_string(json, "source")
+      pending = saved.pending
+      for wake in saved.pending
+        if wake.text == text and some(wake.source) == source
+          pending = without_pending(pending, wake)
+          break
+        end
+      end
+
+      ok(
+        saved.with(
+          shown: saved.shown.push(shown),
+          pending: pending,
+          job_receipts: receipts(saved.job_receipts, source),
+        ),
+      )
     "messages" ->
       messages: List[LLM.Message] = []
       for item in try JSON.list(try JSON.get(json, "messages"))
@@ -1167,6 +1204,33 @@ def marks_of(json: JSON.Value) -> List[String]
     ok(value) -> JSON.decode(value, List[String]).unwrap_or([])
     error(_) -> []
   end
+end
+
+def without_pending(pending: List[Parked], removed: Parked) -> List[Parked]
+  kept: List[Parked] = []
+  found = false
+  for wake in pending
+    if not found and wake == removed
+      found = true
+    else
+      kept = kept.push(wake)
+    end
+  end
+
+  kept
+end
+
+def receipts(known: List[String], source: Optional[String]) -> List[String]
+  for sent in option_list(source)
+    if sent.start_with?("job:")
+      job = sent.slice(4, sent.length - 4)
+      return known if known.include?(job)
+
+      return known.push(job)
+    end
+  end
+
+  known
 end
 
 def answer_texts(json: JSON.Value) -> List[List[String]]

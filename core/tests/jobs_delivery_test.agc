@@ -45,14 +45,6 @@ end
 
 def count_of(text: String, needle: String) -> Int = text.split(needle).size - 1
 
-def chmod(mode: String, path: String) -> Result[Void]
-  process = try Process.spawn("chmod", [mode, path])
-  code = try Process.wait(process, 5000)
-  return error("chmod failed") if code != 0
-
-  ok()
-end
-
 # A job that finishes during a running turn queues its note; stopping that turn before it reads the queue parks
 # the note instead of dropping it, and the next user turn takes it — once.
 def test_a_job_note_survives_the_stop_of_the_turn_it_queued_into() -> Result[Void]
@@ -139,19 +131,29 @@ def host_of(calls: Channel[Core.Call]) -> Result[Core.Host]
   call.host.to_result("the call has no host")
 end
 
-# A session whose jobs folder cannot be removed keeps the session: the delete fails and the session still loads;
-# once removable, the delete goes through.
+# A removal that fails on a deep jobs tree preserves the session and its output, independent of file permissions.
 def test_a_session_whose_jobs_cannot_be_removed_is_not_deleted() -> Result[Void]
   H.using(H.Setup(replies: ["text.sse"], approvals: false)) do |h|
     session = try H.new_session(h)
     jobs_dir = "#{H.sessions(h)}/jobs/#{session}"
     try Dir.mkdir(jobs_dir)
     try File.write_text("#{jobs_dir}/job-1.out", "kept\n")
-    try chmod("500", jobs_dir)
+    nested = jobs_dir
+    dirs: List[String] = []
+    for _level in 1..130
+      nested = "#{nested}/x"
+      try Dir.mkdir(nested)
+      dirs = dirs.push(nested)
+    end
+
     failed = H.call(h, "DELETE", Protocol.session_path(session), "", H.auth(h))
-    try chmod("700", jobs_dir)
     try Test.eq((try failed).status, 500)
     try Test.eq((try H.get(h, Protocol.session_path(session))).status, 200)
+    try Test.eq(try File.read_text("#{jobs_dir}/job-1.out"), "kept\n")
+    for dir in dirs.reverse()
+      try Path.remove(dir)
+    end
+
     try Test.eq((try H.call(h, "DELETE", Protocol.session_path(session), "", H.auth(h))).status, 200)
     ok()
   end

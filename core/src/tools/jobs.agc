@@ -203,6 +203,7 @@ end
 
 struct RetryAt
   at: Address[Msg]
+  dir: String
 end
 
 struct Board
@@ -261,7 +262,7 @@ def handled(board: Board, msg: Msg) -> Actor.Step[Board]
     Msg.PendingList(reply) ->
       Actor.reply(reply, ok(board.pending_notes))
       Actor.continue(board)
-    Msg.RetryStopped -> Actor.continue(board.with(retrying: false))
+    Msg.RetryStopped -> Actor.continue(retry_stopped(board))
     Msg.Attach(notifier) ->
       inbox: Channel[Msg] = Actor.inbox
       _ = Task.spawn(&replay, Replay(at: inbox.address, dir: board.dir, records: board.awaiting, notifier: notifier))
@@ -293,6 +294,13 @@ def started(board: Board, s: Spec.JobStart, reply: Actor.Reply[Result[String]]) 
   counted = board.with(counters: board.counters.put(s.session, number))
   id = "job-#{number}"
   session_dir = "#{board.dir}/#{s.session}"
+  case ensure_dir(board.dir)
+    ok(_) -> nil
+    error(e) ->
+      Actor.reply(reply, error("cannot start the background job: #{e.message}"))
+      return counted
+  end
+
   case ensure_dir(session_dir)
     ok(_) -> nil
     error(e) ->
@@ -301,6 +309,11 @@ def started(board: Board, s: Spec.JobStart, reply: Actor.Reply[Result[String]]) 
   end
 
   out_path = "#{session_dir}/#{id}.out"
+  if File.lstat(out_path).ok?
+    Actor.reply(reply, error("cannot start the background job: output path already exists"))
+    return counted
+  end
+
   options = Process.Options(chdir: s.root, pgroup: true, out: out_path, err: out_path)
   case Process.spawn("/usr/bin/env", s.words, options)
     ok(process) ->
@@ -401,6 +414,11 @@ end
 ## Records the end of a job: exited, persisted unnotified first (so a crash before the wake is re-told at the next
 ## startup), then the waiters settle and the watcher is answered with the info its note is built from.
 def done(board: Board, session: String, id: String, waited: Waited, reply: Actor.Reply[Result[Spec.JobInfo]]) -> Board
+  if not safe_directory?("#{board.dir}/#{session}")
+    Actor.reply(reply, error("job #{id} was forgotten with its session"))
+    return board
+  end
+
   case board.jobs.get(key_of(session, id))
     some(record) ->
       ended = record.with(
@@ -438,6 +456,8 @@ end
 ## Marks a job notified on disk: its resident record when it has one, else the awaiting copy a scan kept for a
 ## job the bounded history already evicted. Either way it leaves `awaiting`.
 def mark_notified(board: Board, session: String, id: String) -> Board
+  return board if not safe_directory?("#{board.dir}/#{session}")
+
   remaining = board.awaiting.select { |r| not (r.session == session and r.id == id) }
   case board.jobs.get(key_of(session, id))
     some(record) ->
@@ -457,6 +477,8 @@ end
 
 ## Queues a refused delivery for backoff retry (once per job), starting the retry task when the queue was empty.
 def undelivered(board: Board, note: PendingNote) -> Board
+  return board if not safe_directory?("#{board.dir}/#{note.session}")
+
   queued = board.pending_notes.any? { |n| n.session == note.session and n.id == note.id }
   with_note = board
   if not queued
@@ -466,14 +488,24 @@ def undelivered(board: Board, note: PendingNote) -> Board
   return with_note if with_note.retrying
 
   inbox: Channel[Msg] = Actor.inbox
-  _ = Task.spawn(&retry_loop, RetryAt(at: inbox.address))
+  _ = Task.spawn(&retry_loop, RetryAt(at: inbox.address, dir: board.dir))
   with_note.with(retrying: true)
 end
 
 ## A queued delivery landed: its note leaves the queue and its record is marked notified.
 def delivered(board: Board, session: String, id: String) -> Board
+  return board if not safe_directory?("#{board.dir}/#{session}")
+
   marked = mark_notified(board, session, id)
   marked.with(pending_notes: marked.pending_notes.select { |n| not (n.session == session and n.id == id) })
+end
+
+def retry_stopped(board: Board) -> Board
+  return board.with(retrying: false) if board.pending_notes.empty?
+
+  inbox: Channel[Msg] = Actor.inbox
+  _ = Task.spawn(&retry_loop, RetryAt(at: inbox.address, dir: board.dir))
+  board.with(retrying: true)
 end
 
 ## Retries the queued deliveries with a growing pause until the queue drains (then stops, clearing `retrying`)
@@ -499,7 +531,7 @@ def retry_loop(r: RetryAt) -> Void
     end
 
     for note in queued
-      case note.notify.call(note.id, note.text)
+      case retry_note(r, note)
         ok(_) -> _ = Actor.cast(r.at, Msg.Delivered(note.session, note.id), CALL_MS)
         error(_) -> nil
       end
@@ -513,6 +545,12 @@ def retry_loop(r: RetryAt) -> Void
       end
     end
   end
+end
+
+def retry_note(r: RetryAt, note: PendingNote) -> Result[Void]
+  return error("job session was forgotten") if not safe_directory?("#{r.dir}/#{note.session}")
+
+  note.notify.call(note.id, note.text)
 end
 
 ## Forgets a session's jobs: settles their waiters with an error (a `wait` on a forgotten job fails rather than
@@ -534,14 +572,29 @@ def forgotten(board: Board, session: String, reply: Actor.Reply[Result[Void]]) -
   end
 
   removed = Path.remove("#{board.dir}/#{session}", CALL_MS)
-  forgotten_ok = case removed
-    ok(_) -> ok()
-    error(e) if e.kind == "io.not_found" -> ok()
-    error(e) -> error(e.message, kind: e.kind)
+  case removed
+    ok(_) ->
+      Actor.reply(reply, ok())
+      board.with(
+        jobs: kept,
+        totals: without(board.totals, session),
+        counters: without(board.counters, session),
+        awaiting: board.awaiting.select { |r| r.session != session },
+        pending_notes: board.pending_notes.select { |n| n.session != session },
+      )
+    error(e) if e.kind == "io.not_found" ->
+      Actor.reply(reply, ok())
+      board.with(
+        jobs: kept,
+        totals: without(board.totals, session),
+        counters: without(board.counters, session),
+        awaiting: board.awaiting.select { |r| r.session != session },
+        pending_notes: board.pending_notes.select { |n| n.session != session },
+      )
+    error(e) ->
+      Actor.reply(reply, error(e.message, kind: e.kind))
+      board
   end
-
-  Actor.reply(reply, forgotten_ok)
-  board.with(jobs: kept, totals: without(board.totals, session), counters: without(board.counters, session))
 end
 
 def without(map: Map[String, Int], key: String) -> Map[String, Int]
@@ -756,6 +809,10 @@ def job_output(dir: String, session: String, id: String, offset: Optional[Int]) 
   return error("invalid job id #{id.inspect}") if not valid_id?(id)
 
   path = "#{dir}/#{session}/#{id}.out"
+  return error("no such job #{id}") if not safe_directory?(dir)
+  return error("no such job #{id}") if not safe_directory?("#{dir}/#{session}")
+  return error("no such job #{id}") if not regular_file?(path)
+
   size = 0
   found = false
   case File.stat(path, CALL_MS)
@@ -828,39 +885,42 @@ def scan(dir: String) -> Board
   counters: Map[String, Int] = {}
   totals: Map[String, Int] = {}
   awaiting: List[Record] = []
-  for session in names(dir)
-    next if not valid_session?(session)
+  if safe_directory?(dir)
+    for session in names(dir)
+      next if not valid_session?(session)
+      next if not safe_directory?("#{dir}/#{session}")
 
-    kept_completed: List[Record] = []
-    for name in names("#{dir}/#{session}")
-      for number in option_list(reserved_number(name))
-        counters = counters.put(session, highest(counters.get(session).unwrap_or(0), number))
-      end
-
-      next if not name.end_with?(".json") or name.end_with?(".json.tmp")
-
-      id = name.slice(0, name.length - 5)
-      next if not valid_id?(id)
-
-      for record in option_list(read_meta("#{dir}/#{session}", session, id))
-        totals = totals.put(session, totals.get(session).unwrap_or(0) + 1)
-        if record.state == "exited" and not record.notified
-          awaiting = awaiting.push(record)
+      kept_completed: List[Record] = []
+      for name in names("#{dir}/#{session}")
+        for number in option_list(reserved_number(name))
+          counters = counters.put(session, highest(counters.get(session).unwrap_or(0), number))
         end
 
-        kept = record
-        if record.state == "running"
-          kept = record.with(state: "lost", status: "lost when the server restarted", lost_ms: some(Time.now_ms))
-          logged(write_meta("#{dir}/#{session}", kept), "mark job #{id} lost")
-        end
+        next if not name.end_with?(".json") or name.end_with?(".json.tmp")
 
-        jobs = jobs.put(key_of(session, id), kept)
-        if kept.state == "exited"
-          kept_completed = kept_completed.push(kept)
-          if kept_completed.size > MAX_COMPLETED
-            oldest = oldest_of(kept_completed)
-            kept_completed = kept_completed.select { |r| r.id != oldest.id }
-            jobs = without_record(jobs, key_of(session, oldest.id))
+        id = name.slice(0, name.length - 5)
+        next if not valid_id?(id)
+
+        for record in option_list(read_meta("#{dir}/#{session}", session, id))
+          totals = totals.put(session, totals.get(session).unwrap_or(0) + 1)
+          if record.state == "exited" and not record.notified
+            awaiting = awaiting.push(record)
+          end
+
+          kept = record
+          if record.state == "running"
+            kept = record.with(state: "lost", status: "lost when the server restarted", lost_ms: some(Time.now_ms))
+            logged(write_meta("#{dir}/#{session}", kept), "mark job #{id} lost")
+          end
+
+          jobs = jobs.put(key_of(session, id), kept)
+          if kept.state == "exited"
+            kept_completed = kept_completed.push(kept)
+            if kept_completed.size > MAX_COMPLETED
+              oldest = oldest_of(kept_completed)
+              kept_completed = kept_completed.select { |r| r.id != oldest.id }
+              jobs = without_record(jobs, key_of(session, oldest.id))
+            end
           end
         end
       end
@@ -910,7 +970,10 @@ end
 ## corrupted file) loads nothing and is never written back under the name it arrived with.
 def read_meta(session_dir: String, session: String, id: String) -> Optional[Record]
   text = ""
-  case File.read_text("#{session_dir}/#{id}.json", CALL_MS)
+  path = "#{session_dir}/#{id}.json"
+  return none if not safe_directory?(session_dir) or not regular_file?(path)
+
+  case File.read_text(path, CALL_MS)
     ok(found) -> text = found
     error(_) -> return none
   end
@@ -949,6 +1012,10 @@ end
 
 def write_meta(session_dir: String, record: Record) -> Result[Void]
   path = "#{session_dir}/#{record.id}.json"
+  return error("job folder is not a real directory") if not safe_directory?(session_dir)
+  return error("job metadata path is a link") if symlink?(path)
+  return error("job metadata temp path is a link") if symlink?("#{path}.tmp")
+
   meta = Meta(
     id: record.id,
     command: record.command,
@@ -979,9 +1046,34 @@ end
 
 def ensure_dir(path: String) -> Result[Void]
   case Dir.mkdir(path)
-    ok(_) -> ok()
-    error(e) if e.kind == "io.exists" -> ok()
+    ok(_) ->
+      return ok() if safe_directory?(path)
+      error("#{path} is not a real directory")
+    error(e) if e.kind == "io.exists" ->
+      return ok() if safe_directory?(path)
+      error("#{path} is not a real directory")
     error(e) -> error(e.message, kind: e.kind)
+  end
+end
+
+def safe_directory?(path: String) -> Bool
+  case File.lstat(path)
+    ok(info) if info.kind == "directory" -> true
+    _ -> false
+  end
+end
+
+def regular_file?(path: String) -> Bool
+  case File.lstat(path)
+    ok(info) if info.kind == "file" -> true
+    _ -> false
+  end
+end
+
+def symlink?(path: String) -> Bool
+  case File.lstat(path)
+    ok(info) -> info.kind == "link"
+    _ -> false
   end
 end
 
@@ -1007,11 +1099,15 @@ def evict(board: Board, session: String) -> Board
   return board if excess < 1
 
   jobs = board.jobs
+  awaiting = board.awaiting
   for record in completed.take(excess)
     jobs = without_record(jobs, key_of(session, record.id))
+    if not record.notified and not awaiting.any? { |r| r.session == session and r.id == record.id }
+      awaiting = awaiting.push(record)
+    end
   end
 
-  board.with(jobs: jobs)
+  board.with(jobs: jobs, awaiting: awaiting)
 end
 
 def without_record(jobs: Map[String, Record], key: String) -> Map[String, Record]

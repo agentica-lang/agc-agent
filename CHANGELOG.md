@@ -4,6 +4,7 @@
 
 - Finn refreshes the ChatGPT model list at server startup and every six hours. Use `/model refresh` to check for new models immediately without signing in again.
 
+- Background jobs: `bash` with `background: true` returns a job id at once and runs with no time limit (unless `timeout_ms` is given) in its own process group, its output in a file in the state folder; the new `job` tool lists the session's jobs, reads their output (from an offset, only the new part), waits for one (timing out leaves it running) and kills its whole process group. Completion notes survive a restart and are delivered once, including after a turn stops. Ephemeral subagents cannot start background jobs. Stopping the server stops its jobs; a restart lists unfinished jobs as lost with their output kept, and deleting a session removes its files. The `bash` description now gives the default timeout (2 minutes) beside the maximum (10).
 - The ChatGPT provider now requests the Codex 0.177.4 model catalog.
 
 - The signed-in `/webui` page is now the minimal app: session list and creation, a session's history, a composer that sends turns and disables while one runs, the live event stream (text and thinking deltas, tool blocks, errors, usage, stop reason), Stop for a running turn, and approval requests answered Approve/Deny over the existing approval route — all with the web cookie, all text rendered escaped. No settings, branch/tree, shell or compaction controls yet.

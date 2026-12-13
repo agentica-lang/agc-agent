@@ -1202,6 +1202,11 @@ def entry(
 
   system = assembled(prompt)
   builtins = builtins_of(options, context.root, prompt.catalog)
+  jobs = options.jobs
+  if header.parent.some? and not header.retained
+    jobs = none
+  end
+
   for warning in builtins.flat_map { |b| b.warnings }
     Logger.warning(warning)
   end
@@ -1219,7 +1224,7 @@ def entry(
       before: before_of(options, header),
       session: some(header.id),
       host: some(host_of(opened.registry, options, header)),
-      jobs: options.jobs,
+      jobs: jobs,
     ),
     builtins: builtins,
     keep_events: options.keep_events,
