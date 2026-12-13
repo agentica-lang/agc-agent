@@ -47,6 +47,7 @@ If the compat port is already taken the server does not start at all, and outsid
 | `POST /v1/server/stop` | stop the server, as `finn server stop` does |
 | `GET /v1/logs?lines=N` | the last N lines of the server log (default 50), the last 3 distinct warnings it logged since it started (a text that came again once, with `(×N)` after it), and how many distinct |
 | `GET /v1/providers` | the providers and their models |
+| `POST /v1/providers` | refresh the ChatGPT catalog and return the updated provider list |
 | `GET /v1/auth` | the logins: each provider, where its key comes from, and what a login asks for (`asks`: `key`, or `url` with the `base_url` of `local`) |
 | `PUT /v1/auth` | make an empty key file when there is none, so the first-start login is not offered again |
 | `POST /v1/auth/PROVIDER` | log in: `{"key": "..."}`, checked at the provider, then stored; `local` takes `{"base_url": "..."}`, checked with its `GET /models` |

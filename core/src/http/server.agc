@@ -188,6 +188,7 @@ def app(token: String, sessions: Sessions.Sessions, control: Control, host: Stri
     |> Bond.post(all, ->(conn) { reply(conn, 201, create(sessions, conn)) })
     |> Bond.get(all, ->(conn) { reply(conn, 200, list(sessions)) })
     |> Bond.get(Protocol.PROVIDERS_PATH, ->(conn) { reply(conn, 200, providers(sessions)) })
+    |> Bond.post(Protocol.PROVIDERS_PATH, ->(conn) { reply(conn, 200, refreshed_models(sessions)) })
     |> Bond.get(Protocol.AUTH_PATH, ->(conn) { reply(conn, 200, logins(sessions)) })
     |> Bond.delete(Protocol.AUTH_PATH, ->(conn) { reply(conn, 200, logout(sessions, none)) })
     |> Bond.put(Protocol.AUTH_PATH, ->(conn) { reply(conn, 200, skip(sessions)) })
@@ -585,6 +586,11 @@ end
 
 def providers(sessions: Sessions.Sessions) -> Result[String]
   ok(Protocol.encode_provider_list(Sessions.providers(sessions)))
+end
+
+def refreshed_models(sessions: Sessions.Sessions) -> Result[String]
+  try Logins.refresh_models(try holder(sessions))
+  providers(sessions)
 end
 
 def logins(sessions: Sessions.Sessions) -> Result[String]

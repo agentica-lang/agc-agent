@@ -3,12 +3,17 @@
 
 import HTTP from "std/http"
 import Protocol from "pkg/protocol/protocol"
+import Commands from "commands"
 
 CALL_TIMEOUT_MS = 10_000
 ## A login waits for the check of the key at the provider (at most 10 s on the server).
 LOGIN_TIMEOUT_MS = 20_000
 PROBE_TIMEOUT_MS = 2_000
 COMPACT_TIMEOUT_MS = 600_000
+## A model refresh waits for the server, which waits at most `MODELS_WAIT_MS` (100 s) for a place in the
+## refresh queue and the same again for the reply (`MODELS_WAIT_MS` in `core/src/providers/logins.agc`, one
+## fetch behind another): this stays above the two together.
+MODELS_TIMEOUT_MS = 210_000
 ## A reload waits up to 150 s for another one that runs, then reads the files.
 RELOAD_TIMEOUT_MS = 180_000
 ## A reconnect waits for the server to start and list its tools.
@@ -157,6 +162,18 @@ end
 
 def list_providers(server: Server) -> Result[Protocol.ProviderList]
   Protocol.decode_provider_list(try call(server, "GET", Protocol.PROVIDERS_PATH, ""))
+end
+
+def refresh_models(server: Server) -> Result[String]
+  body = try call_within(server, "POST", Protocol.PROVIDERS_PATH, "", MODELS_TIMEOUT_MS)
+  list = try Protocol.decode_provider_list(body)
+  for provider in list.providers
+    if provider.name == "chatgpt"
+      return ok("ChatGPT models: #{provider.models.map { |model| Commands.printable(model) }.join(", ")}")
+    end
+  end
+
+  error("ChatGPT is no longer signed in")
 end
 
 def list_commands(server: Server, id: String) -> Result[Protocol.CommandList]

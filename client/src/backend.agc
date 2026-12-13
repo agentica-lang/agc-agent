@@ -23,6 +23,7 @@ struct Backend
   fork: Fn[String, Optional[Int], Result[Protocol.Branched]]
   list_sessions: Fn[Result[Protocol.SessionList]]
   list_providers: Fn[Result[Protocol.ProviderList]]
+  refresh_models: Fn[Result[String]]
   list_profiles: Fn[String, Result[Protocol.ProfileList]]
   ## The MCP servers of the user and of the session's folder, and a new start of one by name.
   mcp: Fn[String, Result[Protocol.McpStatus]]
@@ -72,6 +73,7 @@ def http_backend(server: Http.Server) -> Backend
     fork: ->(id, entry) { Http.fork(server, id, entry) },
     list_sessions: -> { Http.list_sessions(server) },
     list_providers: -> { Http.list_providers(server) },
+    refresh_models: -> { Http.refresh_models(server) },
     list_profiles: ->(id) { Http.list_profiles(server, id) },
     mcp: ->(id) { Http.mcp_status(server, id) },
     mcp_reconnect: ->(id, name) { Http.mcp_reconnect(server, id, name) },
@@ -117,6 +119,7 @@ def unreachable_backend() -> Backend
     fork: ->(_id, _entry) { failed() },
     list_sessions: -> { failed() },
     list_providers: -> { failed() },
+    refresh_models: -> { failed() },
     list_profiles: ->(_id) { failed() },
     mcp: ->(_id) { failed() },
     mcp_reconnect: ->(_id, _name) { failed() },

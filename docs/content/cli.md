@@ -89,6 +89,7 @@ Type them in either client:
 | `/fork [N\|N+]` | a new session from before message N (or after its answer) |
 | `/clone` | a new session with this one's history |
 | `/export [--force] [PATH]` | write the session to a Markdown file ([Sessions](sessions.md#export)) |
+| `/model refresh` | fetch the latest ChatGPT models and list them without changing the session |
 | `/model [PROVIDER/]NAME` | change the model (and provider) from the next turn on; alone, pick or show it |
 | `/thinking [low\|medium\|high\|default]` | show or change the thinking level |
 | `/confine [on\|off]` | keep the file tools in the session folder, or let them reach any path; alone: show it |

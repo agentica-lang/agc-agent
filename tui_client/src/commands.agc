@@ -347,8 +347,19 @@ end
 # `/model NAME` changes the model.
 def model_command(app: State.Model, given: Optional[String]) -> State.Model
   case given
+    some("refresh") ->
+      backend = app.backend
+      cmd = TUI.Cmd.Run(-> { State.Msg.Note(refreshed_models(backend)) })
+      State.noted(State.effect(app, cmd), "refreshing ChatGPT models")
     some(text) -> State.tried(app, model_changed(app, text))
     none -> State.tried(app, model_picking(app))
+  end
+end
+
+def refreshed_models(backend: Client.Backend) -> String
+  case backend.refresh_models.call()
+    ok(text) -> text
+    error(e) -> "could not refresh ChatGPT models: #{e.message}"
   end
 end
 

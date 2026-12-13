@@ -15,6 +15,12 @@ import Providers from "providers"
 import Logger from "std/logger"
 
 CALL_MS = 5000
+MODELS_INTERVAL_MS = 21_600_000
+# The one model worker runs a fetch at a time, and one fetch is at most three calls of 15 s (listed, a token
+# refresh after a 401, listed again): a manual refresh may wait behind the fetch in flight and then run its
+# own, and a second one behind that fetch as well. The send (`refresh_models`) and the reply wait each cover
+# two fetches, and the client timeout stays above the two together (`MODELS_TIMEOUT_MS` in client/src/http.agc).
+MODELS_WAIT_MS = 100_000
 ## The check of a key at a login waits at most this long.
 CHECK_MS = 10_000
 FROM_ENV = "env"
@@ -87,6 +93,8 @@ end
 
 struct Holder
   ref: Actor.Ref[State, Msg]
+  refresh: Channel[Channel[Result[Void]]]
+  worker: Optional[Task[Void]]
 end
 
 ## The providers of the config file read again: the ones a key logs in to, and how to build every provider with them.
@@ -110,11 +118,30 @@ def start(providers: Map[String, Providers.Provider], setup: Optional[Setup]) ->
     State(providers: providers, setup: setup, stored: stored, choice: setup.map { |s| s.choice }.unwrap_or(none))
   }
 
-  Holder(ref: Actor.start(Actor.Behaviour(init: init, handle: &handle)))
+  ref = Actor.start(Actor.Behaviour(init: init, handle: &handle))
+  refresh: Channel[Channel[Result[Void]]] = Channel.new(1)
+  login = setup.map { |s| s.chatgpt }.unwrap_or(none)
+  active = providers.has_key?(Chatgpt.NAME)
+  worker = login.map do |entry| Task.spawn(-> { model_worker(ref.address, entry, refresh, active) }) end
+
+  Holder(ref: ref, refresh: refresh, worker: worker)
 end
 
 def stop(holder: Holder) -> Void
+  for task in option_list(holder.worker)
+    Task.cancel(task)
+  end
+
   _ = Actor.stop(holder.ref, CALL_MS)
+end
+
+def refresh_models(holder: Holder) -> Result[Void]
+  return error("this server has no ChatGPT login", kind: Protocol.KIND_INVALID) if holder.worker.none?
+
+  reply: Channel[Result[Void]] = Channel.new(1)
+  try holder.refresh.send(reply, MODELS_WAIT_MS)
+  result = try reply.recv(MODELS_WAIT_MS)
+  refused_as(result, Protocol.KIND_LOGIN_REJECTED)
 end
 
 ## The providers the server offers now, and the base URL `local` uses now.
@@ -314,6 +341,7 @@ end
 
 enum Msg
   Now(Actor.Reply[State])
+  ModelsUpdated(Actor.Reply[Result[Void]])
   Store(String, String, Actor.Reply[Result[Status]])
   StoreUrl(String, String, Actor.Reply[Result[Status]])
   Remove(Optional[String], Actor.Reply[Result[Void]])
@@ -361,8 +389,55 @@ def plain_char?(code: Int) -> Bool
   not Protocol.BIDI.include?(code)
 end
 
+def model_worker(
+  address: Address[Msg],
+  login: Chatgpt.Login,
+  refresh: Channel[Channel[Result[Void]]],
+  active: Bool,
+) -> Void
+  if active
+    _ = fetch_models_logged(address, login)
+  end
+
+  while true
+    case refresh.recv(MODELS_INTERVAL_MS)
+      ok(reply) -> _ = reply.send(fetch_models(address, login), 0)
+      error(_) -> _ = fetch_models_logged(address, login)
+    end
+  end
+end
+
+# A refresh nobody asked for has no caller to show its failure to, so it is logged. The expected failure of a
+# server with no login file is not: a six-hourly tick there must not warn.
+def fetch_models_logged(address: Address[Msg], login: Chatgpt.Login) -> Result[Void]
+  result = fetch_models(address, login)
+  case result
+    error(e) if File.lstat(login.path).ok? -> Logger.warning("the ChatGPT models were not refreshed: #{e.message}")
+    _ -> nil
+  end
+
+  result
+end
+
+def fetch_models(address: Address[Msg], login: Chatgpt.Login) -> Result[Void]
+  try Chatgpt.refresh_models(login)
+  result: Result[Result[Void]] = Actor.call(address, CALL_MS) do |reply| Msg.ModelsUpdated(reply) end
+  inner = try result
+  inner
+end
+
+def models_updated(state: State) -> Result[State]
+  setup = try usable(state)
+  providers = try setup.rebuild.call(state.stored.keys, state.stored.urls)
+  ok(state.with(providers: providers))
+end
+
 def handle(state: State, msg: Msg) -> Actor.Step[State]
   case msg
+    Msg.ModelsUpdated(reply) ->
+      changed = models_updated(state)
+      Actor.reply(reply, done(changed))
+      Actor.continue(changed.unwrap_or(state))
     Msg.Now(reply) ->
       Actor.reply(reply, state)
       Actor.continue(state)
