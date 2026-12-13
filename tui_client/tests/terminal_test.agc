@@ -135,7 +135,10 @@ def test_long_jobs_leave_the_cursor_on_the_prompt() -> Result[Void]
   frame = Views.framed(model)
   try Test.eq(frame.activity, [" ◉ 2 jobs · j1 界界界… · +1 more"])
   at = App.terminal_cursor(model).unwrap!
-  Test.eq(Screen.hit(frame, at.x, at.y), Screen.Hit.Prompt(at.x, 0))
+  try Test.eq(Screen.hit(frame, at.x, at.y), Screen.Hit.Prompt(at.x, 0))
+  reply = Protocol.Message(role: Protocol.Role.Assistant, text: "done")
+  short = model.with(height: 6, entries: Transcript.from_history([reply]))
+  Test.eq(Views.framed(short).transcript.size, 1)
 end
 
 def approval() -> Protocol.ApprovalRequested

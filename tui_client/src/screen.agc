@@ -134,6 +134,8 @@ def frame(width: Int, height: Int, lines: List[Transcript.Line], scroll: Int, pa
   if parts.cover.some?
     # Keep the panel title and a body row visible, especially a job-kill confirmation.
     room = [available - 2, 0].max.unwrap!
+  elsif not lines.empty? and not parts.activity.empty?
+    room = [available - 1, 0].max.unwrap!
   end
 
   activity = parts.activity.take(room)
