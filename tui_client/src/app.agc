@@ -195,7 +195,12 @@ end
 ## The mouse off when the config of the server says so, and the clipboard it asks for.
 def configured(app: State.Model) -> State.Model
   wanted = app.backend.display.call()
-  set = Commands.with_keys(app, wanted.keys).with(clipboard: wanted.clipboard, statusline: wanted.statusline)
+  set = Commands.with_keys(app, wanted.keys).with(
+    clipboard: wanted.clipboard,
+    clipboard_known: wanted.clipboard_known,
+    statusline: wanted.statusline,
+  )
+
   set = Status.tick(set)
   for warning in set.keys.warnings
     set = State.noted(set, warning)
@@ -238,6 +243,12 @@ end
 
 def update(model: State.Model, msg: State.Msg) -> TUI.Step[State.Model, State.Msg]
   app = Sides.fit(handled(model.with(now: Time.monotonic_ms, clock_s: Time.now_ms / 1000), msg))
+  if model.device_serial != app.device_serial or app.exit.some? or app.failure.some?
+    for pending in State.option_list(model.copying_code)
+      pending.close
+    end
+  end
+
   if app.serving != model.serving or app.opened != model.opened
     app = Status.tick(app.with(status_segments: [], reading_status: false, status_gone: false))
   end
@@ -267,6 +278,10 @@ end
 
 def view(model: State.Model) -> TUI.Node
   under = screen(model)
+  for device in State.option_list(model.device)
+    return Views.device_dialog(model, device, under)
+  end
+
   case model.popup
     some(popup) -> Screen.popup(under, popup.title, popup.lines, model.screen_width, model.height, model.theme)
     none -> under
@@ -372,6 +387,7 @@ def handled(app: State.Model, msg: State.Msg) -> State.Model
     State.Msg.Leveled(result) -> Level.level_reply(app, result)
     State.Msg.Moved(result) -> Commands.moved(app, result)
     State.Msg.LoggedIn(name, result) -> Logins.logged_in(app, name, result)
+    State.Msg.DeviceCopied(serial, note) -> Logins.device_copied(app, serial, note)
     State.Msg.DeviceStarted(name, serial, result) -> Logins.device_started(app, name, serial, result)
     State.Msg.DevicePolled(name, serial, result) -> Logins.device_polled(app, name, serial, result)
     State.Msg.Rechecked(generation, result) if generation == app.generation -> Session.rechecked(app, result)

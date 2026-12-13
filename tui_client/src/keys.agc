@@ -27,6 +27,7 @@ import Turn from "turn"
 import Views from "views"
 
 def on_key(model: State.Model, event: TUI.Event) -> State.Model
+  return Logins.on_device_key(model, event) if model.device.some? and not State.ctrl_c?(event)
   return Popup.on_key(model, event) if model.popup.some? and not State.ctrl_c?(event)
   return McpPanel.on_key(model, event) if model.mcp.some? and not State.ctrl_c?(event)
   return AgentsPanel.on_key(model, event) if model.agents_panel.some? and not State.ctrl_c?(event)
@@ -67,8 +68,6 @@ def keyed(app: State.Model, event: TUI.Event) -> State.Model
   for name in State.option_list(app.key_for)
     return Logins.on_secret_key(app, name, event) if not State.ctrl_c?(event)
   end
-
-  return Logins.on_device_key(app, event) if app.device.some? and not State.ctrl_c?(event)
 
   event = Keymap.translated(app.keys, event)
 

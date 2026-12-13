@@ -3,13 +3,17 @@
 import Client from "pkg/client/client"
 import Protocol from "pkg/protocol/protocol"
 import TUI from "pkg/tui/tui"
+import Clipboard from "clipboard"
+import Tty from "terminal"
 import Picker from "picker"
 import Prompt from "prompt"
 import State from "state"
 
 ## `finn login`: the login picker on its own, until a login ends or it is closed.
 def login_only(model: State.Model, provider: Optional[String]) -> Result[State.Model]
-  app = State.effect(model.with(login_only: true), State.listen(model.signals))
+  display = model.backend.display.call()
+  only = model.with(login_only: true, clipboard: display.clipboard, clipboard_known: display.clipboard_known)
+  app = State.effect(only, State.listen(model.signals))
   list = try app.backend.list_logins.call()
   for name in State.option_list(provider)
     return ok(named_login(app, list.providers, name))
@@ -73,14 +77,24 @@ def on_secret_key(app: State.Model, name: String, event: TUI.Event) -> State.Mod
   end
 end
 
-## While a device login waits, Esc stops waiting for it; other keys do nothing.
+## Only the dialog has the keyboard while a device login waits.
 def on_device_key(app: State.Model, event: TUI.Event) -> State.Model
   case event
     TUI.Event.Key(TUI.Key.Escape, _) ->
-      stopped = app.with(device: none, device_serial: app.device_serial + 1)
-      login_cancelled(State.noted(stopped, "the login of #{app.device_for} is cancelled"))
+      stopped = device_stopped(app)
+      note = "stopped waiting for #{app.device_for}; the server may still finish signing in"
+      return stopped.with(exit: some(0), line: some("finn: #{note}")) if app.login_only
+
+      login_closed(State.noted(stopped, note))
+    TUI.Event.Char("c", mods) if not mods.ctrl and not mods.alt and app.copying_code.none? -> copy_code(app)
     _ -> app
   end
+end
+
+def device_copied(app: State.Model, serial: Int, note: String) -> State.Model
+  return app if app.device.none? or serial != app.device_serial
+
+  app.with(device_copy: note, copying_code: none)
 end
 
 ## The device login started: the user opens its URL and types its code, while the server waits; the app asks where
@@ -90,12 +104,7 @@ def device_started(app: State.Model, name: String, serial: Int, result: Result[P
 
   case result
     ok(device) ->
-      minutes = device.expires_in / 60
-      shown = State.noted(
-        app.with(device: some(device), device_for: name),
-        "open #{device.url} and enter the code #{device.user_code} (within #{minutes} min): Esc cancels",
-      )
-
+      shown = app.with(device: some(device), device_for: name, device_copy: "")
       State.effect(shown, poll(app, name, serial))
     error(e) -> ended(State.noted(app, "error: #{e.message}"), false)
   end
@@ -104,15 +113,17 @@ end
 def device_polled(app: State.Model, name: String, serial: Int, result: Result[Protocol.DeviceState]) -> State.Model
   return app if serial != app.device_serial or app.device.none?
 
-  stopped = app.with(device: none, device_serial: serial + 1)
+  code = app.device.unwrap!.user_code
+  stopped = device_stopped(app)
   case result
     ok(state) if state.state == Protocol.DEVICE_WAITING -> State.effect(app, poll(app, name, serial))
     ok(state) if state.state == Protocol.DEVICE_DONE ->
       ended(lined(moved(stopped, name, "#{name} is set up", state.made_default), name, state.made_default), true)
     ok(state) if state.state == Protocol.DEVICE_FAILED ->
-      ended(State.noted(stopped, "error: the login of #{name} failed: #{state.message}"), false)
+      reason = state.message.replace(code, "[redacted]")
+      ended(State.noted(stopped, "error: the login of #{name} failed: #{reason}"), false)
     ok(_) -> ended(State.noted(stopped, "error: the login of #{name} is no longer waited for"), false)
-    error(e) -> ended(State.noted(stopped, "error: #{e.message}"), false)
+    error(e) -> ended(State.noted(stopped, "error: #{e.message.replace(code, "[redacted]")}"), false)
   end
 end
 
@@ -274,6 +285,46 @@ def named_login(app: State.Model, logins: List[Protocol.LoginStatus], name: Stri
   end
 
   asking(app, name)
+end
+
+def device_stopped(app: State.Model) -> State.Model
+  app.with(device: none, device_serial: app.device_serial + 1, device_copy: "", copying_code: none)
+end
+
+# Neither the code nor a program's output belongs in the transcript or the reply.
+def copy_code(app: State.Model) -> State.Model
+  return app.with(device_copy: "Copy unavailable; type the code instead") if not app.clipboard_known
+
+  code = app.device.unwrap!.user_code
+  serial = app.device_serial
+  run = app.run
+  case Clipboard.choose(app.clipboard, app.host)
+    none ->
+      app.write.call(Tty.osc52(code))
+      app.with(device_copy: "Sent via OSC 52; copy unconfirmed")
+    some(method) ->
+      pending: Channel[Bool] = Channel.new(1)
+      State.effect(
+        app.with(copying_code: some(pending), device_copy: "Copying…"),
+        TUI.Cmd.Run(
+          -> {
+            # Once the provider starts, the clipboard write cannot be recalled.
+            return State.Msg.DeviceCopied(serial, "") if pending.closed?
+
+            result = run.call(method.argv, Clipboard.input(method, code))
+            checked = Clipboard.checked(run, method, result)
+            note = case result
+              error(_) -> "Copy failed; enter the code manually"
+              ok(_) if Clipboard.buffer_only?(method, checked) -> "tmux buffer only; copy unconfirmed"
+              ok(_) if method.name == "tmux" -> "tmux buffer set; copy unconfirmed"
+              ok(_) -> "Code copied"
+            end
+
+            State.Msg.DeviceCopied(serial, note)
+          },
+        ),
+      )
+  end
 end
 
 # A new device login drops the polls of one that still waits.

@@ -393,6 +393,7 @@ def test_the_display_is_read_from_the_server_status() -> Result[Void]
   a = try asked(status.with(mouse: some(false), clipboard: some(setting), statusline: some(layout)))
   b = try asked(status)
   try Test.eq([a.mouse, b.mouse], [false, true])
+  try Test.eq([a.clipboard_known, b.clipboard_known, Http.unset().clipboard_known], [true, false, false])
   try Test.eq(a.clipboard, setting)
   try Test.eq(b.clipboard, Protocol.ClipboardSetting())
   try Test.eq([a.statusline, b.statusline], [some(layout), none])

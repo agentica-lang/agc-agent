@@ -158,6 +158,7 @@ def fresh(app: State.Model) -> State.Model
     stream: app.stream,
     feed: app.feed,
     generation: app.generation,
+    device_serial: app.device_serial + 1,
     now: app.now,
     clock_s: app.clock_s,
     effects: app.effects,
@@ -166,6 +167,7 @@ def fresh(app: State.Model) -> State.Model
     custom_dir: app.custom_dir,
     host: app.host,
     clipboard: app.clipboard,
+    clipboard_known: app.clipboard_known,
     statusline: app.statusline,
     run: app.run,
   )

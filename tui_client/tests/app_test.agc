@@ -6,6 +6,7 @@ import Approvals from "../src/approvals"
 import Args from "../src/args"
 import Editor from "../src/editor"
 import Input from "../src/input"
+import Logins from "../src/logins"
 import Picker from "../src/picker"
 import Prompt from "../src/prompt"
 import Rate from "../src/rate"
@@ -2039,7 +2040,7 @@ def test_a_device_login_shows_its_code_polls_and_esc_cancels() -> Result[Void]
   )
 
   list = Protocol.LoginList(providers: [chatgpt], first: false)
-  device = Protocol.DeviceLogin(user_code: "ABCD-1234", url: "https://auth.example/device", expires_in: 900)
+  device = Protocol.DeviceLogin(user_code: "AbCd-1234", url: "https://auth.example/device", expires_in: 900)
   waiting = Protocol.DeviceState(state: Protocol.DEVICE_WAITING, message: "")
   done = Protocol.DeviceState(state: Protocol.DEVICE_DONE, message: "")
   picking = model_of(80, 12).with(picker: some(Picker.logins(list)))
@@ -2049,11 +2050,12 @@ def test_a_device_login_shows_its_code_polls_and_esc_cancels() -> Result[Void]
   serial = started.model.device_serial
   shown = App.update(started.model, App.Msg.DeviceStarted("chatgpt", serial, ok(device)))
   try Test.eq(shown.cmds.size, 1)
-  try Test.assert(
-    rows(shown.model).any? { |row| row.include?("enter ABCD-1234 at https://auth.example/device") },
-    "code",
-  )
+  dialog = rows(shown.model).join(" ")
+  for label in [device.user_code, device.url, "c Copy code", "Esc stop waiting"]
+    try Test.assert(dialog.include?(label), label)
+  end
 
+  try Test.eq(shown.model.entries.any? { |e| e.text.include?(device.user_code) }, false)
   polled = App.update(shown.model, App.Msg.DevicePolled("chatgpt", serial, ok(waiting)))
   try Test.eq([polled.model.device.some?, polled.cmds.size == 1], [true, true])
   typed = App.update(polled.model, App.Msg.Key(TUI.Event.Char("x", TUI.Mods()))).model
@@ -2067,6 +2069,7 @@ def test_a_device_login_shows_its_code_polls_and_esc_cancels() -> Result[Void]
   shown_again = App.update(only, App.Msg.DeviceStarted("chatgpt", again, ok(device))).model
   ended = App.update(shown_again, App.Msg.DevicePolled("chatgpt", again, ok(done))).model
   try Test.eq(ended.exit, some(0))
+  try Test.eq(ended.device.none?, true)
   failed = App.update(
     shown_again,
     App.Msg.DevicePolled("chatgpt", again, ok(Protocol.DeviceState(state: Protocol.DEVICE_FAILED, message: "denied"))),
@@ -2077,6 +2080,140 @@ def test_a_device_login_shows_its_code_polls_and_esc_cancels() -> Result[Void]
     failed.entries.any? { |e| e.text.include?("the login of chatgpt failed: denied") },
     "the failure is said",
   )
+end
+
+def test_standalone_login_uses_the_server_clipboard_and_skips_closed_requests() -> Result[Void]
+  provider = Protocol.LoginStatus(
+    name: "chatgpt",
+    label: "ChatGPT",
+    key_env: "",
+    from: "",
+    coming: false,
+    asks: Protocol.ASKS_DEVICE,
+  )
+
+  device = Protocol.DeviceLogin(user_code: "MiX-12", url: "https://auth.example/device", expires_in: 900)
+  setting = Protocol.ClipboardSetting(provider: "command", command: ["fake-copy", "--stdin"])
+  base = model_of(80, 12)
+  backend = base.backend.with(
+    list_logins: -> { ok(Protocol.LoginList(providers: [provider], first: false)) },
+    device_start: ->(_name: String) { ok(device) },
+    display: -> { Client.Display(mouse: true, clipboard: setting) },
+  )
+
+  calls: Channel[String] = Channel.new(4)
+  seeded = base.with(
+    backend: backend,
+    write: ->(text: String) { _ = calls.send(text, 0) },
+    run: ->(argv: List[String], input: Bytes) {
+      _ = calls.send("#{argv.join(" ")}:#{String.from_bytes(input).unwrap!}", 0)
+      ok("")
+    },
+  )
+
+  start = try Logins.login_only(seeded, some("chatgpt"))
+  shown = App.update(start.with(effects: []), run(start.effects.last)[0]).model
+  copying = App.update(shown, key_char("c"))
+  try Test.eq(copying.cmds.size, 1)
+  done = App.update(copying.model, run(copying.cmds[0])[0]).model
+  try Test.eq(calls.recv(0), ok("fake-copy --stdin:MiX-12"))
+  try Test.assert(rows(done).join(" ").include?("Code copied"), "command succeeded")
+  queued = App.update(done, key_char("c"))
+  stopped = App.update(queued.model, escape()).model
+  try Test.assert(stopped.line.unwrap_or("").include?("stopped waiting"), "local stop only")
+  _ = run(queued.cmds[0])
+  try Test.error?(calls.recv(0))
+  expiring = App.update(done, key_char("c"))
+  expired = Protocol.DeviceState(state: Protocol.DEVICE_FAILED, message: "expired")
+  _ = App.update(expiring.model, App.Msg.DevicePolled("chatgpt", done.device_serial, ok(expired)))
+  _ = run(expiring.cmds[0])
+  try Test.error?(calls.recv(0))
+  missing = backend.with(display: base.backend.display)
+  fallback = try Logins.login_only(seeded.with(backend: missing), some("chatgpt"))
+  waiting = App.update(fallback.with(effects: []), run(fallback.effects.last)[0]).model
+  unavailable = App.update(waiting, key_char("c"))
+  try Test.eq(unavailable.cmds.size, 0)
+  try Test.assert(rows(unavailable.model).join(" ").include?("Copy unavailable"), "no automatic fallback")
+  Test.error?(calls.recv(0))
+end
+
+def test_device_copy_feedback_keeps_the_code_visible_at_46_by_7() -> Result[Void]
+  device = Protocol.DeviceLogin(user_code: "AbCd-1234", url: "https://auth.example/device", expires_in: 900)
+  base = model_of(46, 7).with(
+    clipboard: Protocol.ClipboardSetting(provider: "osc52"),
+    write: ->(_text: String) { nil },
+  )
+
+  shown = App.update(base, App.Msg.DeviceStarted("chatgpt", base.device_serial, ok(device))).model
+  for known in [false, true]
+    copied = App.update(shown.with(clipboard_known: known), key_char("c")).model
+    screen = rows(copied).join(" ")
+    for label in [device.user_code, device.url, "c Copy code", "Esc stop waiting"]
+      try Test.assert(screen.include?(label), label)
+    end
+
+    if known
+      try Test.assert(screen.include?("OSC 52") and screen.include?("unconfirmed"), "terminal copy")
+    else
+      try Test.assert(screen.include?("Copy unavailable"), "manual entry")
+    end
+  end
+
+  ok()
+end
+
+def test_device_copy_preserves_the_draft_and_ignores_late_results() -> Result[Void]
+  device = Protocol.DeviceLogin(user_code: "AbCd-1234", url: "https://auth.example/device", expires_in: 900)
+  serial = 1
+  start = model_of(80, 12).with(device_serial: serial)
+  shown = App.update(start, App.Msg.DeviceStarted("chatgpt", serial, ok(device)))
+  draft = shown.model.with(
+    prompt: "draft",
+    clipboard: Protocol.ClipboardSetting(provider: "tmux"),
+    run: ->(argv: List[String], input: Bytes) {
+      return ok("clipboard") if argv[1] == "display"
+      return ok("") if argv == ["tmux", "load-buffer", "-w", "-"] and input == "AbCd-1234".bytes
+
+      error("wrong copy")
+    },
+  )
+
+  copying = App.update(draft, key_char("c"))
+  try Test.eq(copying.cmds.size, 1)
+  try Test.eq(App.update(copying.model, key_char("c")).cmds.size, 0)
+  waiting = Protocol.DeviceState(state: Protocol.DEVICE_WAITING, message: "")
+  polling = App.update(copying.model, App.Msg.DevicePolled("chatgpt", serial, ok(waiting)))
+  try Test.eq(polling.cmds.size, 1)
+  reply = run(copying.cmds[0])[0]
+  copied = App.update(polling.model, reply).model
+  try Test.assert(rows(copied).join(" ").include?("tmux buffer set; copy unconfirmed"), "tmux cannot confirm")
+  try Test.eq(copied.prompt, "draft")
+  broken = copied.with(run: ->(_argv: List[String], _input: Bytes) { error("unavailable") })
+  retry = App.update(broken, key_char("c"))
+  manual = App.update(retry.model, run(retry.cmds[0])[0]).model
+  for height in [5, 6, 12]
+    screen = rows(manual.with(height: height)).join(" ")
+    for label in [device.user_code, device.url, "Copy failed", "c Copy code", "Esc stop waiting"]
+      try Test.assert(screen.include?(label), "#{height} rows: #{label}")
+    end
+  end
+
+  try Test.assert(rows(manual.with(height: 4)).join(" ").include?("Resize"), "not enough room for login")
+  try Test.eq(manual.entries, shown.model.entries)
+  expired = Protocol.DeviceState(state: Protocol.DEVICE_FAILED, message: "#{device.user_code} expired")
+  closed = App.update(manual, App.Msg.DevicePolled("chatgpt", serial, ok(expired))).model
+  late_copy = App.update(closed, reply).model
+  try Test.eq(late_copy.prompt, "draft")
+  try Test.eq(App.update(late_copy, key_char("c")).cmds.size, 0)
+  for label in [device.user_code, "Copy code", "Code copied"]
+    try Test.eq(rows(late_copy).join(" ").include?(label), false)
+  end
+
+  next = Session.fresh(closed)
+  restarted = next.with(device_serial: next.device_serial + 1)
+  reopened = App.update(restarted, App.Msg.DeviceStarted("chatgpt", restarted.device_serial, ok(device))).model
+  stale = App.update(reopened, reply).model
+  Test.eq(rows(stale).join(" ").include?("tmux buffer set"), false)
 end
 
 def test_child_tool_calls_are_dropped_from_the_main_transcript() -> Result[Void]

@@ -104,7 +104,11 @@ Finn asks for the prompt cache on every request. `FINN_API=anthropic` (`finn ser
 finn login chatgpt      # or /login chatgpt in finn
 ```
 
-Finn shows a URL and a code. Open the URL, sign in, and enter the code within 15 minutes; Esc stops waiting. Finn then lists the models of your plan and keeps the tokens in `chatgpt.json` in the state folder (`~/.local/state/finn`), mode 0600, apart from `auth.json`. The first of the list is the default model. An expired token is refreshed when a call gets a 401, once for all sessions at a time. `finn logout chatgpt` removes the file.
+Finn opens a dialog with a URL and a code. Open the URL and sign in. Press `c` in Finn to copy just the code, then paste it in the browser within 15 minutes. Finn uses your configured clipboard. Delivery through tmux or OSC 52 cannot be confirmed. If copying is unavailable or pasting fails, type the displayed code instead.
+
+`Esc` closes the dialog and stops this client from waiting. It does not cancel authorization on the server or undo a clipboard write already in progress. If you complete authorization in the browser, the server can still save the login.
+
+After sign-in, Finn lists the models of your plan and keeps the tokens in `chatgpt.json` in the state folder (`~/.local/state/finn`), mode 0600, apart from `auth.json`. The first of the list is the default model. An expired token is refreshed when a call gets a 401, once for all sessions at a time. `finn logout chatgpt` removes the file.
 
 Finn refreshes the ChatGPT model list in the background when the server starts and every six hours. It uses the current Codex client version on every request. Run `/model refresh` to fetch and display the list immediately without signing in again or switching models.
 
