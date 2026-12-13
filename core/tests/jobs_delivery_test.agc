@@ -221,6 +221,7 @@ def busy_done(s: BusySetup) -> Result[Void]
     end
 
     _ = handle.list.call("s-jobtest")
+    Task.sleep(10)
   end
 
   Jobs.stop(s.ref)
@@ -347,5 +348,55 @@ def kind_of[T](result: Result[T]) -> String
   case result
     ok(_) -> "ok"
     error(e) -> e.kind
+  end
+end
+
+# A delivery refused as unavailable is retried only a bounded number of times in the pending queue (the
+# watcher's three tries, then `UNAVAILABLE_TRIES` rounds), then dropped like a permanent refusal: no further
+# attempt comes within 300 ms.
+def test_a_delivery_refused_as_unavailable_is_dropped_after_bounded_retries() -> Result[Void]
+  attempts: Channel[Int] = Channel.new(16)
+  s = try busy_setup(attempts, 0, Protocol.KIND_SESSION_UNAVAILABLE)
+  started = Tools.run(s.ctx, "bash", JSON.parse("{\"command\": \"echo done\", \"background\": true}").unwrap!)
+  try Test.assert(not started.is_error, started.text)
+
+  for expected in 1..8
+    try Test.eq(attempts.recv(5000), ok(expected))
+  end
+
+  ninth: Result[Int] = attempts.recv(300)
+  try Test.assert(not ninth.ok?, "the note kept being retried after bounded unavailable refusals")
+  busy_done(s)
+end
+
+# A copied session starts with no job receipts from the original: its own first job (`job-1` again, ids are
+# per session) finishes and its note starts a turn in the copy, instead of being deduped as already received.
+def test_a_copied_session_delivers_its_own_first_job_note() -> Result[Void]
+  replies = ["bg_bash.sse", "text.sse", "text.sse", "bg_bash.sse", "text.sse", "text.sse"]
+  H.using(H.Setup(replies: replies, approvals: false)) do |h|
+    session = try H.new_session(h)
+    sub = try H.subscribe(h, session)
+    _ = try H.send(h, session, "Run it in the background.")
+    sub = try H.until(sub, Protocol.EventKind.TurnFinished)
+    try File.write_text("#{h.work}/go", "")
+    sub = try H.until(sub, Protocol.EventKind.TurnStarted)
+    sub = try H.until(sub, Protocol.EventKind.TurnFinished)
+    H.close(sub)
+    _ = Path.remove("#{h.work}/go")
+
+    copy = try Protocol.decode_branched((try H.post(h, Protocol.fork_path(session), "{}")).text)
+    # Subscribe from the copy's last event: its replayed history holds the original's turn events.
+    b = try H.subscribe(h, copy.id, some((try H.session(h, copy.id)).last_event_id))
+    _ = try H.send(h, copy.id, "Run it in the background.")
+    b = try H.until(b, Protocol.EventKind.TurnFinished)
+    try File.write_text("#{h.work}/go", "")
+    b = try H.until(b, Protocol.EventKind.TurnStarted)
+    try Test.eq(started_sources(b.seen).last, "job:job-1")
+    b = try H.until(b, Protocol.EventKind.TurnFinished)
+    H.close(b)
+    texts = H.said((try H.session(h, copy.id)).history).map { |m| m.text }
+    noted = texts.any? { |t| t.include?("[background job job-1 finished]") and t.include?("landed") }
+    try Test.assert(noted, "no job note in the copy's history: #{texts.inspect}")
+    ok()
   end
 end

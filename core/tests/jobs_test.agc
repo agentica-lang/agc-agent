@@ -725,6 +725,41 @@ def test_a_kill_during_the_cleanup_grace_is_not_a_kill() -> Result[Void]
   done(s)
 end
 
+# A kill that lands after the leader exited (the watcher is in its cleanup grace, signalled by the
+# grandchild's TERM trap writing its file, so the handle can no longer signal the group) still gets the
+# surviving grandchild through the captured pid: it is gone right after the kill returns, inside the grace
+# the watcher still owes. `probe_now` asks at once (no settling sleep), a few times for the reap to land.
+def test_a_kill_after_the_leader_exited_still_gets_the_group() -> Result[Void]
+  s = try setup()
+  command = (
+    "(trap 'echo termed > termed.txt' TERM; echo $BASHPID > grandchild.pid; while true; do sleep 0.01; done) & " +
+    "while [ ! -f go ]; do sleep 0.01; done; exit 0"
+  )
+
+  started = run(s, "bash", "{\"command\": #{JSON.encode(command)}, \"background\": true}")
+  try Test.assert(not started.is_error, started.text)
+  grandchild = try pid_in("#{s.root}/grandchild.pid")
+
+  try File.write_text("#{s.root}/go", "")
+  _ = try until_file("#{s.root}/termed.txt")
+  _ = run(s, "job", "{\"action\": \"kill\", \"id\": \"job-1\"}")
+  alive = true
+  for _try in 1..20
+    alive = try probe_now(grandchild) == 0
+    break if not alive
+  end
+
+  try Test.assert(not alive, "the grandchild survived a kill after its leader exited")
+  waited = run(s, "job", "{\"action\": \"wait\", \"id\": \"job-1\", \"timeout_ms\": 5000}")
+  try Test.assert(waited.text.include?("(exit 0)"), waited.text)
+  done(s)
+end
+
+def probe_now(pid: Int) -> Result[Int]
+  process = try Process.spawn("sh", ["-c", "kill -0 #{pid}"])
+  Process.wait(process, 5000)
+end
+
 def started_source(seen: List[H.Seen]) -> String
   sources: List[String] = []
   for one in seen

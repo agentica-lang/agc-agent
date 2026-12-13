@@ -106,7 +106,9 @@ struct Saved
   ## record replaces the list whole: a branch writes one atomically with its own record, so the waiting wakes
   ## stay with the session and not with the branch history.
   parked: List[Parked] = []
-  ## Job wakes queued into an unfinished turn and not yet written as delivered.
+  ## Job wakes queued into an unfinished turn and not yet written as delivered. A `parked` or `parked_set`
+  ## record supersedes the matching pending wake, and a user record takes the pending wakes it lists in its
+  ## `pending` field (the wakes a `next_turn` turn took from its queue) or with its own `source`.
   pending: List[Parked] = []
   ## Job wakes accepted, including those written as delivered or as a turn's first message.
   job_receipts: List[String] = []
@@ -259,6 +261,7 @@ def append_user(
   shells: Bool = false,
   source: Optional[String] = none,
   parked: List[Parked] = [],
+  pending_taken: List[Parked] = [],
 ) -> Result[Void]
   fields = {"type": JSON.from("user"), "text": JSON.from(text)}
   if typed != "" and typed != text
@@ -275,6 +278,10 @@ def append_user(
 
   if not parked.empty?
     fields = fields.put("parked", JSON.array(parked.map { |p| encode_parked(p) }))
+  end
+
+  if not pending_taken.empty?
+    fields = fields.put("pending", JSON.array(pending_taken.map { |p| encode_parked(p) }))
   end
 
   append(file, with_marks(fields, marks))
@@ -420,7 +427,9 @@ end
 
 ## A new session file of `header` (0600) with the records of the branch that ends at `leaf`. Waiting wakes stay
 ## with the original session: `parked`, `parked_set` and `pending` records are left out, so the copy starts with
-## none. A copy that fails is removed.
+## none, and a job `source` on a kept `user`/`queued` record (or in its wake lists) is dropped with them: job
+## ids are per session, so a receipt rebuilt from it would swallow the copy's own first job note. A copy that
+## fails is removed.
 def copy(file: Ref, dir: String, header: Header, leaf: Int) -> Result[Ref]
   entries = try read_entries(file)
   return error("no entry #{leaf}", kind: Protocol.KIND_INVALID) if not entry?(entries, leaf)
@@ -430,7 +439,7 @@ def copy(file: Ref, dir: String, header: Header, leaf: Int) -> Result[Ref]
     record.kind != "parked" and record.kind != "parked_set" and record.kind != "pending"
   end
 
-  text = kept.map { |record| "#{record.line}\n" }.join("")
+  text = kept.map { |record| "#{copied_line(record)}\n" }.join("")
   written = copied_content(file, created, text)
   if not written.ok?
     _ = remove(created)
@@ -586,6 +595,8 @@ private
 ARTIFACT_SUFFIX = ".tool-"
 ARTIFACT_BYTES = 1_048_576
 ARTIFACT_COUNT = 256
+## The job receipts a load remembers, oldest dropped past this many (as `receipt_of` of `turn.agc` keeps live).
+JOB_RECEIPTS_MAX = 1024
 
 struct Settings
   model: Optional[String] = none
@@ -1053,7 +1064,7 @@ def added(saved: Saved, json: JSON.Value) -> Result[Saved]
       # starting its turn; a wake's message (with `source`) takes none. An old record without `parked` takes
       # all of them when it is a user's, which is all of them then too since only new records park any.
       if optional_string(json, "source").none?
-        taken = parked_of(json)
+        taken = wakes_of(json, "parked")
         if JSON.get(json, "parked").ok?
           parked = saved.parked.drop(taken.size)
         else
@@ -1062,9 +1073,20 @@ def added(saved: Saved, json: JSON.Value) -> Result[Saved]
       end
 
       pending = saved.pending
-      if optional_string(json, "source").none?
-        for wake in parked_of(json)
-          pending = without_pending(pending, wake)
+      for wake in wakes_of(json, "parked")
+        pending = without_pending(pending, wake)
+      end
+
+      for wake in wakes_of(json, "pending")
+        pending = without_pending(pending, wake)
+      end
+
+      for sent in option_list(optional_string(json, "source"))
+        for wake in pending
+          if wake.source == sent
+            pending = without_pending(pending, wake)
+            break
+          end
         end
       end
 
@@ -1085,16 +1107,22 @@ def added(saved: Saved, json: JSON.Value) -> Result[Saved]
     "parked" ->
       parked = Parked(text: try field(json, "text"), source: try field(json, "source"))
       ok(
-        saved.with(parked: saved.parked.push(parked), job_receipts: receipts(saved.job_receipts, some(parked.source))),
+        saved.with(
+          parked: saved.parked.push(parked),
+          pending: without_pending(saved.pending, parked),
+          job_receipts: receipts(saved.job_receipts, some(parked.source)),
+        ),
       )
     "parked_set" ->
       waiting = try parked_list_of(json)
       known = saved.job_receipts
+      pending = saved.pending
       for wake in waiting
         known = receipts(known, some(wake.source))
+        pending = without_pending(pending, wake)
       end
 
-      ok(saved.with(parked: waiting, job_receipts: known))
+      ok(saved.with(parked: waiting, pending: pending, job_receipts: known))
     "pending" ->
       wake = Parked(text: try field(json, "text"), source: try field(json, "source"))
       ok(saved.with(pending: saved.pending.push(wake), job_receipts: receipts(saved.job_receipts, some(wake.source))))
@@ -1187,6 +1215,61 @@ def encode_parked(parked: Parked) -> JSON.Value
   JSON.object({"text": JSON.from(parked.text), "source": JSON.from(parked.source)})
 end
 
+# The line a copy keeps: a `user`/`queued` record with a job `source` loses it (and the job wakes in its
+# `parked`/`pending` lists), so the copy rebuilds no job receipt from the original session's jobs. The texts
+# stay: they are history, and no other replay reads a copied job source (a copy holds no parked or pending
+# wake for it to take or consume).
+def copied_line(record: Record) -> String
+  return record.line if record.kind != "user" and record.kind != "queued"
+
+  json = json_of(record)
+  fields = fields_of(json)
+  changed = false
+  for sent in option_list(optional_string(json, "source"))
+    if sent.start_with?("job:")
+      fields = fields.delete("source")
+      changed = true
+    end
+  end
+
+  for key in ["parked", "pending"]
+    case JSON.get(json, key)
+      ok(value) ->
+        case JSON.node(value)
+          JSON.Node.Array(items) ->
+            kept = items.select { |item| not job_wake?(item) }
+            if kept.size != items.size
+              fields = fields.put(key, JSON.array(kept))
+              changed = true
+            end
+
+          _ -> nil
+        end
+
+      error(_) -> nil
+    end
+  end
+
+  return record.line if not changed
+
+  JSON.encode(JSON.object(fields))
+end
+
+def job_wake?(json: JSON.Value) -> Bool
+  for sent in option_list(optional_string(json, "source"))
+    return true if sent.start_with?("job:")
+  end
+
+  false
+end
+
+def fields_of(json: JSON.Value) -> Map[String, JSON.Value]
+  case JSON.node(json)
+    JSON.Node.Object(map) -> map
+    _ -> {}
+  end
+end
+
 # The waiting wakes a `parked_set` record keeps; a missing or broken one is an error, so the load skips the
 # record and keeps the list it had.
 def parked_list_of(json: JSON.Value) -> Result[List[Parked]]
@@ -1197,9 +1280,10 @@ def parked_list_of(json: JSON.Value) -> Result[List[Parked]]
   end
 end
 
-# The parked wakes a user record took; a missing or broken `parked` is none.
-def parked_of(json: JSON.Value) -> List[Parked]
-  case JSON.get(json, "parked")
+# The wakes a user record took, under `key` (`parked` it took, `pending` it took from its queue); a missing
+# or broken list is none.
+def wakes_of(json: JSON.Value, key: String) -> List[Parked]
+  case JSON.get(json, key)
     ok(value) ->
       case JSON.decode(value, List[Parked])
         ok(taken) -> taken
@@ -1238,7 +1322,10 @@ def receipts(known: List[String], source: Optional[String]) -> List[String]
       job = sent.slice(4, sent.length - 4)
       return known if known.include?(job)
 
-      return known.push(job)
+      kept = known.push(job)
+      return kept.drop(kept.size - JOB_RECEIPTS_MAX) if kept.size > JOB_RECEIPTS_MAX
+
+      return kept
     end
   end
 

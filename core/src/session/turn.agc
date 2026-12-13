@@ -81,6 +81,7 @@ def start_turn(
   typed: String,
   reply: Optional[Actor.Reply[Result[Protocol.MessageAccepted]]],
   source: Optional[String] = none,
+  pending_taken: List[Session.Parked] = [],
 ) -> Session.State
   if state.compacting or state.shell.some?
     answer(reply, error(Session.busy_reason(state), kind: Protocol.KIND_SESSION_BUSY))
@@ -162,9 +163,12 @@ def start_turn(
   own = (taken + [expanded.text]).join("\n\n")
   text = Store.with_shells(state.shells, own)
   stored = take.map { |parked| Store.Parked(text: parked.text, source: parked.source) }
+  # The job wakes `next_turn` took from its queue are recorded with this turn's user record, so the `pending`
+  # records they queued under are consumed on a load instead of being parked a second time.
+  taken_pending = pending_taken.map { |wake| Store.Parked(text: wake.text, source: wake.source) }
   case Stream.save(
     state,
-    -> { Store.append_user(state.setup.file, own, typed, expanded.names, shells, source, stored) },
+    -> { Store.append_user(state.setup.file, own, typed, expanded.names, shells, source, stored, taken_pending) },
   )
     ok(_) -> state = state.with(marks: state.marks + expanded.names)
     error(e) ->
@@ -930,7 +934,16 @@ def next_turn(state: Session.State) -> Session.State
     first = waiting.source
   end
 
-  started = start_turn(state.with(queued: []), texts(state.queued).join("\n\n"), none, first)
+  consumed: List[Session.Parked] = []
+  for waiting in state.queued
+    for sent in option_list(waiting.source)
+      for _job in option_list(job_id_of(sent))
+        consumed = consumed.push(Session.Parked(text: waiting.text, source: sent))
+      end
+    end
+  end
+
+  started = start_turn(state.with(queued: []), texts(state.queued).join("\n\n"), none, first, consumed)
   return Stream.unsent(started.with(queued: state.queued)) if started.turn.none?
 
   # The turn starts with all of them, as one message: each is delivered now. A client that attaches meanwhile gets the

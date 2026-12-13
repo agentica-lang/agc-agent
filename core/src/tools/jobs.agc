@@ -38,6 +38,8 @@ WAIT_CHUNK_MS = 5000
 GRACE_MS = 100
 ## Tries of the watcher to record its end and to deliver its note, and the pause between them.
 NOTIFY_TRIES = 3
+## Consecutive pending retries refused as unavailable before a note is dropped (busy retries stay unbounded).
+UNAVAILABLE_TRIES = 5
 RETRY_MS = 100
 ## The longest pause between pending-delivery retries.
 MAX_BACKOFF_MS = 1000
@@ -154,6 +156,9 @@ struct Record
   notified: Bool = false
   kill_requested: Bool = false
   leader_gone: Bool = false
+  ## The leader's pid (its process group's id), captured at the start: once the leader is reaped the process
+  ## handle no longer signals its group, but the group is still addressable by this pid.
+  pid: Int = 0
   process: Optional[Process] = none
   waiters: List[Waiter] = []
 end
@@ -201,6 +206,9 @@ struct PendingNote
   id: String
   text: String
   notify: Fn[String, String, Result[Void]]
+  ## Consecutive pending retries refused as unavailable (reset by a busy refusal); at `UNAVAILABLE_TRIES`
+  ## the note is dropped like a permanent refusal.
+  unavailable: Int = 0
 end
 
 struct RetryAt
@@ -232,6 +240,7 @@ enum Msg
   LeaderGone(String, String)
   Notified(String, String)
   Undelivered(PendingNote)
+  Refused(String, String, Bool)
   Delivered(String, String)
   Dropped(String, String)
   PendingList(Actor.Reply[Result[List[PendingNote]]])
@@ -261,6 +270,7 @@ def handled(board: Board, msg: Msg) -> Actor.Step[Board]
     Msg.LeaderGone(session, id) -> Actor.continue(leader_gone(board, session, id))
     Msg.Notified(session, id) -> Actor.continue(mark_notified(board, session, id))
     Msg.Undelivered(note) -> Actor.continue(undelivered(board, note))
+    Msg.Refused(session, id, unavailable) -> Actor.continue(refused(board, session, id, unavailable))
     Msg.Delivered(session, id) -> Actor.continue(delivered(board, session, id))
     Msg.Dropped(session, id) -> Actor.continue(dropped(board, session, id))
     Msg.PendingList(reply) ->
@@ -331,6 +341,7 @@ def started(board: Board, s: Spec.JobStart, reply: Actor.Reply[Result[String]]) 
         state: "running",
         status: "",
         timeout_ms: s.timeout_ms,
+        pid: pid,
         process: some(process),
       )
 
@@ -496,6 +507,26 @@ def undelivered(board: Board, note: PendingNote) -> Board
   with_note.with(retrying: true)
 end
 
+## A queued retry was refused: an unavailable refusal counts up (see `retry_loop` for the cap), any other
+## retryable one (busy) resets the count, so only consecutive unavailable refusals are bounded.
+def refused(board: Board, session: String, id: String, unavailable: Bool) -> Board
+  notes: List[PendingNote] = []
+  for note in board.pending_notes
+    if note.session == session and note.id == id
+      count = 0
+      if unavailable
+        count = note.unavailable + 1
+      end
+
+      notes = notes.push(note.with(unavailable: count))
+    else
+      notes = notes.push(note)
+    end
+  end
+
+  board.with(pending_notes: notes)
+end
+
 ## A queued delivery landed: its note leaves the queue and its record is marked notified.
 def delivered(board: Board, session: String, id: String) -> Board
   return board if not safe_directory?("#{board.dir}/#{session}")
@@ -547,7 +578,19 @@ def retry_loop(r: RetryAt) -> Void
     for note in queued
       case retry_note(r, note)
         ok(_) -> _ = Actor.cast(r.at, Msg.Delivered(note.session, note.id), CALL_MS)
-        error(e) if retryable?(e.kind) -> nil
+        error(e) if e.kind == Protocol.KIND_SESSION_UNAVAILABLE ->
+          if note.unavailable + 1 >= UNAVAILABLE_TRIES
+            Logger.warning("dropping the undelivered note of job #{note.id} of #{note.session}: #{e.message}")
+            _ = Actor.cast(r.at, Msg.Dropped(note.session, note.id), CALL_MS)
+          else
+            _ = Actor.cast(r.at, Msg.Refused(note.session, note.id, true), CALL_MS)
+          end
+
+        error(e) if retryable?(e.kind) ->
+          if note.unavailable > 0
+            _ = Actor.cast(r.at, Msg.Refused(note.session, note.id, false), CALL_MS)
+          end
+
         error(e) ->
           Logger.warning("dropping the undelivered note of job #{note.id} of #{note.session}: #{e.message}")
           _ = Actor.cast(r.at, Msg.Dropped(note.session, note.id), CALL_MS)
@@ -752,6 +795,8 @@ def kill_group(record: Record) -> Void
   for process in option_list(record.process)
     _ = Process.signal_group(process, System.Signal.Kill)
   end
+
+  signal_pgid(record.pid, "KILL")
 end
 
 def checked_start(ref: Ref, s: Spec.JobStart) -> Result[String]

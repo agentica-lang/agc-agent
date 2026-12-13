@@ -29,30 +29,25 @@ def last_turn_id(seen: List[H.Seen]) -> String
   ids.last
 end
 
-def until_notified_meta(h: H.Harness, session: String, meta: String) -> Result[Void]
+# Polls the meta file alone: a round-trip `H.get` per try made this loop burn the test's step budget on a
+# slow runner before the flip landed. The pause only paces the poll (and lets the watcher task run).
+def until_notified_meta(_h: H.Harness, session: String, meta: String) -> Result[Void]
   for _try in 1..500
-    _ = H.get(h, Protocol.session_path(session))
     case File.read_text(meta)
       ok(text) -> return ok() if text.include?("\"notified\":true") or text.include?("\"notified\": true")
       error(_) -> nil
     end
+
+    Task.sleep(10)
   end
 
-  error("the meta of #{meta} never became notified")
+  error("the meta of #{meta} of #{session} never became notified")
 end
 
 # After the restart: the startup replay tells the session the job again (its meta still says unnotified); the
 # receipt the load rebuilt from the parked record answers it as already received, so no second turn carries the
 # note. Waiting for the meta to flip back proves the tell was processed before the count below can pass.
 def told_once(again: H.Harness, session: String, meta: String) -> Result[Void]
-  for _try in 1..500
-    _ = H.get(again, Protocol.session_path(session))
-    case File.read_text(meta)
-      ok(text) -> break if text.include?("\"notified\":true") or text.include?("\"notified\": true")
-      error(_) -> nil
-    end
-  end
-
   try until_notified_meta(again, session, meta)
   sub = try H.subscribe(again, session)
   _ = try H.send(again, session, "Again.")
@@ -98,7 +93,7 @@ def test_a_parked_note_taken_by_a_user_message_is_not_told_twice_after_restart()
     for _try in 1..500
       break if File.stat("#{H.sessions(h)}/jobs/#{session}/job-1.out").ok?
 
-      _ = H.get(h, Protocol.session_path(session))
+      Task.sleep(10)
     end
 
     _ = try H.next_request(h)
@@ -124,5 +119,73 @@ def test_a_parked_note_taken_by_a_user_message_is_not_told_twice_after_restart()
     try Test.assert(flipped != text, "the meta of #{meta} held no notified flag to flip")
     try File.write_text(meta, flipped)
     H.restarted(h, setup, "", ->(again) { told_once(again, session, meta) })
+  end
+end
+
+def after_restart_note_once(again: H.Harness, session: String) -> Result[Void]
+  _ = try H.send(again, session, "Continue.")
+  sub = try H.subscribe(again, session)
+  sub = try H.until(sub, Protocol.EventKind.TurnFinished)
+  H.close(sub)
+  sent = (try H.request_messages(again, 1)).map { |m| JSON.encode(m) }.join("\n")
+  try Test.assert(sent.include?("landed"), "the job note was lost on restart")
+  try Test.eq(count_of(sent, "[background job job-1 finished]"), 1)
+  ok()
+end
+
+def stop_turn(h: H.Harness, session: String, sub: H.Sub) -> Result[Void]
+  stopped = try Protocol.decode_stopped(
+    (try H.post(h, Protocol.stop_path(session), "{\"turn_id\": \"#{last_turn_id(sub.seen)}\"}")).text,
+  )
+
+  try Test.assert(stopped.stopped, "the turn did not stop")
+  ok()
+end
+
+# A job note queued into a held turn, then taken by `next_turn` when that turn is cut (`length`, so the
+# agent ends without taking its queue): the user record of the next turn holds the joined queued texts, so a
+# restart must consume the note's `pending` record from that delivery, not park it again for the next user
+# message. The request after the restart holds the note once (the delivered turn's message), not twice.
+def test_a_job_note_taken_by_next_turn_is_not_delivered_twice_after_restart() -> Result[Void]
+  setup = H.Setup(replies: ["bg_bash.sse", "text_length.sse@hold", "text.sse", "text.sse"], approvals: false)
+  H.using(setup) do |h|
+    session = try H.new_session(h)
+    sub = try H.subscribe(h, session)
+    _ = try H.send(h, session, "Run it in the background.")
+    sub = try H.until(sub, Protocol.EventKind.TurnStarted)
+    try File.write_text("#{h.work}/go", "")
+    sub = try H.until(sub, Protocol.EventKind.MessageQueued)
+    _ = try H.request_messages(h, 1)
+    _ = try H.request_messages(h, 1)
+    H.release(h)
+    sub = try H.until(sub, Protocol.EventKind.TurnFinished)
+    _ = try H.idle(h, session)
+    _ = try H.request_messages(h, 1)
+    H.close(sub)
+
+    H.restarted(h, setup, "", ->(again) { after_restart_note_once(again, session) })
+  end
+end
+
+# A job note queued into a held turn, then parked by the stop of that turn: the `parked` record supersedes
+# the note's `pending` record, so a restart before any user message parks it once, not twice.
+def test_a_job_note_parked_by_a_stop_is_not_delivered_twice_after_restart() -> Result[Void]
+  setup = H.Setup(replies: ["bg_bash.sse", "text.sse@hold", "text.sse"], approvals: false)
+  H.using(setup) do |h|
+    session = try H.new_session(h)
+    sub = try H.subscribe(h, session)
+    _ = try H.send(h, session, "Run it in the background.")
+    sub = try H.until(sub, Protocol.EventKind.TurnStarted)
+    try File.write_text("#{h.work}/go", "")
+    sub = try H.until(sub, Protocol.EventKind.MessageQueued)
+    _ = try H.request_messages(h, 1)
+    _ = try H.request_messages(h, 1)
+    try stop_turn(h, session, sub)
+    sub = try H.until(sub, Protocol.EventKind.TurnFinished)
+    H.release(h)
+    _ = try H.idle(h, session)
+    H.close(sub)
+
+    H.restarted(h, setup, "", ->(again) { after_restart_note_once(again, session) })
   end
 end
