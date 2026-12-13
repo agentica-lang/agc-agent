@@ -17,6 +17,7 @@ import Side from "side"
 import Transcript from "transcript"
 import State from "state"
 import Files from "files"
+import Width from "width"
 
 def shown_name(shown: Bool) -> String
   return "shown" if shown
@@ -82,7 +83,7 @@ def laid_out(app: State.Model, counted: Bool) -> Screen.Frame
       app.waiting.map { |w| Client.waiting_line(w.text, w.source) } +
       app.follow_ups.map { |text| "follow-up: #{Client.printable(text)}" }
     ),
-    agents: running_agent_lines(app.agents),
+    activity: activity_rows(app),
     banner: app.banner,
     cover: covering(app),
     keys: some(app.keys),
@@ -214,25 +215,55 @@ def hints(app: State.Model) -> List[String]
   closed_hints(app)
 end
 
-def running_agent_lines(agents: List[Protocol.AgentSummary]) -> List[String]
-  running = State.running_agents(agents)
-  return [] if running.empty?
-
-  noun = "subagent"
-  if running.size != 1
-    noun = "subagents"
+def activity_rows(app: State.Model) -> List[String]
+  width = app.width - 1
+  jobs: List[String] = []
+  for listed in State.option_list(app.jobs.list)
+    running = listed.jobs.select { |job| job.state == "running" }
+    jobs = running.map { |job| Client.printable("#{job.id} #{job.command}").strip }
   end
 
-  items = running.map { |agent| running_tag(agent) }.join(" · ")
-  ["#{running.size} #{noun} running · #{items}"]
+  agents = State.running_agents(app.agents).map { |agent| running_tag(agent) }
+  activity_row("job", jobs, width) + activity_row("subagent", agents, width)
 end
 
 def running_tag(agent: Protocol.AgentSummary) -> String
-  id = Client.printable(agent.id)
-  profile = Client.printable(agent.profile)
-  return id if profile.empty?
+  tag = Client.printable("#{agent.id} #{agent.profile}").strip
+  return tag if agent.model.empty?
 
-  "#{id} #{profile}"
+  "#{tag} (#{Client.printable(agent.model)})"
+end
+
+def activity_row(noun: String, items: List[String], width: Int) -> List[String]
+  return [] if items.empty?
+
+  if items.size > 1
+    noun = "#{noun}s"
+  end
+
+  line = "◉ #{items.size} #{noun}"
+  suffix = ""
+  for i in 0...items.size
+    remaining = items.size - i - 1
+    more = ""
+    if remaining > 0
+      more = " · +#{remaining} more"
+    end
+
+    candidate = "#{line} · #{items[i]}"
+    room = width - Width.text(more)
+    if Width.text(candidate) > room
+      # Keep the first preview, but never trade a complete item for a fragment of the next.
+      return ["#{Width.cut(candidate, room - 1)[0]}…#{more}"] if i == 0 and room > Width.text(line) + 4
+
+      break
+    end
+
+    line = candidate
+    suffix = more
+  end
+
+  ["#{line}#{suffix}"]
 end
 
 # What the keys of the MCP panel do, while it has them: the popup of `?` says.
@@ -319,15 +350,6 @@ def status(app: State.Model, width: Int) -> List[Footer.Span]
   state: List[String] = []
   if app.options.yolo
     state = state.push("YOLO")
-  end
-
-  for listed in State.option_list(app.jobs.list)
-    running = listed.jobs.select { |job| job.state == "running" }.size
-    if running == 1
-      state = state.push("1 job running")
-    elsif running > 1
-      state = state.push("#{running} jobs running")
-    end
   end
 
   if not State.busy?(app)

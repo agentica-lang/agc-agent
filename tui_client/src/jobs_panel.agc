@@ -1,7 +1,7 @@
-## The session's background jobs. The list poll also drives the footer; output is a snapshot, read only on request.
+## The session's background jobs. The list poll drives the activity row; output is a snapshot read on request.
 ##
 ## The list is a request per client, so the panel only takes the faster poll while something of it shows: the open
-## panel, or a footer that counts running jobs. A job's start arrives as the event of its `bash` call, so with no jobs
+## panel, or a row of running jobs. A job's start arrives as the event of its `bash` call, so with no jobs
 ## the list rides the slower status heartbeat.
 
 import Client from "pkg/client/client"
@@ -13,8 +13,7 @@ import State from "state"
 
 POLL_MS = 2000
 
-## Whether the list needs the faster poll: the open panel shows fresh rows, and the footer counts the jobs of a list
-## that has some.
+## Whether the open panel or the running jobs above the prompt need the faster poll.
 def polls?(app: State.Model) -> Bool
   return false if app.id.empty?
   return true if app.jobs_panel.some?
@@ -45,7 +44,7 @@ end
 def read(app: State.Model, result: Result[Protocol.JobList]) -> State.Model
   jobs = app.jobs.with(reading: false)
   case result
-    # A poll that fails keeps the last list: the footer still counts, and the panel shows the failure over it.
+    # A poll that fails keeps the last list: the activity row stays visible, and the panel shows the failure over it.
     error(e) -> redrawn(app.with(jobs: jobs.with(failure: Client.printable(e.message))))
     ok(list) ->
       # A poll that brings the same list changes nothing, unless it clears a failure the panel still shows.
@@ -150,8 +149,7 @@ def redrawn(app: State.Model) -> State.Model
       end
     end
 
-    # The error goes over the rows of the last list read, which the footer still counts; `lead` keeps the cursor on
-    # its row whatever stands above them.
+    # The error goes above the last list read; `lead` keeps the cursor on its row.
     lines: List[String] = ["loading jobs..."]
     lead = 0
     if not app.jobs.failure.empty?

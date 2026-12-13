@@ -240,7 +240,7 @@ struct McpPanel
   log: List[String] = []
 end
 
-## The latest session snapshot outlives the side panel so the footer can track running jobs.
+## The latest session snapshot outlives the side panel so running jobs stay visible above the prompt.
 struct Jobs
   list: Optional[Protocol.JobList] = none
   reading: Bool = false
