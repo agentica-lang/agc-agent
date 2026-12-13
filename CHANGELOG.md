@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 - `agent_send` to a subagent whose turn runs is no longer refused, retained or not: the message queues into the child's turn like a user message landing mid-turn, is delivered at its next step boundary steering the running turn without cancelling it, keeps that turn's timeout deadline, and takes no cap slot (`agent_stop` remains the interrupt).
+- A session that had a client attached and then has none past `FINN_DISCONNECT_GRACE_MS` (default 30 s, `disconnect_grace_ms` in the config file; 0 disables) now has its running subagent turns stopped by the server: the parent turn itself continues, the children stay open (retained history preserved), and starting or resuming a subagent is refused until a client reconnects. Work queued while no client was attached (`finn -p --detach`) is exempt while that turn runs.
 
 - The signed-in `/webui` page is now the minimal app: session list and creation, a session's history, a composer that sends turns and disables while one runs, the live event stream (text and thinking deltas, tool blocks, errors, usage, stop reason), Stop for a running turn, and approval requests answered Approve/Deny over the existing approval route — all with the web cookie, all text rendered escaped. No settings, branch/tree, shell or compaction controls yet.
 

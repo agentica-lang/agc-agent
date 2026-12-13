@@ -129,6 +129,9 @@ struct Options
   subagents_max: Int = 0
   ## How long a subagent's turn runs before it is stopped (`FINN_SUBAGENT_TIMEOUT_MS`); 0 never stops it.
   subagent_timeout_ms: Int = 0
+  ## How long a session may go with no client attached (after having had one) before its running subagent turns
+  ## stop (`FINN_DISCONNECT_GRACE_MS`, else `disconnect_grace_ms` of the user's config file); 0 disables the rule.
+  disconnect_grace_ms: Int = 30_000
   ## How many times a call is tried in all when it fails before any output reaches the client (`FINN_TRIES`, else
   ## `tries` of the user's config file); 1 turns the retry off.
   tries: Int = 3
@@ -458,6 +461,7 @@ def from_env_with(
       wakes_max: try wakes_max(read),
       subagents_max: try subagents_max(read),
       subagent_timeout_ms: try subagent_timeout_ms(read),
+      disconnect_grace_ms: try disconnect_grace_ms(read, user_file),
       tries: retry_tries,
       retry_base_ms: retry_base,
       retry_max_ms: retry_max,
@@ -1225,6 +1229,20 @@ def subagents_max(read: Fn[String, Result[String]]) -> Result[Int]
   end
 
   ok(0)
+end
+
+# The disconnect grace: `FINN_DISCONNECT_GRACE_MS`, else `disconnect_grace_ms` of the user's config file, else
+# 30 s; 0 disables the rule that stops a session's subagent turns once no client has been attached past it.
+def disconnect_grace_ms(read: Fn[String, Result[String]], found: UserFile) -> Result[Int]
+  retry_setting(
+    read,
+    found,
+    "FINN_DISCONNECT_GRACE_MS",
+    "disconnect_grace_ms",
+    30_000,
+    "a number of milliseconds, 0 to disable the disconnect rule, at least 0",
+    0,
+  )
 end
 
 def subagent_timeout_ms(read: Fn[String, Result[String]]) -> Result[Int]

@@ -59,6 +59,37 @@ def test_the_bind_host_comes_from_the_environment_or_the_config_file() -> Result
   ok()
 end
 
+def test_the_disconnect_grace_comes_from_the_environment_or_the_config_file() -> Result[Void]
+  home = "#{System.env("TMPDIR").unwrap_or("/tmp")}/core-grace-#{Random.int(0, 999999999)}"
+  try Dir.mkdir(home)
+  try Dir.mkdir("#{home}/.config")
+  try Dir.mkdir("#{home}/.config/finn")
+  at = {"HOME": home}
+  try File.write_text("#{home}/.config/finn/config.json", "{\"disconnect_grace_ms\": 500}")
+  # The environment wins over the config file; the file stands when the environment is unset; 0 disables.
+  env_over = try Config.from_env(->(n) { located(at.put("FINN_DISCONNECT_GRACE_MS", "250"), n) })
+  try Test.eq(env_over.disconnect_grace_ms, 250)
+  try Test.eq((try Config.from_env(->(n) { located(at, n) })).disconnect_grace_ms, 500)
+  try Test.eq(
+    (try Config.from_env(->(n) { located(at.put("FINN_DISCONNECT_GRACE_MS", "0"), n) })).disconnect_grace_ms,
+    0,
+  )
+
+  for bad in ["-1", "soon"]
+    refused = Config.from_env(->(n) { located(at.put("FINN_DISCONNECT_GRACE_MS", bad), n) })
+    try Test.assert(not refused.ok? and refused.message.include?("FINN_DISCONNECT_GRACE_MS"), refused.message)
+  end
+
+  try File.write_text("#{home}/.config/finn/config.json", "{\"disconnect_grace_ms\": -5}")
+  bad_file = Config.from_env(->(n) { located(at, n) })
+  try Test.assert(not bad_file.ok? and bad_file.message.include?("disconnect_grace_ms"), bad_file.message)
+  try File.write_text("#{home}/.config/finn/config.json", "{\"disconnect_grace_ms\": \"soon\"}")
+  text_file = Config.from_env(->(n) { located(at, n) })
+  try Test.assert(not text_file.ok? and text_file.message.include?("disconnect_grace_ms"), text_file.message)
+  _ = Path.remove(home)
+  Test.eq((try Config.from_env(->(n) { located(at, n) })).disconnect_grace_ms, 30_000)
+end
+
 def test_the_user_commands_refuse_other_forms() -> Result[Void]
   for args in [
     ["user"],

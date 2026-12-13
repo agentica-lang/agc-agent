@@ -219,6 +219,47 @@ def test_agent_stop_stops_a_running_retained_child() -> Result[Void]
   end
 end
 
+# Past the disconnect grace, starting a subagent is refused with the disconnect named (and a retained child
+# the sweep stopped is stopped, not deleted: its file and session stay).
+def test_starting_a_subagent_past_the_disconnect_grace_is_refused() -> Result[Void]
+  calls: Channel[Core.Call] = Channel.new(4)
+  replies = ["spawn.sse", "text.sse", "text.sse@hold", "text.sse"]
+  setup = H.Setup(replies: replies, registry: some(with_spawn(calls)), approvals: false, disconnect_grace_ms: 400)
+  H.using(setup) do |h|
+    parent = try H.new_session(h)
+    host = try host_of_after(h, parent, calls)
+    _ = try H.next_request(h)
+    _ = try H.next_request(h)
+    tools = retained_tools()
+    ctx = retained_ctx(host, parent, h.work)
+    a = try H.subscribe(h, parent)
+    started = try tools.agent.run.call(
+      ctx,
+      try JSON.parse("{\"tasks\": [{\"prompt\": \"Say hi.\", \"retain\": true}]}"),
+    )
+
+    child = started.split("\n")[0].split(" ")[0]
+    _ = try H.next_request(h)
+    c = try H.subscribe(h, child)
+    H.close(a)
+    c = try H.until(c, Protocol.EventKind.TurnFinished)
+    H.close(c)
+    try Test.eq(H.stop_reason(c), "cancelled")
+    try Test.eq((try H.get(h, Protocol.session_path(child))).status, 200)
+    try Test.assert(File.stat(H.session_file(h, child)).ok?, "the retained child's file is gone")
+    refused = tools.agent.run.call(ctx, try JSON.parse("{\"tasks\": [{\"prompt\": \"Again.\", \"retain\": true}]}"))
+    try Test.assert(not refused.ok?, "a subagent started past the disconnect grace")
+    try Test.assert(
+      message_of(refused).include?("disconnect grace"),
+      "the refusal does not name the disconnect: #{refused}",
+    )
+
+    _ = try H.idle(h, parent)
+    H.release(h)
+    ok()
+  end
+end
+
 # A live child without `retain` is not listed: `agent_list` names no child the parent did not retain, while
 # `agent_send` still reaches the live child. Dropping the retained filter lists it, so this test closes that mutant.
 def test_a_live_child_without_retain_is_not_listed() -> Result[Void]

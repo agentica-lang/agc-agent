@@ -40,7 +40,7 @@ def attach(state: Session.State, last: Optional[Int], reply: Actor.Reply[Channel
     return state
   end
 
-  prune(state.with(subscribers: state.subscribers.push(out)))
+  prune(state.with(subscribers: state.subscribers.push(out), ever_attached: true))
 end
 
 ## Drops the clients that left, and notes when the last one did.
@@ -50,6 +50,26 @@ def prune(state: Session.State) -> Session.State
   return state.with(subscribers: live) if state.alone_since.some?
 
   state.with(subscribers: live, alone_since: some(Time.monotonic_ms))
+end
+
+## Whether the session is past the disconnect grace (`setup.disconnect_grace_ms`, 0 disabled): a client
+## attached at least once, the last one left past the grace ago, and the running turn is not a detached one
+## (queued while no client was attached, which the rule must leave alone). Internal observers never count:
+## presence is the SSE subscribers `prune` tracks.
+def beyond_grace(state: Session.State) -> Bool
+  return false if state.setup.disconnect_grace_ms <= 0 or not state.ever_attached
+
+  case state.alone_since
+    some(since) ->
+      return false if Time.monotonic_ms - since < state.setup.disconnect_grace_ms
+
+      case state.turn
+        some(turn) if state.detached_turn == some(turn.id) -> false
+        _ -> true
+      end
+
+    none -> false
+  end
 end
 
 def frame(id: String, event: Protocol.Event) -> String

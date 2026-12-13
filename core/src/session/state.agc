@@ -115,6 +115,9 @@ struct Setup
   skills: List[String] = []
   ## How often a wake may start a turn per user message (`FINN_WAKES_MAX`); 0 is no cap.
   wakes_max: Int = 100
+  ## How long a session may go with no client attached (after having had one) before its running subagent turns
+  ## stop (`FINN_DISCONNECT_GRACE_MS`); 0 disables the rule.
+  disconnect_grace_ms: Int = 30_000
 end
 
 ## What a reload gives a session: its system prompt with the project's `AGENTS.md` and the skills catalog read again,
@@ -161,6 +164,9 @@ enum Msg
   AllowsChild(String, String, Actor.Reply[Bool])
   ## Since when no client is attached, after the subscribers that left are dropped; none while one is attached.
   AloneSince(Actor.Reply[Optional[Int]])
+  ## Whether the session is past the disconnect grace: it had a client, lost the last one past
+  ## `disconnect_grace_ms` ago, and no detached turn runs.
+  BeyondGrace(Actor.Reply[Bool])
   Ask(String, Agent.Ask, Channel[Protocol.Decision])
   Expire(String)
   Commit(String, List[LLM.Message], List[String], List[Agent.Queued])
@@ -279,6 +285,13 @@ struct State
   resolved: List[String] = []
   ## Since when no client is attached.
   alone_since: Optional[Int] = none
+  ## Whether a client (an SSE subscriber, never an internal observer) attached at least once since the load: the
+  ## disconnect rule never fires for a session that never had one.
+  ever_attached: Bool = false
+  ## The turn a user message started or queued into while no client was attached (the shape of detached work:
+  ## `finn -p --detach` sends without reading events): its id, cleared when that turn ends. While it runs, the
+  ## disconnect rule leaves this session's subagent turns alone.
+  detached_turn: Optional[String] = none
   ## Why the last write to the file failed; none once one works. The next write starts on a new line, since the failed
   ## one may have left part of its line.
   broken: Optional[String] = none

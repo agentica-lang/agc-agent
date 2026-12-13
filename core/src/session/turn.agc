@@ -104,6 +104,12 @@ def start_turn(
     end
 
     queued = cleared.with(turn: some(running.with(queued: running.queued + 1)), queued: waiting)
+    # A user message that arrives while no client is attached is detached work (the shape of `-p --detach`):
+    # the turn it queues into is marked until it ends, and the disconnect rule leaves it alone meanwhile.
+    if source.none? and not attached?(state)
+      queued = queued.with(detached_turn: some(running.id))
+    end
+
     event = Protocol.MessageQueued(turn_id: running.id, text: typed, message_id: some(message_id), source: source)
     return Stream.emit(queued, Protocol.Event.MessageQueued(event))
   end
@@ -205,13 +211,18 @@ def start_turn(
 
   task = Task.spawn(&run_turn, Job(turn: turn, address: address))
   # A user's turn takes the parked wakes and resets the count; a wake's turn counts and keeps them (none wait).
+  # A user message that arrives while no client is attached starts a detached turn (see the queued branch).
   wakes = state.wakes
   fresh_parked = state.parked
   window = state.stop_window
+  detached = state.detached_turn
   if source.none?
     wakes = 0
     fresh_parked = []
     window = false
+    if not attached?(state)
+      detached = some(turn_id)
+    end
   end
 
   for _source in option_list(source)
@@ -225,6 +236,7 @@ def start_turn(
     turn_cost: 0.0,
     wakes: wakes,
     parked: fresh_parked,
+    detached_turn: detached,
     stop_window: window,
     history: state.history.push(LLM.Message(role: LLM.Role.User, content: [Agent.text_block(text)])),
     display: state.display.push(Protocol.Message(role: Protocol.Role.User, text: typed)),
@@ -479,11 +491,33 @@ end
 def finish(state: Session.State, reason: Protocol.StopReason, limit: Optional[Int]) -> Session.State
   case state.turn
     some(turn) if reason == Protocol.StopReason.Cancelled ->
-      ended(dropped(state), turn.id, turn.texts, reason).with(turn: none)
-    some(turn) -> next_turn(ended(state, turn.id, turn.texts, reason, limit).with(turn: none))
+      ended(dropped(state), turn.id, turn.texts, reason).with(
+        turn: none,
+        detached_turn: cleared_detached(state, turn.id),
+      )
+    some(turn) ->
+      next_turn(
+        ended(state, turn.id, turn.texts, reason, limit).with(
+          turn: none,
+          detached_turn: cleared_detached(state, turn.id),
+        ),
+      )
     none -> state
   end
 end
+
+# The detached marker once `turn_id` ends: gone when it was that turn's, kept otherwise.
+def cleared_detached(state: Session.State, turn_id: String) -> Optional[String]
+  case state.detached_turn
+    some(id) if id == turn_id -> none
+    some(id) -> some(id)
+    none -> none
+  end
+end
+
+# Whether a client (an SSE subscriber) is attached now, as `Stream.prune` sees presence (internal observers
+# never count).
+def attached?(state: Session.State) -> Bool = state.subscribers.any? { |out| not out.closed? }
 
 def start_fold(state: Session.State, reply: Actor.Reply[Result[Session.Fold]]) -> Session.State
   if Session.busy?(state)

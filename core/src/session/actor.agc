@@ -58,6 +58,13 @@ def snapshot(address: Address[Session.Msg]) -> Result[Protocol.Session]
   Actor.call(address, Session.CALL_MS) do |reply| Session.Msg.Snapshot(reply) end
 end
 
+## Whether the session had a client, lost the last one past the disconnect grace, and no detached turn runs:
+## the registry's sweep stops the session's subagent turns on it (and starting or resuming one is refused).
+def beyond_grace(address: Address[Session.Msg]) -> Bool
+  replied: Result[Bool] = Actor.call(address, Session.CALL_MS) do |reply| Session.Msg.BeyondGrace(reply) end
+  replied.unwrap_or(false)
+end
+
 def load(address: Address[Session.Msg]) -> Result[Session.Load]
   Actor.call(address, Session.CALL_MS) do |reply| Session.Msg.Load(reply) end
 end
@@ -352,6 +359,10 @@ def handle(state: Session.State, msg: Session.Msg) -> Actor.Step[Session.State]
     Session.Msg.AloneSince(reply) ->
       pruned = Stream.prune(state)
       Actor.reply(reply, pruned.alone_since)
+      Actor.continue(pruned)
+    Session.Msg.BeyondGrace(reply) ->
+      pruned = Stream.prune(state)
+      Actor.reply(reply, Stream.beyond_grace(pruned))
       Actor.continue(pruned)
     Session.Msg.Ask(turn_id, call, reply) ->
       Actor.continue(if_current(state, turn_id, ->(s) { Turn.ask(s, call, reply) }))

@@ -133,6 +133,8 @@ struct Setup
   subagents_max: Int = 0
   ## `FINN_SUBAGENT_TIMEOUT_MS`.
   subagent_timeout_ms: Int = 0
+  ## `FINN_DISCONNECT_GRACE_MS`.
+  disconnect_grace_ms: Int = 30_000
   ## The token that Anthropic fetches again after a 401; none when empty.
   fresh_token: String = ""
   ## How long a turn waits for its queued messages.
@@ -395,6 +397,7 @@ def start(setup: Setup, base: String, fake: Fake.Fake) -> Result[Harness]
     wakes_max: setup.wakes_max,
     subagents_max: setup.subagents_max,
     subagent_timeout_ms: setup.subagent_timeout_ms,
+    disconnect_grace_ms: setup.disconnect_grace_ms,
     take_ms: setup.take_ms,
     max_rounds: setup.max_rounds,
     catalog_wait_ms: setup.catalog_wait_ms,

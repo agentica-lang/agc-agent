@@ -46,6 +46,8 @@ struct Sessions
   reloading: Channel[Bool]
   ## How long a reload waits for the one that runs.
   reload_wait_ms: Int
+  ## A value ends the disconnect sweep task (`start`); none when the rule is disabled.
+  sweep_stop: Optional[Channel[Bool]] = none
 end
 
 ## How many sessions the server has, how many of them work now (a turn or a shell command; only a loaded session can),
@@ -74,17 +76,45 @@ def start(given: Config.Options, store: Optional[Store.Port] = none) -> Sessions
   registry = Actor.start(Actor.Behaviour(init: init, handle: &handle, terminate: some(&terminate)))
   gate: Channel[Bool] = Channel.new(1)
   _ = gate.send(true, 0)
+  # The disconnect sweep: a task of the registry start casts `Sweep` every tick (a fraction of the grace), and
+  # a value on `sweep_stop` ends it with the registry. No task when the rule is disabled (grace 0).
+  sweep_stop: Optional[Channel[Bool]] = none
+  if options.disconnect_grace_ms > 0
+    stop_sweep: Channel[Bool] = Channel.new(1)
+    tick = [[options.disconnect_grace_ms / 4, 25].max.unwrap!, 1000].min.unwrap!
+    _ = Task.spawn(-> { sweep(registry.address, stop_sweep, tick) })
+    sweep_stop = some(stop_sweep)
+  end
+
   Sessions(
     registry: registry,
     options: options,
     dir: folder(options),
     reloading: gate,
     reload_wait_ms: options.reload_wait_ms,
+    sweep_stop: sweep_stop,
   )
+end
+
+# Casts `Sweep` to the registry every `tick_ms` until `stopping` gets its value (at `stop`).
+def sweep(at: Address[Msg], stopping: Channel[Bool], tick_ms: Int) -> Void
+  while true
+    case stopping.recv(tick_ms)
+      ok(_) -> return
+      error(_) -> nil
+    end
+
+    _ = Actor.cast(at, Msg.Sweep, CALL_MS)
+    return if stopping.closed?
+  end
 end
 
 ## Stops the registry and the sessions it runs.
 def stop(sessions: Sessions) -> Void
+  for stopping in option_list(sessions.sweep_stop)
+    _ = stopping.send(true, 0)
+  end
+
   _ = Actor.stop(sessions.registry, CALL_MS)
   Extensions.stop_observers(sessions.options.observers)
   for holder in option_list(sessions.options.logins)
@@ -615,6 +645,9 @@ enum Msg
   Listed(List[Cached])
   ## A session file written outside the registry (a fork), to list.
   Adopt(Store.Header, Store.Ref, Actor.Reply[Bool])
+  ## One tick of the disconnect sweep: sessions past the disconnect grace (`FINN_DISCONNECT_GRACE_MS`) have
+  ## their loaded subagents' turns stopped (the session itself and its history stay).
+  Sweep
 end
 
 ## What a list read of one session file, valid while its size and time of change stay.
@@ -755,6 +788,19 @@ def handle(registry: Registry, msg: Msg) -> Actor.Step[Registry]
       find_session(registry, id, reply)
 
     Msg.Load(id, read) -> Actor.continue(registered(registry, id, read))
+
+    Msg.Sweep ->
+      for entry in registry.sessions
+        for actor in option_list(entry.session)
+          if entry.header.parent.none? and SessionActor.beyond_grace(actor.address)
+            for child in loaded(children(registry.sessions, entry.summary.id))
+              _ = SessionActor.stop(child, none)
+            end
+          end
+        end
+      end
+
+      Actor.continue(registry)
 
     Msg.Delete(id, reply) ->
       found = registry.sessions.select { |entry| entry.summary.id == id }
@@ -1193,6 +1239,7 @@ def entry(
     parent_at: parent_at,
     ceiling: ceiling,
     wakes_max: options.wakes_max,
+    disconnect_grace_ms: options.disconnect_grace_ms,
   )
 
   setup = SessionActor.switched(base, endpoint).with(model: header.model, refused: refusal(options, provider))
@@ -1799,6 +1846,7 @@ def child_created(
 ) -> Result[String]
   return error("a child session cannot start sessions", kind: Protocol.KIND_INVALID) if header.parent.some?
 
+  try disconnect_check(at, header.id)
   parent = try SessionActor.snapshot(try find_at(at, header.id))
   profile = child.profile
   if profile.none?
@@ -1878,7 +1926,36 @@ def host_send(reach: Reach, id: String, text: String) -> Result[Protocol.Message
     end
   end
 
+  # Resuming an idle retained child past the disconnect grace is refused like spawning one; a follow-up or
+  # steer of a child that is not retained (or is running) follows the ordinary send path.
+  if (try retained_of(reach)).include?(id)
+    seen = try SessionActor.snapshot(child)
+    if seen.turn_id.none?
+      try disconnect_check(reach.at, reach.session)
+    end
+  end
+
   SessionActor.send(child, text)
+end
+
+## The disconnect refusal of starting or resuming a subagent of `id`: past the disconnect grace
+## (`FINN_DISCONNECT_GRACE_MS`) no client has been attached to it, so no new subagent turn starts until one
+## reconnects. A session that cannot be found is left to the caller's own refusal.
+def disconnect_check(at: Address[Msg], id: String) -> Result[Void]
+  case find_at(at, id)
+    ok(address) ->
+      if SessionActor.beyond_grace(address)
+        error(
+          "no client has been attached to this session past the disconnect grace " +
+          "(FINN_DISCONNECT_GRACE_MS); reconnect to start or resume a subagent",
+          kind: Protocol.KIND_SESSION_BUSY,
+        )
+      else
+        ok()
+      end
+
+    error(_) -> ok()
+  end
 end
 
 def host_stop(reach: Reach, id: String, turn: Optional[String]) -> Result[Bool]
