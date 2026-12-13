@@ -47,6 +47,7 @@ export Http.stop_agent
 export Http.files
 export Http.list_sessions
 export Http.list_providers
+export Http.refresh_models
 export Http.list_profiles
 export Http.mcp_status
 export Http.mcp_reconnect

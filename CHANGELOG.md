@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Finn refreshes the ChatGPT model list at server startup and every six hours. Use `/model refresh` to check for new models immediately without signing in again.
+
 - The ChatGPT provider now requests the Codex 0.177.4 model catalog.
 
 - The signed-in `/webui` page is now the minimal app: session list and creation, a session's history, a composer that sends turns and disables while one runs, the live event stream (text and thinking deltas, tool blocks, errors, usage, stop reason), Stop for a running turn, and approval requests answered Approve/Deny over the existing approval route — all with the web cookie, all text rendered escaped. No settings, branch/tree, shell or compaction controls yet.

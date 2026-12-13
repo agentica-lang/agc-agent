@@ -106,7 +106,9 @@ finn login chatgpt      # or /login chatgpt in finn
 
 Finn shows a URL and a code. Open the URL, sign in, and enter the code within 15 minutes; Esc stops waiting. Finn then lists the models of your plan and keeps the tokens in `chatgpt.json` in the state folder (`~/.local/state/finn`), mode 0600, apart from `auth.json`. The first of the list is the default model. An expired token is refreshed when a call gets a 401, once for all sessions at a time. `finn logout chatgpt` removes the file.
 
-Run `finn login chatgpt` again to refresh the saved model list when your plan adds a model or Finn updates the Codex client version it sends.
+Finn refreshes the ChatGPT model list in the background when the server starts and every six hours. It uses the current Codex client version on every request. Run `/model refresh` to fetch and display the list immediately without signing in again or switching models.
+
+Finn keeps the last successful list in `chatgpt-models.json` beside the login file. If Codex is unavailable, you can still pick a model from that list. When upgrading, Finn reads the list from an older login file until the first successful refresh. Logging out removes both files.
 
 ## Your own provider
 

@@ -268,7 +268,13 @@ def chatgpt_login(
     lock_margin_ms: lock_margin_ms,
   )
 
-  Chatgpt.Login(path: "#{base}/state/#{Chatgpt.FILE}", endpoints: endpoints, lock: ATS.new(), usage_cache: ATS.new())
+  Chatgpt.Login(
+    path: "#{base}/state/#{Chatgpt.FILE}",
+    models_path: "#{base}/state/#{Chatgpt.MODELS_FILE}",
+    endpoints: endpoints,
+    lock: ATS.new(),
+    usage_cache: ATS.new(),
+  )
 end
 
 def fake_root(fake: Fake.Fake) -> String = fake.url.slice(0, fake.url.length - "/v1".length)

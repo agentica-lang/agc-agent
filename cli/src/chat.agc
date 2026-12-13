@@ -681,10 +681,13 @@ end
 
 def model_command(chat: Chat, model: Optional[String]) -> Result[Step]
   case model
+    some("refresh") -> tried(chat, refreshed_models(chat))
     some(text) -> tried(chat, model_changed(chat, text))
     none -> tried(chat, shown_setting(chat, "model"))
   end
 end
+
+def refreshed_models(chat: Chat) -> Result[Chat] = ok(note(chat, try Client.refresh_models(chat.server)))
 
 def model_changed(chat: Chat, text: String) -> Result[Chat]
   current = (try Client.session(chat.server, chat.id)).provider

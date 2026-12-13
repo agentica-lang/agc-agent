@@ -394,6 +394,7 @@ def test_the_session_commands_change_the_session() -> Result[Void]
       ok()
     },
     list_providers: -> { ok(Protocol.ProviderList(provider: "p", providers: [])) },
+    refresh_models: -> { ok("ChatGPT models: gpt-6.3-astra") },
     compact: ->(_id: String) { ok(true) },
   )
 
@@ -417,6 +418,11 @@ def test_the_session_commands_change_the_session() -> Result[Void]
   try Test.eq([model.prompt, model.serving], ["/thinking max", "p/other-model"])
   try Test.assert(model.effort == some("high"), "the level is high")
   try Test.eq([(try changes.recv(0)).effort, (try changes.recv(0)).model], [some("high"), some("other-model")])
+  refresh = App.update(model.with(prompt: "/model refresh", cursor: 14), enter())
+  updated = App.update(refresh.model, run(refresh.cmds[0])[0]).model
+  try Test.eq(updated.entries.last.text, "ChatGPT models: gpt-6.3-astra")
+  try Test.eq(updated.serving, model.serving)
+  try Test.eq(changes.empty?, true)
   compacting = App.update(model.with(prompt: "/compact", cursor: 8), enter())
   try Test.eq(compacting.model.entries.last.text, "compacting the history")
   done = App.update(compacting.model, run(compacting.cmds[0])[0]).model

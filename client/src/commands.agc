@@ -34,7 +34,7 @@ COMMANDS = [
     name: "/model",
     args: "[PROVIDER/]NAME",
     about: "change the model (and provider) from the next turn on; alone: pick or show it",
-    more: "a model the session's provider lists stays on it: openrouter/anthropic/x forces one",
+    more: "/model refresh updates the ChatGPT model list without changing the session",
   ),
   Usage(name: "/thinking", args: "[low|medium|high|default]", about: "the thinking level, or change it"),
   Usage(

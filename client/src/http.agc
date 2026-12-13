@@ -159,6 +159,16 @@ def list_providers(server: Server) -> Result[Protocol.ProviderList]
   Protocol.decode_provider_list(try call(server, "GET", Protocol.PROVIDERS_PATH, ""))
 end
 
+def refresh_models(server: Server) -> Result[String]
+  body = try call_within(server, "POST", Protocol.PROVIDERS_PATH, "", 65_000)
+  list = try Protocol.decode_provider_list(body)
+  for provider in list.providers
+    return ok("ChatGPT models: #{provider.models.join(", ")}") if provider.name == "chatgpt"
+  end
+
+  error("ChatGPT is no longer signed in")
+end
+
 def list_commands(server: Server, id: String) -> Result[Protocol.CommandList]
   Protocol.decode_command_list(try call(server, "GET", Protocol.commands_path(id), ""))
 end

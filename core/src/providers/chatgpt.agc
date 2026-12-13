@@ -15,6 +15,7 @@ import Logger from "std/logger"
 NAME = "chatgpt"
 LABEL = "ChatGPT Plus or Pro (Codex)"
 FILE = "chatgpt.json"
+MODELS_FILE = "chatgpt-models.json"
 ## The public client of the Codex CLI, which OpenAI's device-code login knows.
 CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann"
 ISSUER = "https://auth.openai.com"
@@ -63,6 +64,7 @@ end
 ## refreshes and saves of its tokens go one at a time (its holder and until when it holds it).
 struct Login
   path: String
+  models_path: String
   owner: Optional[Int] = none
   endpoints: Endpoints
   lock: ATS[String, String]
@@ -96,6 +98,7 @@ def login(state_dir: String, owner: Optional[Int], read: Fn[String, Result[Strin
   ok(
     Login(
       path: "#{state_dir}/#{FILE}",
+      models_path: "#{state_dir}/#{MODELS_FILE}",
       owner: owner,
       endpoints: try endpoints(read),
       lock: ATS.new(),
@@ -109,22 +112,15 @@ end
 def load(login: Login) -> Result[Optional[Tokens]]
   return ok(none) if not File.lstat(login.path).ok?
 
-  try usable(login)
+  file = try read_tokens(login)
+  tokens = Tokens(
+    access: file.access_token,
+    refresh: file.refresh_token,
+    account: file.account_id,
+    models: cached_models(login, file),
+  )
 
-  case JSON.decode(try File.read_text(login.path), TokenFile)
-    ok(file) ->
-      ok(
-        some(
-          Tokens(
-            access: file.access_token,
-            refresh: file.refresh_token,
-            account: file.account_id,
-            models: file.models,
-          ),
-        ),
-      )
-    error(_) -> error("#{login.path} is not a ChatGPT login: log in again")
-  end
+  ok(some(tokens))
 end
 
 ## Writes the file, one save or refresh at a time (`save`).
@@ -137,30 +133,34 @@ end
 
 ## Writes the file, private from the start: a new one under another name in the same folder, then renamed.
 def save(login: Login, tokens: Tokens) -> Result[Void]
-  text = JSON.encode(
-    JSON.object({
-      "access_token": JSON.from(tokens.access),
-      "refresh_token": JSON.from(tokens.refresh),
-      "account_id": JSON.from(tokens.account),
-      "models": JSON.from(tokens.models),
-    }),
-  )
-
-  # One there is checked again (its mode may have changed) and replaced in one step, keeping its mode.
   if File.lstat(login.path).ok?
     try usable(login)
-    return File.replace(login.path, text.bytes)
   end
 
-  # `Path.rename` refuses an existing target: that is how a lost race is detected (`io.exists`), where `Path.replace`
-  # would win it.
-  temp = "#{login.path}.#{OpenSSL.Random.hex(8)}.tmp"
-  moved = written(temp, login.path, text)
-  if not moved.ok?
-    _ = Path.remove(temp)
+  if not tokens.models.empty?
+    try cache_models(login, tokens.account, tokens.models)
   end
 
-  moved
+  save_tokens(login, tokens)
+end
+
+def refresh_models(login: Login) -> Result[Void]
+  tokens = try (try load(login)).to_result("sign in with /login chatgpt first")
+  return error("sign in with /login chatgpt first") if tokens.access.empty?
+
+  found = listed(login.endpoints, tokens.access, tokens.account)
+  case found
+    error(e) if e.code == some(401) ->
+      tokens = try renewed(login, tokens.access)
+      found = listed(login.endpoints, tokens.access, tokens.account)
+    _ -> nil
+  end
+
+  models = try found
+  holder = try locked(login)
+  result = update_models(login, tokens, models)
+  unlock(login, holder)
+  result
 end
 
 ## Removes the login file after the refresh in progress, or without waiting for it when that does not end.
@@ -179,7 +179,12 @@ def remove_locked(login: Login) -> Result[Void]
   login.usage_cache.delete(USAGE_LOCK)
   return ok() if not File.stat(login.path).ok?
 
-  Path.remove(login.path)
+  try Path.remove(login.path)
+  if usable(model_file(login)).ok?
+    _ = Path.remove(login.models_path)
+  end
+
+  ok()
 end
 
 ## Asks OpenAI for a device code.
@@ -415,6 +420,12 @@ struct TokenFile
   access_token: String
   refresh_token: String
   account_id: String
+  models: Optional[List[String]] = none
+end
+
+struct ModelCache
+  account: String
+  url: String
   models: List[String]
 end
 
@@ -517,6 +528,77 @@ def given(read: Fn[String, Result[String]], name: String, fallback: String) -> R
   error("#{name} must be an https:// URL (http:// only on this machine)")
 end
 
+def read_tokens(login: Login) -> Result[TokenFile]
+  try usable(login)
+  case JSON.decode(try File.read_text(login.path), TokenFile)
+    ok(file) -> ok(file)
+    error(_) -> error("#{login.path} is not a ChatGPT login: log in again")
+  end
+end
+
+def save_tokens(login: Login, tokens: Tokens) -> Result[Void]
+  text = JSON.encode(
+    JSON.object({
+      "access_token": JSON.from(tokens.access),
+      "refresh_token": JSON.from(tokens.refresh),
+      "account_id": JSON.from(tokens.account),
+    }),
+  )
+
+  write_private(login, text)
+end
+
+def write_private(login: Login, text: String) -> Result[Void]
+  # One there is checked again (its mode may have changed) and replaced in one step, keeping its mode.
+  if File.lstat(login.path).ok?
+    try usable(login)
+    return File.replace(login.path, text.bytes)
+  end
+
+  # `Path.rename` refuses an existing target: that is how a lost race is detected (`io.exists`), where `Path.replace`
+  # would win it.
+  temp = "#{login.path}.#{OpenSSL.Random.hex(8)}.tmp"
+  moved = written(temp, login.path, text)
+  if not moved.ok?
+    _ = Path.remove(temp)
+  end
+
+  moved
+end
+
+def model_file(login: Login) -> Login = login.with(path: login.models_path)
+
+def cached_models(login: Login, file: TokenFile) -> List[String]
+  cache = model_file(login)
+  if usable(cache).ok?
+    case JSON.decode(File.read_text(cache.path).unwrap_or(""), ModelCache)
+      ok(c) if c.account == file.account_id and c.url == login.endpoints.base_url -> return c.models
+      _ -> nil
+    end
+  end
+
+  file.models.unwrap_or([])
+end
+
+def cache_models(login: Login, account: String, models: List[String]) -> Result[Void]
+  cache = ModelCache(account: account, url: login.endpoints.base_url, models: models)
+  write_private(model_file(login), JSON.encode(cache))
+end
+
+def update_models(login: Login, tokens: Tokens, models: List[String]) -> Result[Void]
+  current = try read_tokens(login)
+  if current.access_token != tokens.access or current.account_id != tokens.account
+    return error("the ChatGPT login changed during model refresh")
+  end
+
+  try cache_models(login, tokens.account, models)
+  if current.models.some?
+    try save_tokens(login, tokens)
+  end
+
+  ok()
+end
+
 # A file there must be a regular file (not a link) that only its user may read.
 def usable(login: Login) -> Result[Void]
   return error("#{login.path} is not a regular file: it is not used") if (try File.lstat(login.path)).kind != "file"
@@ -561,7 +643,11 @@ def renewed_locked(login: Login, used: String) -> Result[Tokens]
   return ok(now) if now.access != used
 
   fresh = try refreshed(login.endpoints, now)
-  case save(login, fresh)
+  if not now.models.empty? and not File.lstat(login.models_path).ok?
+    _ = cache_models(login, now.account, now.models)
+  end
+
+  case save_tokens(login, fresh)
     ok(_) -> nil
     error(e) -> Logger.warning("the refreshed ChatGPT login was not saved: #{e.message}")
   end
@@ -620,8 +706,9 @@ end
 # The models of the account, in the order Codex lists them.
 def listed(endpoints: Endpoints, access: String, account: String) -> Result[List[String]]
   case LLM.models(LLM.codex(endpoints.base_url, access, account, LLM.Options(timeout_ms: endpoints.call_ms, tries: 1)))
-    ok(models) if not models.empty? -> ok(models.map { |m| m.id })
+    ok(models) if not models.empty? and models.all? { |m| not m.id.strip.empty? } -> ok(models.map { |m| m.id })
     ok(_) -> error("Codex listed no model for this account")
+    error(e) if e.code == some(401) -> error("Codex refused the login", code: 401)
     error(e) -> error("Codex did not list the models (#{e.kind})")
   end
 end

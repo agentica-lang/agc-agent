@@ -69,6 +69,71 @@ def test_a_busy_status_route_answers_503() -> Result[Void]
   end
 end
 
+def test_the_server_refreshes_an_old_login_and_keeps_the_last_good_catalog() -> Result[Void]
+  replies = [
+    "codex_models.json@hold",
+    "503:codex_unauthorized.json",
+    "401:codex_unauthorized.json",
+    "codex_refreshed.json",
+    "codex_models_new.json",
+  ]
+
+  setup = H.Setup(replies: replies, api: "openai_responses", chatgpt: true)
+  H.using(setup) do |h|
+    login = H.chatgpt_login(h.fake, h.base)
+    old = JSON.object({
+      "access_token": JSON.from(TOKENS.access),
+      "refresh_token": JSON.from(TOKENS.refresh),
+      "account_id": JSON.from(TOKENS.account),
+      "models": JSON.from(["old"]),
+    })
+
+    try File.open(login.path, "create_private") do |handle| File.write(handle, JSON.encode(old)) end
+    H.restarted(h, setup, "") do |r|
+      try Test.eq((try H.next_request(r)).path, "/codex/models")
+      try Test.eq(try model_names(r), ["old"])
+      H.release(r)
+      failed = try H.post(r, Protocol.PROVIDERS_PATH, "")
+      try Test.eq(failed.status, 400)
+      try Test.eq(try model_names(r), ["gpt-test-codex", "gpt-test-mini"])
+      try Test.eq((try File.read_text(login.path)).include?("models"), false)
+      refreshed = try H.post(r, Protocol.PROVIDERS_PATH, "")
+      try Test.eq(refreshed.status, 200)
+      try Test.eq(try model_names(r), ["gpt-6.3-astra", "gpt-test-codex"])
+      try Test.eq((try File.stat(login.models_path)).mode, 384)
+      try Test.eq((try File.read_text(login.models_path)).include?("secret"), false)
+      saved = (try Chatgpt.load(login)).unwrap!
+      try Test.eq(saved.access, "at-secret-2")
+      try Test.eq(saved.models, try model_names(r))
+      try Chatgpt.save(login, saved)
+      Test.eq(try Chatgpt.load(login), some(saved))
+    end
+  end
+end
+
+def model_names(h: H.Harness) -> Result[List[String]]
+  list = try Protocol.decode_provider_list((try H.get(h, Protocol.PROVIDERS_PATH)).text)
+  ok(list.providers.select { |p| p.name == "chatgpt" }.flat_map { |p| p.models })
+end
+
+def test_logout_during_a_model_refresh_discards_the_response() -> Result[Void]
+  setup = H.Setup(replies: ["codex_models.json@hold"], api: "openai_responses", chatgpt: true)
+  H.using(setup) do |h|
+    login = H.chatgpt_login(h.fake, h.base)
+    try Chatgpt.save(login, TOKENS)
+    H.restarted(h, setup, "") do |r|
+      _ = try H.next_request(r)
+      out = try H.call(r, "DELETE", Protocol.auth_path("chatgpt"), "", H.auth(r))
+      try Test.eq(out.status, 200)
+      H.release(r)
+      try Test.eq((try H.post(r, Protocol.PROVIDERS_PATH, "")).status, 400)
+      try Test.eq(try model_names(r), [])
+      try Test.eq(File.lstat(login.models_path).ok?, false)
+      Test.eq(try Chatgpt.load(login), none)
+    end
+  end
+end
+
 def test_usage_in_flight_does_not_cross_accounts() -> Result[Void]
   setup = H.Setup(replies: ["codex_usage.json@hold", "codex_usage.json"], api: "openai_responses", chatgpt: true)
   H.using(setup) do |h|
@@ -477,6 +542,7 @@ def test_the_chatgpt_provider_brings_its_model_and_its_urls_are_checked() -> Res
       "FINN_DATA_DIR": h.data_dir,
       "XDG_CONFIG_HOME": "#{h.base}/config",
       "FINN_PROVIDER": "chatgpt",
+      "FINN_CHATGPT_URL": login.endpoints.base_url,
     }
 
     options = try Config.from_env_with(->(n) { env.get(n).to_result("not set") }, &no_ant)
