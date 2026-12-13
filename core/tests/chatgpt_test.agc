@@ -69,6 +69,126 @@ def test_a_busy_status_route_answers_503() -> Result[Void]
   end
 end
 
+def test_the_server_refreshes_an_old_login_and_keeps_the_last_good_catalog() -> Result[Void]
+  replies = [
+    "codex_models.json@hold",
+    "503:codex_unauthorized.json",
+    "401:codex_unauthorized.json",
+    "codex_refreshed.json",
+    "codex_models_new.json",
+  ]
+
+  setup = H.Setup(replies: replies, api: "openai_responses", chatgpt: true)
+  H.using(setup) do |h|
+    login = H.chatgpt_login(h.fake, h.base)
+    try legacy_login(login, ["old"])
+    H.restarted(h, setup, "") do |r|
+      try Test.eq((try H.next_request(r)).path, "/codex/models")
+      try Test.eq(try model_names(r), ["old"])
+      H.release(r)
+      failed = try H.post(r, Protocol.PROVIDERS_PATH, "")
+      try Test.eq(failed.status, 400)
+      try Test.eq(try model_names(r), ["gpt-test-codex", "gpt-test-mini"])
+      try Test.eq((try File.read_text(login.path)).include?("models"), false)
+      refreshed = try H.post(r, Protocol.PROVIDERS_PATH, "")
+      try Test.eq(refreshed.status, 200)
+      try Test.eq(try model_names(r), ["gpt-6.3-astra", "gpt-test-codex"])
+      try Test.eq((try File.stat(login.models_path)).mode, 384)
+      try Test.eq((try File.read_text(login.models_path)).include?("secret"), false)
+      saved = (try Chatgpt.load(login)).unwrap!
+      try Test.eq(saved.access, "at-secret-2")
+      try Test.eq(saved.models, try model_names(r))
+      try Chatgpt.save(login, saved)
+      Test.eq(try Chatgpt.load(login), some(saved))
+    end
+  end
+end
+
+def model_names(h: H.Harness) -> Result[List[String]]
+  list = try Protocol.decode_provider_list((try H.get(h, Protocol.PROVIDERS_PATH)).text)
+  ok(list.providers.select { |p| p.name == "chatgpt" }.flat_map { |p| p.models })
+end
+
+def test_logout_during_a_model_refresh_discards_the_response() -> Result[Void]
+  setup = H.Setup(replies: ["codex_models.json@hold"], api: "openai_responses", chatgpt: true)
+  H.using(setup) do |h|
+    login = H.chatgpt_login(h.fake, h.base)
+    try Chatgpt.save(login, TOKENS)
+    H.restarted(h, setup, "") do |r|
+      _ = try H.next_request(r)
+      out = try H.call(r, "DELETE", Protocol.auth_path("chatgpt"), "", H.auth(r))
+      try Test.eq(out.status, 200)
+      H.release(r)
+      try Test.eq((try H.post(r, Protocol.PROVIDERS_PATH, "")).status, 400)
+      try Test.eq(try model_names(r), [])
+      try Test.eq(File.lstat(login.models_path).ok?, false)
+      Test.eq(try Chatgpt.load(login), none)
+    end
+  end
+end
+
+# The tokens are the login and the model list is not: a cache that cannot be written is a warning, and a login keeps
+# the list in its own file.
+def test_a_login_is_stored_when_the_model_cache_cannot_be_written() -> Result[Void]
+  setup = H.Setup(replies: [], api: "openai_responses", chatgpt: true)
+  H.using(setup) do |h|
+    login = uncached_login(h)
+    try Chatgpt.store(login, TOKENS)
+    try Test.eq((try File.stat(login.path)).mode, 384)
+    try Test.eq((try File.read_text(login.path)).include?("models"), true)
+    saved = (try Chatgpt.load(login)).unwrap!
+    try Test.eq([saved.access, saved.refresh, saved.account], [TOKENS.access, TOKENS.refresh, TOKENS.account])
+    Test.eq(saved.models, TOKENS.models)
+  end
+end
+
+# A 401 renewal whose cache cannot be written keeps the older list in the login file: the migration has nowhere else
+# to put it yet, so it is not dropped.
+def test_a_failed_cache_write_keeps_the_legacy_models() -> Result[Void]
+  setup = H.Setup(replies: ["codex_refreshed.json"], api: "openai_responses", chatgpt: true)
+  H.using(setup) do |h|
+    login = uncached_login(h)
+    try legacy_login(login, ["old"])
+    fresh = try Chatgpt.renewed(login, TOKENS.access)
+    try Test.eq(fresh.access, "at-secret-2")
+    saved = (try Chatgpt.load(login)).unwrap!
+    try Test.eq([saved.access, saved.refresh], ["at-secret-2", "rt-secret-2"])
+    try Test.eq(saved.models, ["old"])
+    Test.eq((try File.read_text(login.path)).include?("models"), true)
+  end
+end
+
+# The cache holds model names, not keys: a file whose mode is wrong is replaced by the next refresh, not refused for
+# good with the wording of the login file.
+def test_a_cache_file_with_another_mode_is_replaced() -> Result[Void]
+  setup = H.Setup(replies: ["codex_models_new.json"], api: "openai_responses", chatgpt: true)
+  H.using(setup) do |h|
+    login = H.chatgpt_login(h.fake, h.base)
+    try Chatgpt.save(login, TOKENS)
+    try Test.eq(try H.run("chmod", ["644", login.models_path]), 0)
+    try Chatgpt.refresh_models(login)
+    try Test.eq((try File.stat(login.models_path)).mode, 384)
+    saved = (try Chatgpt.load(login)).unwrap!
+    Test.eq(saved.models, ["gpt-6.3-astra", "gpt-test-codex"])
+  end
+end
+
+# A logout removes the model cache too: one that is not usable, and one left behind with no login file at all.
+def test_logout_removes_an_unusable_model_cache() -> Result[Void]
+  setup = H.Setup(replies: [], api: "openai_responses", chatgpt: true)
+  H.using(setup) do |h|
+    login = H.chatgpt_login(h.fake, h.base)
+    try Chatgpt.save(login, TOKENS)
+    try Test.eq(try H.run("chmod", ["644", login.models_path]), 0)
+    try Chatgpt.remove(login)
+    try Test.eq(File.lstat(login.models_path).ok?, false)
+    try Test.eq(try Chatgpt.load(login), none)
+    try File.write_text(login.models_path, "cache")
+    try Chatgpt.remove(login)
+    Test.eq(File.lstat(login.models_path).ok?, false)
+  end
+end
+
 def test_usage_in_flight_does_not_cross_accounts() -> Result[Void]
   setup = H.Setup(replies: ["codex_usage.json@hold", "codex_usage.json"], api: "openai_responses", chatgpt: true)
   H.using(setup) do |h|
@@ -83,6 +203,24 @@ def test_usage_in_flight_does_not_cross_accounts() -> Result[Void]
     try Test.eq((try Chatgpt.cached_usage(login)).map { |window| window.remaining }, [72.0, 40.0])
     seen = try H.next_request(h)
     Test.eq(bearer(seen), "other")
+  end
+end
+
+# A background refresh of the model list that lands between the two loads of a usage request is not a change of the
+# login: the answer is kept, and cached.
+def test_a_model_refresh_during_a_usage_request_keeps_the_answer() -> Result[Void]
+  setup = H.Setup(replies: ["codex_usage.json@hold"], api: "openai_responses", chatgpt: true)
+  H.using(setup) do |h|
+    login = H.chatgpt_login(h.fake, h.base)
+    try Chatgpt.save(login, TOKENS)
+    call = Task.spawn(-> { Chatgpt.cached_usage(login) })
+    _ = try H.next_request(h)
+    try Chatgpt.save(login, TOKENS.with(models: ["gpt-other"]))
+    try Test.eq((try Chatgpt.load(login)).unwrap!.models, ["gpt-other"])
+    H.release(h)
+    try Test.eq((try Task.await(call)).map { |window| window.remaining }, [72.0, 40.0])
+    try Test.eq((try Chatgpt.cached_usage(login)).map { |window| window.remaining }, [72.0, 40.0])
+    Test.eq(h.fake.seen.empty?, true)
   end
 end
 
@@ -477,6 +615,7 @@ def test_the_chatgpt_provider_brings_its_model_and_its_urls_are_checked() -> Res
       "FINN_DATA_DIR": h.data_dir,
       "XDG_CONFIG_HOME": "#{h.base}/config",
       "FINN_PROVIDER": "chatgpt",
+      "FINN_CHATGPT_URL": login.endpoints.base_url,
     }
 
     options = try Config.from_env_with(->(n) { env.get(n).to_result("not set") }, &no_ant)
@@ -502,6 +641,26 @@ def chatgpt_listed(h: H.Harness) -> Result[String]
       .map { |p| "#{p.name} #{p.from} #{p.asks} #{p.coming}" }
       .join(","),
   )
+end
+
+# The login file of a version before the model cache: the tokens and the `models` field of the list it fetched.
+def legacy_login(login: Chatgpt.Login, models: List[String]) -> Result[Void]
+  text = JSON.encode(
+    JSON.object({
+      "access_token": JSON.from(TOKENS.access),
+      "refresh_token": JSON.from(TOKENS.refresh),
+      "account_id": JSON.from(TOKENS.account),
+      "models": JSON.from(models),
+    }),
+  )
+
+  File.open(login.path, "create_private") do |handle| File.write(handle, text) end
+end
+
+# The login of a test whose model cache cannot be written: its cache folder does not exist.
+def uncached_login(h: H.Harness) -> Chatgpt.Login
+  login = H.chatgpt_login(h.fake, h.base)
+  login.with(models_path: "#{h.base}/no-such-folder/#{Chatgpt.MODELS_FILE}")
 end
 
 # The state of the device login once it is no longer waiting.

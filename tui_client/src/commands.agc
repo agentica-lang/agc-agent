@@ -3,6 +3,7 @@
 import Client from "pkg/client/client"
 import Protocol from "pkg/protocol/protocol"
 import TUI from "pkg/tui/tui"
+import JobsPanel from "jobs_panel"
 import AgentsPanel from "agents_panel"
 import Picker from "picker"
 import Side from "side"
@@ -45,6 +46,7 @@ def on_command(app: State.Model, command: Client.Command) -> State.Model
     Client.Command.Confine(on) -> confine_command(app, on)
     Client.Command.Profile(name) -> State.tried(app, profile_command(app, name))
     Client.Command.Mcp(name, reconnecting) -> mcp_command(app, name, reconnecting)
+    Client.Command.Jobs -> JobsPanel.opened(app)
     Client.Command.Agents -> AgentsPanel.opened(app)
     Client.Command.Compact -> compact_command(app)
     Client.Command.Logs(count) -> logs_command(app, count)
@@ -347,8 +349,19 @@ end
 # `/model NAME` changes the model.
 def model_command(app: State.Model, given: Optional[String]) -> State.Model
   case given
+    some("refresh") ->
+      backend = app.backend
+      cmd = TUI.Cmd.Run(-> { State.Msg.Note(refreshed_models(backend)) })
+      State.noted(State.effect(app, cmd), "refreshing ChatGPT models")
     some(text) -> State.tried(app, model_changed(app, text))
     none -> State.tried(app, model_picking(app))
+  end
+end
+
+def refreshed_models(backend: Client.Backend) -> String
+  case backend.refresh_models.call()
+    ok(text) -> text
+    error(e) -> "could not refresh ChatGPT models: #{e.message}"
   end
 end
 

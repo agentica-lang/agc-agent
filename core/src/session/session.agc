@@ -18,6 +18,7 @@ import Skills from "../ext/skills"
 import Logins from "../providers/logins"
 import Providers from "../providers/providers"
 import Extensions from "../config/registry"
+import Jobs from "../tools/jobs"
 import Sandbox from "../tools/sandbox"
 import Spec from "../tools/spec"
 import Tools from "../tools/tools"
@@ -36,6 +37,8 @@ LOAD_MS = 60_000
 KIND_UNKNOWN_API = "core.unknown_api"
 ## The requests that may wait for one load; past them a request answers 503.
 MAX_WAITING = 64
+## The first line the offset footer of a `job` reply starts with (see `without_footer`).
+JOB_FOOTER = "[output offset: "
 
 ## The registry, which owns the sessions.
 struct Sessions
@@ -65,7 +68,15 @@ def folder(options: Config.Options) -> String = "#{options.data_dir}/#{SESSIONS_
 ## the providers.
 def start(given: Config.Options, store: Optional[Store.Port] = none) -> Sessions
   observers = given.registry.map { |served| Extensions.observe(served.registry) }.unwrap_or([])
-  options = given.with(logins: some(Logins.start(given.providers, given.login)), observers: observers)
+  jobs_dir = "#{folder(given)}/jobs"
+  jobs_ref = Jobs.start(jobs_dir, Jobs.GRACE_MS, given.job_told)
+  jobs = Jobs.handle(jobs_ref, jobs_dir)
+  options = given.with(
+    logins: some(Logins.start(given.providers, given.login)),
+    observers: observers,
+    jobs: some(jobs),
+  )
+
   warn_profiles(options)
   port = store.unwrap_or(Store.disk())
   init = -> {
@@ -74,6 +85,15 @@ def start(given: Config.Options, store: Optional[Store.Port] = none) -> Sessions
   }
 
   registry = Actor.start(Actor.Behaviour(init: init, handle: &handle, terminate: some(&terminate)))
+  # The jobs' startup replay tells the sessions that ended a job unnotified, through this registry.
+  Jobs.attach(jobs_ref) do |session, id, text|
+    woke = SessionActor.wake(try find_at(registry.address, session), text, "job:#{id}")
+    case woke
+      ok(_) -> ok()
+      error(e) -> error(e.message, kind: e.kind)
+    end
+  end
+
   gate: Channel[Bool] = Channel.new(1)
   _ = gate.send(true, 0)
   # The disconnect sweep: a task of the registry start casts `Sweep` every tick (a fraction of the grace), and
@@ -365,6 +385,44 @@ def stop_turn(sessions: Sessions, id: String, turn_id: Optional[String]) -> Resu
   end
 
   ok(stopped)
+end
+
+## The jobs actor keeps older running jobs even when they fall outside the tool's recent list.
+def list_jobs(sessions: Sessions, id: String) -> Result[Protocol.JobList]
+  port = try jobs_of(sessions, id)
+  listed = try port.list.call(id)
+  jobs = (listed.older_running + listed.infos).map do |job|
+    command = job.command
+    if command.length > Jobs.COMMAND_MAX
+      command = "#{command.slice(0, Jobs.COMMAND_MAX)}…"
+    end
+
+    Protocol.JobSummary(id: job.id, command: command, state: job.state, status: job.status)
+  end
+
+  ok(Protocol.JobList(jobs: jobs, total: listed.total))
+end
+
+def job_output(sessions: Sessions, id: String, job: String) -> Result[Protocol.JobText]
+  port = try jobs_of(sessions, id)
+  ok(Protocol.JobText(text: without_footer(try port.output.call(id, job, none))))
+end
+
+## The offset footer of a `job` reply tells the model where to read on; the panel always reads the whole tail, so it
+## goes, with the line it starts.
+def without_footer(text: String) -> String
+  lines = text.split("\n")
+  return text if lines.size < 2
+
+  last = lines.last
+  return text if not last.start_with?(JOB_FOOTER) or not last.end_with?("]") or last.length == JOB_FOOTER.length + 1
+
+  lines.take(lines.size - 1).join("\n")
+end
+
+def kill_job(sessions: Sessions, id: String, job: String) -> Result[Protocol.JobText]
+  port = try jobs_of(sessions, id)
+  ok(Protocol.JobText(text: try port.kill.call(id, job)))
 end
 
 ## Lists the direct child subagents of `id`, oldest first, including both retained and ephemeral children.
@@ -697,6 +755,10 @@ def agent_summary(sessions: Sessions, parent_cwd: String, child: Entry) -> Proto
 end
 
 def terminate(registry: Registry) -> Void
+  for jobs in option_list(registry.options.jobs)
+    jobs.stop_all.call()
+  end
+
   for entry in registry.sessions
     for session in option_list(entry.session)
       _ = Actor.stop(session, CALL_MS)
@@ -841,18 +903,54 @@ end
 def delete_entry(registry: Registry, target: Entry, reply: Actor.Reply[Result[Void]]) -> Actor.Step[Registry]
   case ended(target)
     ok(entry) ->
-      removed = Store.remove(entry.file)
-      sessions = registry.sessions.map { |e| replaced(e, entry) }
-      if removed.ok?
-        sessions = without_session(registry.with(sessions: sessions), entry, "deleted")
+      # The jobs of the session and its children go first: if they cannot be removed the delete fails, the
+      # session (and its file) stays, and the registry keeps the entry `ended` left (unloaded; it loads again
+      # on its next use). A delete never reports success with output retained behind it.
+      case forget_jobs(registry, family_of(registry, entry))
+        ok(_) ->
+          removed = Store.remove(entry.file)
+          sessions = registry.sessions.map { |e| replaced(e, entry) }
+          if removed.ok?
+            sessions = without_session(registry.with(sessions: sessions), entry, "deleted")
+          end
+
+          Actor.reply(reply, removed)
+          Actor.continue(registry.with(sessions: sessions))
+        error(e) ->
+          Actor.reply(reply, error(e.message, kind: e.kind))
+          Actor.continue(registry.with(sessions: registry.sessions.map { |en| replaced(en, entry) }))
       end
 
-      Actor.reply(reply, removed)
-      Actor.continue(registry.with(sessions: sessions))
     error(e) ->
       Actor.reply(reply, error(e))
       Actor.continue(registry)
   end
+end
+
+# The entry and its descendants, whose jobs a delete takes with it (`without_session` removes them together).
+def family_of(registry: Registry, entry: Entry) -> List[Entry]
+  family = [entry]
+  for child in children(registry.sessions, entry.summary.id)
+    family = family + family_of(registry, child)
+  end
+
+  family
+end
+
+def jobs_of(sessions: Sessions, id: String) -> Result[Spec.Jobs]
+  _ = try folder_of(sessions, id)
+  sessions.options.jobs.to_result("background jobs unavailable")
+end
+
+# Forgets the jobs of every entry of a delete, in order; the first failure stops the delete.
+def forget_jobs(registry: Registry, family: List[Entry]) -> Result[Void]
+  for jobs in option_list(registry.options.jobs)
+    for entry in family
+      try jobs.forget.call(entry.summary.id)
+    end
+  end
+
+  ok()
 end
 
 # The address of a loaded session, or the channel that gets it once its load ends.
@@ -1195,6 +1293,11 @@ def entry(
 
   system = assembled(prompt)
   builtins = builtins_of(options, context.root, prompt.catalog)
+  jobs = options.jobs
+  if header.parent.some? and not header.retained
+    jobs = none
+  end
+
   for warning in builtins.flat_map { |b| b.warnings }
     Logger.warning(warning)
   end
@@ -1212,6 +1315,7 @@ def entry(
       before: before_of(options, header),
       session: some(header.id),
       host: some(host_of(opened.registry, options, header)),
+      jobs: jobs,
     ),
     builtins: builtins,
     keep_events: options.keep_events,
@@ -1818,7 +1922,20 @@ def host_of(at: Address[Msg], options: Config.Options, header: Store.Header) -> 
       host_watch(reach, id, names, handler)
     },
     retained: -> { retained_of(reach) },
+    wake: some(->(id: String, text: String, source: String) { host_wake(reach, id, text, source) }),
   )
+end
+
+# A wake of the session itself or its parent, with the source it was given (a job's end note: `job:ID`); other ids
+# are refused, as `host_send` refuses them.
+def host_wake(reach: Reach, id: String, text: String, source: String) -> Result[Protocol.MessageAccepted]
+  return SessionActor.wake(try find_at(reach.at, id), text, source) if id == reach.session
+
+  for parent in option_list(reach.parent)
+    return SessionActor.wake(try find_at(reach.at, id), text, source) if id == parent
+  end
+
+  error("no session #{id}", kind: Protocol.KIND_SESSION_NOT_FOUND)
 end
 
 ## The ids of the session's retained subagents, oldest first: the persisted children that stay after a restart.

@@ -62,8 +62,10 @@ def moved(state: Session.State, entry: Int) -> Result[Moved]
   # The waiting wakes stay with the session, not with the branch history: the branch and the snapshot of the live
   # list go in one write, so a crash leaves the old branch with the old list or the new branch with the new one. An
   # empty snapshot clears what the target branch still waits for, so a consumed wake never comes back by navigating.
+  # A chain that ends in `pending` records needs the snapshot even with nothing waiting now: those records hold
+  # wakes a turn already took, and a load folds them into the waiting list (see `Store.Saved.pending`).
   snapshot: Optional[List[Store.Parked]] = none
-  if not state.parked.empty? or not saved.parked.empty?
+  if not state.parked.empty? or not saved.parked.empty? or not saved.pending.empty?
     snapshot = some(state.parked.map { |parked| Store.Parked(text: parked.text, source: parked.source) })
   end
 

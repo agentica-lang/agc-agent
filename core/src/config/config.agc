@@ -47,6 +47,7 @@ import Permissions from "../approval/permissions"
 import Providers from "../providers/providers"
 import Extensions from "registry"
 import Sandbox from "../tools/sandbox"
+import Spec from "../tools/spec"
 import Tools from "../tools/tools"
 import Xdg from "../xdg"
 
@@ -99,6 +100,9 @@ struct Options
   asking: Bool = false
   ## The tools after the built-in ones: those of the extensions (the MCP servers' come later, through `registry`).
   tools: List[Tools.Tool] = []
+  ## The background jobs of the server; `Sessions.start` sets it, a session's context carries it to the tools, and
+  ## deleting a session or stopping the server stops its jobs through it.
+  jobs: Optional[Spec.Jobs] = none
   ## What the extensions add (`Core.serve`), with the core's own (the skills, MCP and the approval).
   registry: Optional[Extensions.Served] = none
   ## The observers of the extensions' `Seen` handlers, which the sessions start (`Sessions.start`).
@@ -158,6 +162,9 @@ struct Options
   before_load: Optional[Fn[String, Void]] = none
   ## Runs in that task once what it read is on its way to the registry: a seam for the tests.
   after_load: Optional[Fn[String, Void]] = none
+  ## Told with a session and a job id once that job's record is on disk as notified (`Jobs.start`): a seam for the
+  ## tests, which wait on the flag this way instead of reading the meta file.
+  job_told: Optional[Fn[String, String, Void]] = none
   ## Code mode: the model may also call the tools from a Python script (`run_script`).
   code_mode: Optional[CodeMode.Settings] = none
   ## Code mode is off because this machine has no Monty worker, not because `FINN_CODE_MODE=0` asked.

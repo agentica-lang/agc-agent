@@ -282,11 +282,11 @@ def test_shortcuts_scrolls_on_a_small_screen() -> Result[Void]
 
   try Test.assert(not screen(opened).any? { |row| row.include?("/mcp: Esc") }, "the last rows are below")
   scrolled = opened
-  for _ in 0...12
+  for _ in 0...20
     scrolled = App.update(scrolled, key(TUI.Key.PageDown)).model
   end
 
-  try Test.assert(screen(scrolled).any? { |row| row.include?("/mcp: Esc") }, "#{screen(scrolled)}")
+  try Test.assert(screen(scrolled).any? { |row| row.include?("all keys") }, "#{screen(scrolled)}")
   Test.assert(not screen(scrolled).any? { |row| row.include?("send the message") }, "the first rows are above")
 end
 
@@ -391,4 +391,15 @@ def test_only_the_title_takes_the_focus_style() -> Result[Void]
   rich_plain = Side.rows(rich.with(focused: false), 40, 6, true, keys)
   try Test.eq(rich_plain[0].look, Layout.Look.Plain)
   Test.eq(rich_plain[1].look, Layout.Look.Rich)
+end
+
+# Output lines keep their spaces and wrap at the panel edge; the list view of the same panel wraps from plain lines
+# instead, so only the output view asks for them.
+def test_output_keeps_its_spaces_and_wraps_at_the_edge() -> Result[Void]
+  output = Side.of("job-1", ["    indented"]).with(verbatim: true)
+  try Test.eq(Side.fitted(output, 40).wrapped, ["    indented"])
+  try Test.eq(Side.fitted(output, 4).wrapped, ["    ", "inde", "nted"])
+  plain = Side.retitled(Side.fitted(output, 40), "Jobs", "↑↓ Enter output Del kill", ["    indented"])
+  try Test.eq(plain.verbatim, false)
+  Test.eq(plain.wrapped, ["indented"])
 end

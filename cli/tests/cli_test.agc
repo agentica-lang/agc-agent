@@ -984,6 +984,11 @@ end
 # them all with
 # the session's slash commands.
 def test_session_commands() -> Result[Void]
+  catalog = Protocol.ProviderList(
+    provider: "local",
+    providers: [Protocol.ProviderInfo(name: "chatgpt", api: "openai_responses", models: ["gpt-6.3-astra"])],
+  )
+
   list = Protocol.SessionList(
     sessions: [
       Protocol.SessionSummary(id: "s1", cwd: "/work", model: "m", api: "openai"),
@@ -1009,6 +1014,11 @@ def test_session_commands() -> Result[Void]
       replies: [Fake.Reply(body: "{}"), Fake.Reply(body: "{}")],
     ),
     providers_route(),
+    Fake.Route(
+      method: "POST",
+      path: Protocol.PROVIDERS_PATH,
+      replies: [Fake.Reply(body: Protocol.encode_provider_list(catalog))],
+    ),
     Fake.Route(method: "GET", path: Protocol.session_path("s1"), replies: [Fake.Reply(session: "session_idle.json")]),
     Fake.Route(
       method: "GET",
@@ -1031,6 +1041,8 @@ def test_session_commands() -> Result[Void]
   Driver.within(routes) do |rig|
     cli = try Driver.start(rig.dir, PLAIN)
     try Driver.read_until(cli, "[session s1]")
+    try Driver.say(cli, "/model refresh")
+    try Driver.read_until(cli, "ChatGPT models: gpt-6.3-astra")
     try Driver.say(cli, "/model fireworks/qwen3")
     try Driver.read_until(cli, "[model fireworks/qwen3 from the next turn]")
     try Driver.say(cli, "/thinking max")

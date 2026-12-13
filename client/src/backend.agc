@@ -23,6 +23,7 @@ struct Backend
   fork: Fn[String, Optional[Int], Result[Protocol.Branched]]
   list_sessions: Fn[Result[Protocol.SessionList]]
   list_providers: Fn[Result[Protocol.ProviderList]]
+  refresh_models: Fn[Result[String]]
   list_profiles: Fn[String, Result[Protocol.ProfileList]]
   ## The MCP servers of the user and of the session's folder, and a new start of one by name.
   mcp: Fn[String, Result[Protocol.McpStatus]]
@@ -50,6 +51,9 @@ struct Backend
   ## What the server's config asks of the full screen: the mouse and the clipboard (one read of the status).
   display: Fn[Http.Display]
   status_segments: Fn[String, Result[Protocol.StatusSegments]]
+  list_jobs: Fn[String, Result[Protocol.JobList]]
+  job_output: Fn[String, String, Result[Protocol.JobText]]
+  kill_job: Fn[String, String, Result[Protocol.JobText]]
   list_agents: Fn[String, Result[Protocol.AgentList]]
   stop_agent: Fn[String, String, Result[Bool]]
 end
@@ -72,6 +76,7 @@ def http_backend(server: Http.Server) -> Backend
     fork: ->(id, entry) { Http.fork(server, id, entry) },
     list_sessions: -> { Http.list_sessions(server) },
     list_providers: -> { Http.list_providers(server) },
+    refresh_models: -> { Http.refresh_models(server) },
     list_profiles: ->(id) { Http.list_profiles(server, id) },
     mcp: ->(id) { Http.mcp_status(server, id) },
     mcp_reconnect: ->(id, name) { Http.mcp_reconnect(server, id, name) },
@@ -93,6 +98,9 @@ def http_backend(server: Http.Server) -> Backend
     yolo_warning: -> { Http.yolo_warning(server) },
     display: -> { Http.display(server) },
     status_segments: ->(id) { Http.status_segments(server, id) },
+    list_jobs: ->(id) { Http.list_jobs(server, id) },
+    job_output: ->(id, job) { Http.job_output(server, id, job) },
+    kill_job: ->(id, job) { Http.kill_job(server, id, job) },
     list_agents: ->(id) { Http.list_agents(server, id) },
     stop_agent: ->(id, child) { Http.stop_agent(server, id, child) },
   )
@@ -117,6 +125,7 @@ def unreachable_backend() -> Backend
     fork: ->(_id, _entry) { failed() },
     list_sessions: -> { failed() },
     list_providers: -> { failed() },
+    refresh_models: -> { failed() },
     list_profiles: ->(_id) { failed() },
     mcp: ->(_id) { failed() },
     mcp_reconnect: ->(_id, _name) { failed() },
@@ -136,6 +145,9 @@ def unreachable_backend() -> Backend
     yolo_warning: -> { Http.YOLO_ASKS_NOT },
     display: -> { Http.unset() },
     status_segments: ->(_id) { failed() },
+    list_jobs: ->(_id) { failed() },
+    job_output: ->(_id, _job) { failed() },
+    kill_job: ->(_id, _job) { failed() },
     list_agents: ->(_id) { failed() },
     stop_agent: ->(_id, _child) { failed() },
   )

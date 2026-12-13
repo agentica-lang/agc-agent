@@ -80,6 +80,11 @@ def test_commands_parse_with_their_arguments() -> Result[Void]
     "#{keys}",
   )
 
+  try Test.assert(
+    keys.any? { |line| line.start_with?("/jobs: Enter ") } and keys.any? { |line| line.start_with?("/jobs: Del ") },
+    "#{keys}",
+  )
+
   chat = Client.help([], Client.CHAT_KEYS)
   Test.assert(not chat.any? { |line| line.include?("F6") }, "#{chat}")
 end
@@ -388,6 +393,7 @@ def test_the_display_is_read_from_the_server_status() -> Result[Void]
   a = try asked(status.with(mouse: some(false), clipboard: some(setting), statusline: some(layout)))
   b = try asked(status)
   try Test.eq([a.mouse, b.mouse], [false, true])
+  try Test.eq([a.clipboard_known, b.clipboard_known, Http.unset().clipboard_known], [true, false, false])
   try Test.eq(a.clipboard, setting)
   try Test.eq(b.clipboard, Protocol.ClipboardSetting())
   try Test.eq([a.statusline, b.statusline], [some(layout), none])
@@ -458,6 +464,26 @@ def test_a_quiet_event_stream_is_not_cut() -> Result[Void]
   _ = HTTP.wait(listening)
   try Test.eq(cut.ok?, false)
   Test.eq(try read, "id: 1\ndata: {}\n\nid: 2\ndata: {}\n\n")
+end
+
+# A refreshed catalog is listed on one line, with the model names printable as every other text of the server: a
+# terminal never reads an escape or a bidi control from a model slug.
+def test_a_model_refresh_lists_printable_names() -> Result[Void]
+  list = Protocol.ProviderList(
+    provider: "chatgpt",
+    providers: [
+      Protocol.ProviderInfo(name: "chatgpt", api: "openai_responses", models: ["gpt#{String.from_code(27)}[2Jx"]),
+    ],
+  )
+
+  body = Protocol.encode_provider_list(list)
+  app = HTTP.app(->(_request) { ok(HTTP.Response(status: 200, headers: [], body: body.bytes)) })
+  listening = try HTTP.serve("127.0.0.1", 0, app)
+  server = Http.Server(url: "http://127.0.0.1:#{HTTP.local_port(listening)}", token: "t")
+  note = Http.refresh_models(server)
+  HTTP.close_server(listening)
+  _ = HTTP.wait(listening)
+  Test.eq(note, ok("ChatGPT models: gpt [2Jx"))
 end
 
 # A file that appears before the export is made is an error and is left as it is.

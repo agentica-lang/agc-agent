@@ -314,6 +314,10 @@ struct State
   ## its target file holds, so a consumed wake never comes back by navigating. A fork or copy keeps none: waiting
   ## wakes stay with the original session.
   parked: List[Parked] = []
+  ## The job ids whose end note this session already accepted (`job:<id>` wakes), oldest first, capped: a retry of
+  ## the same wake (its first reply lost) is answered as already received instead of delivered twice. Per-process,
+  ## rebuilt at load from the parked job wakes; the jobs' own notified flag covers restarts.
+  job_receipts: List[String] = []
   ## A stop waits for the next user message: wakes park meanwhile, so none restarts a stopped turn. Per-process
   ## only: a restart closes the window but keeps the parked wakes, so no parked answer is lost.
   stop_window: Bool = false

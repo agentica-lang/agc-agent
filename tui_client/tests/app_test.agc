@@ -6,9 +6,12 @@ import Approvals from "../src/approvals"
 import Args from "../src/args"
 import Editor from "../src/editor"
 import Input from "../src/input"
+import Logins from "../src/logins"
 import Picker from "../src/picker"
 import Prompt from "../src/prompt"
 import Rate from "../src/rate"
+import JobsPanel from "../src/jobs_panel"
+import Status from "../src/status"
 import Session from "../src/session"
 import State from "../src/state"
 import Transcript from "../src/transcript"
@@ -94,22 +97,22 @@ def test_status_poll_loads_once_at_a_time_and_recovers_after_failure() -> Result
   gone_poll = App.update(shown.with(backend: gone_backend), App.Msg.StatusTick)
   gone = App.update(gone_poll.model, run(gone_poll.cmds[0])[0]).model
   try Test.eq(App.update(gone, App.Msg.StatusTick).cmds.size, 0)
-  Test.eq(App.subscriptions(gone).size, 1)
+  Test.eq(App.subscriptions(gone).size, 2)
 end
 
 # The default row asks for the quota only in a ChatGPT session; a layout with the quota only does the same.
 def test_the_quota_is_polled_only_in_a_chatgpt_session() -> Result[Void]
   local = model_of(60, 8).with(id: "s1", serving: "local/m")
   chatgpt = local.with(serving: "chatgpt/m")
-  try Test.eq([App.subscriptions(local).size, App.subscriptions(chatgpt).size], [1, 2])
+  try Test.eq([App.subscriptions(local).size, App.subscriptions(chatgpt).size], [2, 3])
   only = some(Protocol.StatusLine(left: ["state", "chatgpt.quota"], right: ["model"]))
   try Test.eq(
     [App.subscriptions(local.with(statusline: only)).size, App.subscriptions(chatgpt.with(statusline: only)).size],
-    [1, 2],
+    [2, 3],
   )
 
   extra = some(Protocol.StatusLine(left: ["extra"], right: []))
-  try Test.eq(App.subscriptions(local.with(statusline: extra)).size, 2)
+  try Test.eq(App.subscriptions(local.with(statusline: extra)).size, 3)
   Test.eq(App.update(local, App.Msg.StatusTick).cmds.size, 0)
 end
 
@@ -394,6 +397,7 @@ def test_the_session_commands_change_the_session() -> Result[Void]
       ok()
     },
     list_providers: -> { ok(Protocol.ProviderList(provider: "p", providers: [])) },
+    refresh_models: -> { ok("ChatGPT models: gpt-6.3-astra") },
     compact: ->(_id: String) { ok(true) },
   )
 
@@ -417,6 +421,11 @@ def test_the_session_commands_change_the_session() -> Result[Void]
   try Test.eq([model.prompt, model.serving], ["/thinking max", "p/other-model"])
   try Test.assert(model.effort == some("high"), "the level is high")
   try Test.eq([(try changes.recv(0)).effort, (try changes.recv(0)).model], [some("high"), some("other-model")])
+  refresh = App.update(model.with(prompt: "/model refresh", cursor: 14), enter())
+  updated = App.update(refresh.model, run(refresh.cmds[0])[0]).model
+  try Test.eq(updated.entries.last.text, "ChatGPT models: gpt-6.3-astra")
+  try Test.eq(updated.serving, model.serving)
+  try Test.eq(changes.empty?, true)
   compacting = App.update(model.with(prompt: "/compact", cursor: 8), enter())
   try Test.eq(compacting.model.entries.last.text, "compacting the history")
   done = App.update(compacting.model, run(compacting.cmds[0])[0]).model
@@ -565,7 +574,7 @@ def test_a_bang_line_runs_a_shell_command() -> Result[Void]
   try Test.eq([sending.model.prompt, "#{sending.model.outbox}", "#{sending.cmds.size}"], ["", "[]", "1"])
   started = Protocol.Event.ShellStarted(Protocol.ShellStarted(shell_id: "sh1", command: "echo one", context: true))
   running = App.update(sending.model, App.Msg.Stream(1, [Client.Item.Event(some(1), started)])).model
-  try Test.eq([running.shell, App.subscriptions(running).size == 2], [true, true])
+  try Test.eq([running.shell, App.subscriptions(running).size == 3], [true, true])
   try Test.assert(rows(running).include?("$ echo one"), "the command is drawn: #{rows(running)}")
   stopping = App.update(running, App.Msg.Key(TUI.Event.Key(TUI.Key.Escape, TUI.Mods())))
   try Test.eq([stopping.model.stopping, stopping.model.entries.last.text == "stopping the command"], [true, true])
@@ -859,7 +868,7 @@ def test_a_command_running_on_attach_waits_for_its_end() -> Result[Void]
   model = model_of(40, 8).with(backend: backend, id: "s1", generation: 1)
   resynced = App.update(model, App.Msg.Stream(1, [Client.Item.Event(some(3), Protocol.Event.Resync)])).model
   Task.await(resynced.stream.unwrap!)
-  try Test.eq([resynced.shell, App.subscriptions(resynced).size == 2], [true, true])
+  try Test.eq([resynced.shell, App.subscriptions(resynced).size == 3], [true, true])
   cut = Protocol.ShellFinished(
     shell_id: "sh1",
     command: "make",
@@ -2031,7 +2040,7 @@ def test_a_device_login_shows_its_code_polls_and_esc_cancels() -> Result[Void]
   )
 
   list = Protocol.LoginList(providers: [chatgpt], first: false)
-  device = Protocol.DeviceLogin(user_code: "ABCD-1234", url: "https://auth.example/device", expires_in: 900)
+  device = Protocol.DeviceLogin(user_code: "AbCd-1234", url: "https://auth.example/device", expires_in: 900)
   waiting = Protocol.DeviceState(state: Protocol.DEVICE_WAITING, message: "")
   done = Protocol.DeviceState(state: Protocol.DEVICE_DONE, message: "")
   picking = model_of(80, 12).with(picker: some(Picker.logins(list)))
@@ -2041,11 +2050,12 @@ def test_a_device_login_shows_its_code_polls_and_esc_cancels() -> Result[Void]
   serial = started.model.device_serial
   shown = App.update(started.model, App.Msg.DeviceStarted("chatgpt", serial, ok(device)))
   try Test.eq(shown.cmds.size, 1)
-  try Test.assert(
-    rows(shown.model).any? { |row| row.include?("enter ABCD-1234 at https://auth.example/device") },
-    "code",
-  )
+  dialog = rows(shown.model).join(" ")
+  for label in [device.user_code, device.url, "c Copy code", "Esc stop waiting"]
+    try Test.assert(dialog.include?(label), label)
+  end
 
+  try Test.eq(shown.model.entries.any? { |e| e.text.include?(device.user_code) }, false)
   polled = App.update(shown.model, App.Msg.DevicePolled("chatgpt", serial, ok(waiting)))
   try Test.eq([polled.model.device.some?, polled.cmds.size == 1], [true, true])
   typed = App.update(polled.model, App.Msg.Key(TUI.Event.Char("x", TUI.Mods()))).model
@@ -2059,6 +2069,7 @@ def test_a_device_login_shows_its_code_polls_and_esc_cancels() -> Result[Void]
   shown_again = App.update(only, App.Msg.DeviceStarted("chatgpt", again, ok(device))).model
   ended = App.update(shown_again, App.Msg.DevicePolled("chatgpt", again, ok(done))).model
   try Test.eq(ended.exit, some(0))
+  try Test.eq(ended.device.none?, true)
   failed = App.update(
     shown_again,
     App.Msg.DevicePolled("chatgpt", again, ok(Protocol.DeviceState(state: Protocol.DEVICE_FAILED, message: "denied"))),
@@ -2069,6 +2080,140 @@ def test_a_device_login_shows_its_code_polls_and_esc_cancels() -> Result[Void]
     failed.entries.any? { |e| e.text.include?("the login of chatgpt failed: denied") },
     "the failure is said",
   )
+end
+
+def test_standalone_login_uses_the_server_clipboard_and_skips_closed_requests() -> Result[Void]
+  provider = Protocol.LoginStatus(
+    name: "chatgpt",
+    label: "ChatGPT",
+    key_env: "",
+    from: "",
+    coming: false,
+    asks: Protocol.ASKS_DEVICE,
+  )
+
+  device = Protocol.DeviceLogin(user_code: "MiX-12", url: "https://auth.example/device", expires_in: 900)
+  setting = Protocol.ClipboardSetting(provider: "command", command: ["fake-copy", "--stdin"])
+  base = model_of(80, 12)
+  backend = base.backend.with(
+    list_logins: -> { ok(Protocol.LoginList(providers: [provider], first: false)) },
+    device_start: ->(_name: String) { ok(device) },
+    display: -> { Client.Display(mouse: true, clipboard: setting) },
+  )
+
+  calls: Channel[String] = Channel.new(4)
+  seeded = base.with(
+    backend: backend,
+    write: ->(text: String) { _ = calls.send(text, 0) },
+    run: ->(argv: List[String], input: Bytes) {
+      _ = calls.send("#{argv.join(" ")}:#{String.from_bytes(input).unwrap!}", 0)
+      ok("")
+    },
+  )
+
+  start = try Logins.login_only(seeded, some("chatgpt"))
+  shown = App.update(start.with(effects: []), run(start.effects.last)[0]).model
+  copying = App.update(shown, key_char("c"))
+  try Test.eq(copying.cmds.size, 1)
+  done = App.update(copying.model, run(copying.cmds[0])[0]).model
+  try Test.eq(calls.recv(0), ok("fake-copy --stdin:MiX-12"))
+  try Test.assert(rows(done).join(" ").include?("Code copied"), "command succeeded")
+  queued = App.update(done, key_char("c"))
+  stopped = App.update(queued.model, escape()).model
+  try Test.assert(stopped.line.unwrap_or("").include?("stopped waiting"), "local stop only")
+  _ = run(queued.cmds[0])
+  try Test.error?(calls.recv(0))
+  expiring = App.update(done, key_char("c"))
+  expired = Protocol.DeviceState(state: Protocol.DEVICE_FAILED, message: "expired")
+  _ = App.update(expiring.model, App.Msg.DevicePolled("chatgpt", done.device_serial, ok(expired)))
+  _ = run(expiring.cmds[0])
+  try Test.error?(calls.recv(0))
+  missing = backend.with(display: base.backend.display)
+  fallback = try Logins.login_only(seeded.with(backend: missing), some("chatgpt"))
+  waiting = App.update(fallback.with(effects: []), run(fallback.effects.last)[0]).model
+  unavailable = App.update(waiting, key_char("c"))
+  try Test.eq(unavailable.cmds.size, 0)
+  try Test.assert(rows(unavailable.model).join(" ").include?("Copy unavailable"), "no automatic fallback")
+  Test.error?(calls.recv(0))
+end
+
+def test_device_copy_feedback_keeps_the_code_visible_at_46_by_7() -> Result[Void]
+  device = Protocol.DeviceLogin(user_code: "AbCd-1234", url: "https://auth.example/device", expires_in: 900)
+  base = model_of(46, 7).with(
+    clipboard: Protocol.ClipboardSetting(provider: "osc52"),
+    write: ->(_text: String) { nil },
+  )
+
+  shown = App.update(base, App.Msg.DeviceStarted("chatgpt", base.device_serial, ok(device))).model
+  for known in [false, true]
+    copied = App.update(shown.with(clipboard_known: known), key_char("c")).model
+    screen = rows(copied).join(" ")
+    for label in [device.user_code, device.url, "c Copy code", "Esc stop waiting"]
+      try Test.assert(screen.include?(label), label)
+    end
+
+    if known
+      try Test.assert(screen.include?("OSC 52") and screen.include?("unconfirmed"), "terminal copy")
+    else
+      try Test.assert(screen.include?("Copy unavailable"), "manual entry")
+    end
+  end
+
+  ok()
+end
+
+def test_device_copy_preserves_the_draft_and_ignores_late_results() -> Result[Void]
+  device = Protocol.DeviceLogin(user_code: "AbCd-1234", url: "https://auth.example/device", expires_in: 900)
+  serial = 1
+  start = model_of(80, 12).with(device_serial: serial)
+  shown = App.update(start, App.Msg.DeviceStarted("chatgpt", serial, ok(device)))
+  draft = shown.model.with(
+    prompt: "draft",
+    clipboard: Protocol.ClipboardSetting(provider: "tmux"),
+    run: ->(argv: List[String], input: Bytes) {
+      return ok("clipboard") if argv[1] == "display"
+      return ok("") if argv == ["tmux", "load-buffer", "-w", "-"] and input == "AbCd-1234".bytes
+
+      error("wrong copy")
+    },
+  )
+
+  copying = App.update(draft, key_char("c"))
+  try Test.eq(copying.cmds.size, 1)
+  try Test.eq(App.update(copying.model, key_char("c")).cmds.size, 0)
+  waiting = Protocol.DeviceState(state: Protocol.DEVICE_WAITING, message: "")
+  polling = App.update(copying.model, App.Msg.DevicePolled("chatgpt", serial, ok(waiting)))
+  try Test.eq(polling.cmds.size, 1)
+  reply = run(copying.cmds[0])[0]
+  copied = App.update(polling.model, reply).model
+  try Test.assert(rows(copied).join(" ").include?("tmux buffer set; copy unconfirmed"), "tmux cannot confirm")
+  try Test.eq(copied.prompt, "draft")
+  broken = copied.with(run: ->(_argv: List[String], _input: Bytes) { error("unavailable") })
+  retry = App.update(broken, key_char("c"))
+  manual = App.update(retry.model, run(retry.cmds[0])[0]).model
+  for height in [5, 6, 12]
+    screen = rows(manual.with(height: height)).join(" ")
+    for label in [device.user_code, device.url, "Copy failed", "c Copy code", "Esc stop waiting"]
+      try Test.assert(screen.include?(label), "#{height} rows: #{label}")
+    end
+  end
+
+  try Test.assert(rows(manual.with(height: 4)).join(" ").include?("Resize"), "not enough room for login")
+  try Test.eq(manual.entries, shown.model.entries)
+  expired = Protocol.DeviceState(state: Protocol.DEVICE_FAILED, message: "#{device.user_code} expired")
+  closed = App.update(manual, App.Msg.DevicePolled("chatgpt", serial, ok(expired))).model
+  late_copy = App.update(closed, reply).model
+  try Test.eq(late_copy.prompt, "draft")
+  try Test.eq(App.update(late_copy, key_char("c")).cmds.size, 0)
+  for label in [device.user_code, "Copy code", "Code copied"]
+    try Test.eq(rows(late_copy).join(" ").include?(label), false)
+  end
+
+  next = Session.fresh(closed)
+  restarted = next.with(device_serial: next.device_serial + 1)
+  reopened = App.update(restarted, App.Msg.DeviceStarted("chatgpt", restarted.device_serial, ok(device))).model
+  stale = App.update(reopened, reply).model
+  Test.eq(rows(stale).join(" ").include?("tmux buffer set"), false)
 end
 
 def test_child_tool_calls_are_dropped_from_the_main_transcript() -> Result[Void]
@@ -2269,6 +2414,176 @@ def test_agents_modal_lists_opens_transcript_and_stops_with_confirmation() -> Re
 
   closed = App.update(refreshed, escape()).model
   Test.eq([closed.agents_panel.none?, closed.side.none?], [true, true])
+end
+
+def test_jobs_panel_reads_and_confirms_a_kill_and_polls_while_closed() -> Result[Void]
+  job = Protocol.JobSummary(id: "job-2", command: "build\rnow", state: "running", status: "")
+  listed = Protocol.JobList(jobs: [job.with(id: "job-1", state: "lost"), job], total: 2)
+  calls: Channel[String] = Channel.new(1)
+  app = model_of(90, 14)
+  backend = app.backend.with(
+    list_jobs: ->(_id) { ok(listed) },
+    job_output: ->(id, key) { ok(Protocol.JobText(text: "#{id}:#{key}\n    line\rend")) },
+    kill_job: ->(id, key) {
+      _ = calls.send("#{id}:#{key}", 0)
+      ok(Protocol.JobText(text: "stopping"))
+    },
+  )
+
+  opened = App.update(app.with(id: "s1", backend: backend, prompt: "/jobs", cursor: 5), enter())
+  loaded = App.update(opened.model, run(opened.cmds[0])[0]).model
+  narrow = rows(loaded).join(" ")
+  try Test.assert(narrow.include?("build now"), narrow)
+  wide = App.update(loaded, App.Msg.Key(TUI.Event.Resize(110, 14))).model
+  cells = TUI.layout(App.view(wide), wide.screen_width, wide.height)
+  right = cells.select { |cell| cell.x > wide.width }.map { |cell| cell.char }.join("")
+  try Test.assert(right.include?("job-2 running"), right)
+  selected = App.update(loaded, down()).model
+  reading = App.update(selected, enter())
+  output = run(reading.cmds[0])[0]
+  shown = App.update(reading.model, output).model
+  try Test.eq(shown.side.unwrap!.lines.first, "s1:job-2")
+  drawn = TUI.layout(App.view(shown), shown.width, shown.height)
+  line = drawn.select { |cell| cell.y == 2 }.map { |cell| cell.char }.join("")
+  try Test.assert(line.start_with?("    line end"), line.inspect)
+  back = App.update(shown, escape()).model
+  try Test.eq(App.update(back, output).model.side.unwrap!.lines, back.side.unwrap!.lines)
+  typing = back
+  for char in "sync".split("")
+    step = App.update(typing, key_char(char))
+    try Test.eq(step.cmds.size, 0)
+    typing = step.model
+  end
+
+  try Test.eq(typing.prompt, "sync")
+  delete = key(TUI.Key.Delete, TUI.Mods())
+  asked = App.update(back, delete)
+  try Test.assert(rows(asked.model).join(" ").include?("Kill job-2?"), "show the selected job before killing it")
+  try Test.eq(asked.cmds.size, 0)
+  # Ctrl+C quits while the question waits, and any other key leaves it up.
+  try Test.eq(App.update(asked.model, ctrl("c")).model.exit, some(0))
+  try Test.eq(App.update(asked.model, key_char("x")).model.jobs_panel.unwrap!.confirming, "job-2")
+  cancelled = App.update(asked.model, escape()).model
+  try Test.eq(cancelled.side.unwrap!.lines, back.side.unwrap!.lines)
+  poll = App.update(cancelled, App.Msg.JobsTick)
+  confirmed = App.update(App.update(poll.model, delete).model, key_char("y"))
+  killed = run(confirmed.cmds[0])[0]
+  try Test.eq(try calls.recv(0), "s1:job-2")
+  closed = App.update(confirmed.model, escape()).model
+  try Test.assert(rows(closed).last.include?("1 job running"), rows(closed).last)
+  other = closed.with(id: "s2", opened: 2, jobs: State.Jobs())
+  try Test.eq(App.update(other, killed).cmds.size, 0)
+  try Test.eq(App.update(other, run(poll.cmds[0])[0]).model.jobs.list, none)
+  refreshed = App.update(closed, killed)
+  try Test.eq(refreshed.cmds.size, 1)
+  after = App.update(refreshed.model, run(refreshed.cmds[0])[0]).model
+  idle = backend.with(list_jobs: ->(_id) { ok(Protocol.JobList(jobs: [], total: 0)) })
+  tick = App.update(after.with(backend: idle), App.Msg.JobsTick)
+  try Test.eq(App.update(tick.model, App.Msg.JobsTick).cmds.size, 0)
+  done = App.update(tick.model, run(tick.cmds[0])[0]).model
+  late = App.update(done, run(poll.cmds[0])[0]).model
+  Test.assert(not rows(late).last.include?("job running"), rows(late).last)
+end
+
+# A poll that fails keeps the last list: the footer still counts its running job and the panel shows the failure over
+# the rows it read last. With no job and no panel the list waits on the status heartbeat instead of a poll of its own.
+def test_a_failed_jobs_poll_keeps_the_last_list_and_its_count() -> Result[Void]
+  job = Protocol.JobSummary(id: "job-1", command: "make", state: "running", status: "")
+  listed = Protocol.JobList(jobs: [job], total: 1)
+  app = model_of(90, 14)
+  backend = app.backend.with(list_jobs: ->(_id) { ok(listed) })
+  opened = App.update(app.with(id: "s1", backend: backend, prompt: "/jobs", cursor: 5), enter())
+  loaded = App.update(opened.model, run(opened.cmds[0])[0]).model
+  try Test.eq(loaded.jobs.failure, "")
+  try Test.eq(ticks(loaded), [JobsPanel.POLL_MS])
+
+  gone = loaded.with(backend: backend.with(list_jobs: ->(_id) { error("connection lost") }))
+  tick = App.update(gone, App.Msg.JobsTick)
+  try Test.eq(tick.cmds.size, 1)
+  failed = App.update(tick.model, run(tick.cmds[0])[0]).model
+  shown = rows(failed).join(" ")
+  try Test.assert(shown.include?("error: connection lost"), shown)
+  try Test.assert(shown.include?("job-1 running"), shown)
+  try Test.assert(rows(failed).last.include?("1 job running"), rows(failed).last)
+
+  healed = App.update(failed.with(backend: backend), App.Msg.JobsTick)
+  read = App.update(healed.model, run(healed.cmds[0])[0]).model
+  try Test.eq(read.jobs.failure, "")
+  try Test.eq(read.jobs.list, some(listed))
+
+  # The panel closed, and nothing left to count: the list is read at the status heartbeat, not every two seconds.
+  empty = Protocol.JobList(jobs: [], total: 0)
+  closed = App.update(read, escape()).model.with(jobs: State.Jobs(list: some(empty)))
+  Test.eq(ticks(closed), [Status.STATUS_MS])
+end
+
+# A kill that fails says so, ends the confirmation and reads the list again: the panel is usable at once.
+def test_a_failed_jobs_kill_says_so_and_reads_the_list_again() -> Result[Void]
+  job = Protocol.JobSummary(id: "job-1", command: "make", state: "running", status: "")
+  listed = Protocol.JobList(jobs: [job], total: 1)
+  app = model_of(90, 14)
+  backend = app.backend.with(list_jobs: ->(_id) { ok(listed) }, kill_job: ->(_id, _job) { error("no such job job-1") })
+
+  opened = App.update(app.with(id: "s1", backend: backend, prompt: "/jobs", cursor: 5), enter())
+  loaded = App.update(opened.model, run(opened.cmds[0])[0]).model
+  asked = App.update(loaded, key(TUI.Key.Delete, TUI.Mods()))
+  try Test.eq(asked.model.jobs_panel.unwrap!.confirming, "job-1")
+  confirm = App.update(asked.model, key_char("y"))
+  try Test.eq(confirm.model.jobs_panel.unwrap!.confirming, "")
+  try Test.eq(confirm.model.jobs.killing, true)
+  killed = App.update(confirm.model, run(confirm.cmds[0])[0]).model
+  try Test.eq(killed.jobs.killing, false)
+  try Test.eq(killed.jobs.reading, true)
+  try Test.eq(killed.jobs.failure, "")
+  try Test.assert(killed.entries.last.text.include?("error: kill job: no such job job-1"), killed.entries.last.text)
+  Test.assert(rows(killed).join(" ").include?("job-1 running"), rows(killed).join(" "))
+end
+
+# A job's output opens at its end and follows it; reading it again with Enter keeps the place it was scrolled to.
+def test_the_job_output_opens_at_its_end_and_keeps_its_place() -> Result[Void]
+  job = Protocol.JobSummary(id: "job-1", command: "make", state: "exited", status: "exit 0")
+  listed = Protocol.JobList(jobs: [job], total: 1)
+  lines = (0...30).to_a.map { |i| "row #{i}" }
+  app = model_of(60, 10)
+  backend = app.backend.with(
+    list_jobs: ->(_id) { ok(listed) },
+    job_output: ->(_id, _key) { ok(Protocol.JobText(text: lines.join("\n"))) },
+  )
+
+  opened = App.update(app.with(id: "s1", backend: backend, prompt: "/jobs", cursor: 5), enter())
+  loaded = App.update(opened.model, run(opened.cmds[0])[0]).model
+  reading = App.update(loaded, enter())
+  shown = App.update(reading.model, run(reading.cmds[0])[0]).model
+  drawn = rows(shown).join(" ")
+  try Test.assert(drawn.include?("row 29"), drawn)
+  try Test.assert(not drawn.include?("row 0 "), drawn)
+
+  away = App.update(shown, key(TUI.Key.PageUp, TUI.Mods())).model
+  top = away.side.unwrap!.top
+  try Test.assert(top > 0, "the page never scrolled the output: #{top}")
+  again = App.update(away, enter())
+  try Test.eq(again.model.jobs_panel.unwrap!.loading, true)
+  try Test.eq(again.cmds.size, 1)
+  refreshed = App.update(again.model, run(again.cmds[0])[0]).model
+  try Test.eq(refreshed.side.unwrap!.top, top)
+  Test.eq(refreshed.side.unwrap!.follow, false)
+end
+
+# `/jobs` without a session says so and opens no panel.
+def test_the_jobs_command_needs_a_session() -> Result[Void]
+  typed = App.update(model_of(90, 14).with(prompt: "/jobs", cursor: 5), enter()).model
+  try Test.eq([typed.side.none?, typed.jobs_panel.none?], [true, true])
+  Test.assert(typed.entries.last.text.include?("no active session"), typed.entries.last.text)
+end
+
+# The periods of the ticks the app asks for, in order.
+def ticks(model: App.Model) -> List[Int]
+  App.subscriptions(model).flat_map do |sub|
+    case sub
+      TUI.Sub.Tick(ms, _) -> [ms]
+      _ -> []
+    end
+  end
 end
 
 def rows(model: App.Model) -> List[String]

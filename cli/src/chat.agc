@@ -465,6 +465,7 @@ def on_command(chat: Chat, command: Client.Command) -> Result[Step]
     Client.Command.Confine(on) -> confine_command(chat, on)
     Client.Command.Profile(name) -> tried(chat, profile_command(chat, name))
     Client.Command.Mcp(name, reconnecting) -> tried(chat, mcp_command(chat, name, reconnecting))
+    Client.Command.Jobs -> said(chat, "[open /jobs in the full screen with finn]")
     Client.Command.Agents -> tried(chat, agents_command(chat))
     Client.Command.Compact -> said(compact_command(chat), "[compacting the history]")
     Client.Command.Logs(count) -> logs_command(chat, count)
@@ -681,10 +682,13 @@ end
 
 def model_command(chat: Chat, model: Optional[String]) -> Result[Step]
   case model
+    some("refresh") -> tried(chat, refreshed_models(chat))
     some(text) -> tried(chat, model_changed(chat, text))
     none -> tried(chat, shown_setting(chat, "model"))
   end
 end
+
+def refreshed_models(chat: Chat) -> Result[Chat] = ok(note(chat, try Client.refresh_models(chat.server)))
 
 def model_changed(chat: Chat, text: String) -> Result[Chat]
   current = (try Client.session(chat.server, chat.id)).provider

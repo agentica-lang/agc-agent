@@ -137,6 +137,9 @@ struct Model
   device: Optional[Protocol.DeviceLogin] = none
   device_for: String = ""
   device_serial: Int = 0
+  device_copy: String = ""
+  ## Closed when the dialog ends so a queued command can skip the write.
+  copying_code: Optional[Channel[Bool]] = none
   ## A login offered at the first start: closing it stores an empty key file, so it is offered once. With
   ## `login_only` (`finn login`), the app ends after the login.
   first_login: Bool = false
@@ -186,6 +189,8 @@ struct Model
   mcp: Optional[McpPanel] = none
   ## A short notice over the screen: it holds every key until Esc or `q` closes it.
   popup: Optional[Popup] = none
+  jobs: Jobs
+  jobs_panel: Optional[JobsPanel] = none
   ## The subagents of the session and the open `/agents` modal.
   agents: List[Protocol.AgentSummary] = []
   reading_agents: Bool = false
@@ -203,6 +208,7 @@ struct Model
   ## takes the text (a test gives its own).
   host: Clipboard.Host
   clipboard: Protocol.ClipboardSetting
+  clipboard_known: Bool = true
   run: Fn[List[String], Bytes, Result[String]]
   ## The monotonic ms and the wall clock s of the message being handled.
   now: Int = 0
@@ -232,6 +238,22 @@ struct McpPanel
   detail: Bool = false
   ## The log lines that were read, for the view `log`.
   log: List[String] = []
+end
+
+## The latest session snapshot outlives the side panel so the footer can track running jobs.
+struct Jobs
+  list: Optional[Protocol.JobList] = none
+  reading: Bool = false
+  generation: Int = 0
+  killing: Bool = false
+  failure: String = ""
+end
+
+struct JobsPanel
+  cursor: Int = 0
+  output: String = ""
+  confirming: String = ""
+  loading: Bool = false
 end
 
 ## The `/agents` modal: the cursor row, whether it shows the roster (`view` empty) or a child's `"transcript"`,
@@ -265,6 +287,10 @@ enum Msg
   McpLogRead(Int, String, Result[Protocol.McpLog])
   ## The end of `/mcp reconnect`: the note, and the states of the servers read right after it, for the banner.
   Mcp(String, Optional[Protocol.McpStatus])
+  JobsTick
+  JobsRead(Int, Int, Result[Protocol.JobList])
+  JobOutput(Int, Int, Result[Protocol.JobText])
+  JobKilled(Int, Result[Protocol.JobText])
   ## The children of the session read for `opened`.
   AgentsRead(Int, Result[Protocol.AgentList])
   ## A child session read for the `/agents` transcript view.
@@ -291,6 +317,7 @@ enum Msg
   Moved(Result[Protocol.Branched])
   ## The reply to a login, with no key in it.
   LoggedIn(String, Result[Protocol.LoginStatus])
+  DeviceCopied(Int, String)
   ## The start of the device login of a provider, with its serial.
   DeviceStarted(String, Int, Result[Protocol.DeviceLogin])
   ## Where that device login is now.
@@ -327,6 +354,7 @@ def seed(
     screen_width: width,
     thinking: options.thinking,
     approvals: Approvals.Panel(),
+    jobs: Jobs(),
     yolo: Yolo.Yolo(on: options.yolo),
     theme: Theme.default(),
     home: System.env("HOME").unwrap_or(""),

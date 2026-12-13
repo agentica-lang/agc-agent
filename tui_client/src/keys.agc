@@ -2,6 +2,7 @@
 
 import Client from "pkg/client/client"
 import TUI from "pkg/tui/tui"
+import JobsPanel from "jobs_panel"
 import AgentsPanel from "agents_panel"
 import Answering from "answering"
 import Approvals from "approvals"
@@ -26,6 +27,7 @@ import Turn from "turn"
 import Views from "views"
 
 def on_key(model: State.Model, event: TUI.Event) -> State.Model
+  return Logins.on_device_key(model, event) if model.device.some? and not State.ctrl_c?(event)
   return Popup.on_key(model, event) if model.popup.some? and not State.ctrl_c?(event)
   return McpPanel.on_key(model, event) if model.mcp.some? and not State.ctrl_c?(event)
   return AgentsPanel.on_key(model, event) if model.agents_panel.some? and not State.ctrl_c?(event)
@@ -67,8 +69,6 @@ def keyed(app: State.Model, event: TUI.Event) -> State.Model
     return Logins.on_secret_key(app, name, event) if not State.ctrl_c?(event)
   end
 
-  return Logins.on_device_key(app, event) if app.device.some? and not State.ctrl_c?(event)
-
   event = Keymap.translated(app.keys, event)
 
   for picker in State.option_list(app.picker)
@@ -91,6 +91,12 @@ def keyed(app: State.Model, event: TUI.Event) -> State.Model
   for found in State.option_list(Files.mention_list(app))
     return send(Files.on_mention_key(app, found, event)) if Files.runs_choice?(app, found, event)
     return Files.on_mention_key(app, found, event) if Files.mention_key?(app, found, event)
+  end
+
+  if app.jobs_panel.some? and app.prompt.empty? and Sides.active?(app)
+    for handled in State.option_list(JobsPanel.on_key(app, event))
+      return handled
+    end
   end
 
   edited = on_prompt_key(unselected(app, event), event)

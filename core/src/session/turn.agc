@@ -25,6 +25,15 @@ def wake(
   source: String,
   reply: Actor.Reply[Result[Protocol.MessageAccepted]],
 ) -> Session.State
+  # A job's note is received once: a retry of its wake (the first acceptance's reply lost) is answered as
+  # received, with no turn and no queue entry, instead of delivering the note twice.
+  for job in option_list(job_id_of(source))
+    if state.job_receipts.include?(job)
+      answer(some(reply), ok(Protocol.MessageAccepted(turn_id: "")))
+      return state
+    end
+  end
+
   for _running in option_list(state.turn)
     return park(state, text, source, reply) if state.stop_window
 
@@ -61,7 +70,7 @@ def park(
   parked = state.parked.push(Session.Parked(text: text, source: source))
   Actor.reply(reply, ok(Protocol.MessageAccepted(turn_id: "")))
   queued = Protocol.MessageQueued(turn_id: "", text: text, source: some(source))
-  Stream.emit(state.with(parked: parked), Protocol.Event.MessageQueued(queued))
+  Stream.emit(noted(state.with(parked: parked), some(source)), Protocol.Event.MessageQueued(queued))
 end
 
 ## A message sent while a turn runs waits in the queue, which the turn reads before its next model call. The user's
@@ -72,6 +81,7 @@ def start_turn(
   typed: String,
   reply: Optional[Actor.Reply[Result[Protocol.MessageAccepted]]],
   source: Optional[String] = none,
+  pending_taken: List[Session.Parked] = [],
 ) -> Session.State
   if state.compacting or state.shell.some?
     answer(reply, error(Session.busy_reason(state), kind: Protocol.KIND_SESSION_BUSY))
@@ -96,6 +106,22 @@ def start_turn(
     end
 
     message_id = "#{running.id}.#{running.queued + 1}"
+    case job_id_of(source.unwrap_or(""))
+      some(_) ->
+        case Stream.save(state, -> { Store.append_pending(state.setup.file, typed, source.unwrap!) })
+          ok(_) -> nil
+          error(e) ->
+            answer(
+              reply,
+              error("the session file cannot be written: #{e.message}", kind: Protocol.KIND_SESSION_STORAGE),
+            )
+
+            return state.with(broken: some(e.message))
+        end
+
+      none -> nil
+    end
+
     answer(reply, ok(Protocol.MessageAccepted(turn_id: running.id, message_id: some(message_id))))
     waiting = state.queued.push(Session.Unread(id: message_id, text: typed, source: source))
     cleared = state
@@ -111,7 +137,7 @@ def start_turn(
     end
 
     event = Protocol.MessageQueued(turn_id: running.id, text: typed, message_id: some(message_id), source: source)
-    return Stream.emit(queued, Protocol.Event.MessageQueued(event))
+    return Stream.emit(noted(queued, source), Protocol.Event.MessageQueued(event))
   end
 
   case route(state.setup)
@@ -143,9 +169,12 @@ def start_turn(
   own = (taken + [expanded.text]).join("\n\n")
   text = Store.with_shells(state.shells, own)
   stored = take.map { |parked| Store.Parked(text: parked.text, source: parked.source) }
+  # The job wakes `next_turn` took from its queue are recorded with this turn's user record, so the `pending`
+  # records they queued under are consumed on a load instead of being parked a second time.
+  taken_pending = pending_taken.map { |wake| Store.Parked(text: wake.text, source: wake.source) }
   case Stream.save(
     state,
-    -> { Store.append_user(state.setup.file, own, typed, expanded.names, shells, source, stored) },
+    -> { Store.append_user(state.setup.file, own, typed, expanded.names, shells, source, stored, taken_pending) },
   )
     ok(_) -> state = state.with(marks: state.marks + expanded.names)
     error(e) ->
@@ -246,7 +275,7 @@ def start_turn(
 
   answer(reply, ok(Protocol.MessageAccepted(turn_id: turn_id)))
   begun = Protocol.TurnStarted(turn_id: turn_id, history_size: some(started.display.size), source: source)
-  Stream.emit(started, Protocol.Event.TurnStarted(begun))
+  Stream.emit(noted(started, source), Protocol.Event.TurnStarted(begun))
 end
 
 # The turn that `next_turn` starts from messages already answered has no one to reply to.
@@ -674,11 +703,57 @@ end
 ## of another.
 def new_turn_id(number: Int) -> String = "turn-#{number}-#{OpenSSL.Random.hex(4)}"
 
+## The job id a wake source names (`job:<id>`), none for any other source.
+def job_id_of(source: String) -> Optional[String]
+  if source.start_with?("job:")
+    some(source.slice(4, source.length - 4))
+  else
+    none
+  end
+end
+
+## The job receipts of a load: `known` with each job the wakes its parked list still holds folded in (their
+## notes were accepted once); a job `known` already holds stays once.
+def job_receipts_of(known: List[String], sources: List[String]) -> List[String]
+  receipts = known
+  for source in sources
+    for job in option_list(job_id_of(source))
+      receipts = receipt_of(receipts, job)
+    end
+  end
+
+  receipts
+end
+
+## `state` with the receipt of a job wake with `source`, once it was accepted (queued, parked or turn started).
+def noted(state: Session.State, source: Optional[String]) -> Session.State
+  for named in option_list(source)
+    for job in option_list(job_id_of(named))
+      return state.with(job_receipts: receipt_of(state.job_receipts, job))
+    end
+  end
+
+  state
+end
+
+def receipt_of(receipts: List[String], job: String) -> List[String]
+  return receipts if receipts.include?(job)
+
+  kept = receipts.push(job)
+  if kept.size > MAX_JOB_RECEIPTS
+    kept.drop(kept.size - MAX_JOB_RECEIPTS)
+  else
+    kept
+  end
+end
+
 private
 
 MAX_QUEUED = 20
 ## The queued messages together, as the next turn would get them, are at most one message's size.
 MAX_QUEUED_BYTES = 1_048_576
+## The job receipts a session remembers, oldest dropped past this many.
+MAX_JOB_RECEIPTS = 1024
 
 struct Job
   turn: Agent.Turn
@@ -845,9 +920,41 @@ end
 def dropped(state: Session.State) -> Session.State
   return state if state.queued.empty?
 
-  message = "#{state.queued.size} queued message(s) were not sent: the turn stopped first"
+  # A job's end note survives the stop: the jobs already marked it told, so this queued copy is the only one
+  # left. It parks (durable, taken by the next user message) instead of dropping with the user's queued
+  # messages, which keep today's drop-on-cancel semantics. A note that cannot be saved stays queued here.
+  parked = state.parked
+  kept: List[Session.Unread] = []
+  lost = 0
+  for waiting in state.queued
+    job_note = false
+    for source in option_list(waiting.source)
+      for _job in option_list(job_id_of(source))
+        job_note = true
+      end
+    end
+
+    if not job_note
+      lost = lost + 1
+      next
+    end
+
+    for source in option_list(waiting.source)
+      case Stream.save(state, -> { Store.append_parked(state.setup.file, waiting.text, source) })
+        ok(_) -> parked = parked.push(Session.Parked(text: waiting.text, source: source))
+        error(e) ->
+          Logger.warning("a finished job's note could not be parked: #{e.message}")
+          kept = kept.push(waiting)
+      end
+    end
+  end
+
+  retained = state.with(queued: kept, parked: parked)
+  return retained if lost == 0
+
+  message = "#{lost} queued message(s) were not sent: the turn stopped first"
   failure = Protocol.Failure(kind: Protocol.KIND_QUEUE_DROPPED, message: message)
-  Stream.emit(state.with(queued: []), Protocol.Event.Error(failure))
+  Stream.emit(retained, Protocol.Event.Error(failure))
 end
 
 # Messages that came after the turn's last read start the next turn, together. When the first of them is a wake, it
@@ -861,7 +968,16 @@ def next_turn(state: Session.State) -> Session.State
     first = waiting.source
   end
 
-  started = start_turn(state.with(queued: []), texts(state.queued).join("\n\n"), none, first)
+  consumed: List[Session.Parked] = []
+  for waiting in state.queued
+    for sent in option_list(waiting.source)
+      for _job in option_list(job_id_of(sent))
+        consumed = consumed.push(Session.Parked(text: waiting.text, source: sent))
+      end
+    end
+  end
+
+  started = start_turn(state.with(queued: []), texts(state.queued).join("\n\n"), none, first, consumed)
   return Stream.unsent(started.with(queued: state.queued)) if started.turn.none?
 
   # The turn starts with all of them, as one message: each is delivered now. A client that attaches meanwhile gets the

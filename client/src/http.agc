@@ -3,12 +3,17 @@
 
 import HTTP from "std/http"
 import Protocol from "pkg/protocol/protocol"
+import Commands from "commands"
 
 CALL_TIMEOUT_MS = 10_000
 ## A login waits for the check of the key at the provider (at most 10 s on the server).
 LOGIN_TIMEOUT_MS = 20_000
 PROBE_TIMEOUT_MS = 2_000
 COMPACT_TIMEOUT_MS = 600_000
+## A model refresh waits for the server, which waits at most `MODELS_WAIT_MS` (100 s) for a place in the
+## refresh queue and the same again for the reply (`MODELS_WAIT_MS` in `core/src/providers/logins.agc`, one
+## fetch behind another): this stays above the two together.
+MODELS_TIMEOUT_MS = 210_000
 ## A reload waits up to 150 s for another one that runs, then reads the files.
 RELOAD_TIMEOUT_MS = 180_000
 ## A reconnect waits for the server to start and list its tools.
@@ -43,6 +48,8 @@ end
 struct Display
   mouse: Bool
   clipboard: Protocol.ClipboardSetting
+  ## Sensitive copies must distinguish an explicit auto setting from the fallback.
+  clipboard_known: Bool = true
   keys: Optional[List[Protocol.KeySetting]] = none
   statusline: Optional[Protocol.StatusLine] = none
 end
@@ -71,6 +78,7 @@ def display(server: Server) -> Display
       Display(
         mouse: status.mouse.unwrap_or(true),
         clipboard: status.clipboard.unwrap_or(Protocol.ClipboardSetting()),
+        clipboard_known: status.clipboard.some?,
         keys: status.keys,
         statusline: status.statusline,
       )
@@ -79,7 +87,7 @@ def display(server: Server) -> Display
 end
 
 ## The display of a server that says nothing.
-def unset() -> Display = Display(mouse: true, clipboard: Protocol.ClipboardSetting())
+def unset() -> Display = Display(mouse: true, clipboard: Protocol.ClipboardSetting(), clipboard_known: false)
 
 ## The last `lines` lines of the server log, and the warnings it logged since it started.
 def server_log(server: Server, lines: Int) -> Result[Protocol.ServerLog]
@@ -157,6 +165,18 @@ end
 
 def list_providers(server: Server) -> Result[Protocol.ProviderList]
   Protocol.decode_provider_list(try call(server, "GET", Protocol.PROVIDERS_PATH, ""))
+end
+
+def refresh_models(server: Server) -> Result[String]
+  body = try call_within(server, "POST", Protocol.PROVIDERS_PATH, "", MODELS_TIMEOUT_MS)
+  list = try Protocol.decode_provider_list(body)
+  for provider in list.providers
+    if provider.name == "chatgpt"
+      return ok("ChatGPT models: #{provider.models.map { |model| Commands.printable(model) }.join(", ")}")
+    end
+  end
+
+  error("ChatGPT is no longer signed in")
 end
 
 def list_commands(server: Server, id: String) -> Result[Protocol.CommandList]
@@ -293,6 +313,18 @@ end
 def stop(server: Server, id: String, turn_id: Optional[String] = none) -> Result[Bool]
   body = Protocol.encode_stop_turn(Protocol.StopTurn(turn_id: turn_id))
   ok((try Protocol.decode_stopped(try call(server, "POST", Protocol.stop_path(id), body))).stopped)
+end
+
+def list_jobs(server: Server, id: String) -> Result[Protocol.JobList]
+  Protocol.decode_job_list(try call(server, "GET", Protocol.jobs_path(id), ""))
+end
+
+def job_output(server: Server, id: String, job: String) -> Result[Protocol.JobText]
+  Protocol.decode_job_text(try call(server, "GET", Protocol.job_output_path(id, job), ""))
+end
+
+def kill_job(server: Server, id: String, job: String) -> Result[Protocol.JobText]
+  Protocol.decode_job_text(try call(server, "POST", Protocol.kill_job_path(id, job), ""))
 end
 
 ## Lists the direct child subagents of session `id`, oldest first.

@@ -4,6 +4,15 @@
 
 - `agent_send` to a subagent whose turn runs is no longer refused, retained or not: the message queues into the child's turn like a user message landing mid-turn, is delivered at its next step boundary steering the running turn without cancelling it, keeps that turn's timeout deadline, and takes no cap slot (`agent_stop` remains the interrupt).
 - A session that had a client attached and then has none past `FINN_DISCONNECT_GRACE_MS` (default 30 s, `disconnect_grace_ms` in the config file; 0 disables) now has its running subagent turns stopped by the server: the parent turn itself continues, the children stay open (retained history preserved), and starting or resuming a subagent is refused until a client reconnects. Work queued while no client was attached (`finn -p --detach`) is exempt while that turn runs.
+- `/login chatgpt` and `finn login chatgpt` now show a dialog. Press `c` to copy the device code with your configured clipboard, or `Esc` to stop waiting locally.
+
+- In `finn`, `/jobs` lists background jobs in the side panel. Read their output with Enter or kill a running job with Delete then `y`; the footer counts running jobs even when the panel is closed.
+
+- Finn refreshes the ChatGPT model list at server startup and every six hours. Use `/model refresh` to check for new models immediately without signing in again.
+
+- Background jobs: `bash` with `background: true` returns a job id at once and runs with no time limit (unless `timeout_ms` is given) in its own process group, its output in a file in the state folder; the new `job` tool lists the session's jobs, reads their output (from an offset, only the new part), waits for one (timing out leaves it running) and kills its whole process group. Completion notes survive a restart and are delivered once, including after a turn stops. Ephemeral subagents cannot start background jobs. Stopping the server stops its jobs; a restart lists unfinished jobs as lost with their output kept, and deleting a session removes its files. The `bash` description now gives the default timeout (2 minutes) beside the maximum (10).
+
+- The ChatGPT provider now requests the Codex 0.177.4 model catalog.
 
 - The signed-in `/webui` page is now the minimal app: session list and creation, a session's history, a composer that sends turns and disables while one runs, the live event stream (text and thinking deltas, tool blocks, errors, usage, stop reason), Stop for a running turn, and approval requests answered Approve/Deny over the existing approval route — all with the web cookie, all text rendered escaped. No settings, branch/tree, shell or compaction controls yet.
 

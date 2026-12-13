@@ -42,11 +42,15 @@ export Http.send_message
 export Http.approve
 export Http.delete_session
 export Http.stop
+export Http.list_jobs
+export Http.job_output
+export Http.kill_job
 export Http.list_agents
 export Http.stop_agent
 export Http.files
 export Http.list_sessions
 export Http.list_providers
+export Http.refresh_models
 export Http.list_profiles
 export Http.mcp_status
 export Http.mcp_reconnect
