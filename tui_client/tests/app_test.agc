@@ -2137,6 +2137,31 @@ def test_standalone_login_uses_the_server_clipboard_and_skips_closed_requests() 
   Test.error?(calls.recv(0))
 end
 
+def test_device_copy_feedback_keeps_the_code_visible_at_46_by_7() -> Result[Void]
+  device = Protocol.DeviceLogin(user_code: "AbCd-1234", url: "https://auth.example/device", expires_in: 900)
+  base = model_of(46, 7).with(
+    clipboard: Protocol.ClipboardSetting(provider: "osc52"),
+    write: ->(_text: String) { nil },
+  )
+
+  shown = App.update(base, App.Msg.DeviceStarted("chatgpt", base.device_serial, ok(device))).model
+  for known in [false, true]
+    copied = App.update(shown.with(clipboard_known: known), key_char("c")).model
+    screen = rows(copied).join(" ")
+    for label in [device.user_code, device.url, "c Copy code", "Esc stop waiting"]
+      try Test.assert(screen.include?(label), label)
+    end
+
+    if known
+      try Test.assert(screen.include?("OSC 52") and screen.include?("unconfirmed"), "terminal copy")
+    else
+      try Test.assert(screen.include?("Copy unavailable"), "manual entry")
+    end
+  end
+
+  ok()
+end
+
 def test_device_copy_preserves_the_draft_and_ignores_late_results() -> Result[Void]
   device = Protocol.DeviceLogin(user_code: "AbCd-1234", url: "https://auth.example/device", expires_in: 900)
   serial = 1

@@ -293,7 +293,7 @@ end
 
 # Neither the code nor a program's output belongs in the transcript or the reply.
 def copy_code(app: State.Model) -> State.Model
-  return app.with(device_copy: "Copy unavailable; enter the code manually") if not app.clipboard_known
+  return app.with(device_copy: "Copy unavailable; type the code instead") if not app.clipboard_known
 
   code = app.device.unwrap!.user_code
   serial = app.device_serial
@@ -301,7 +301,7 @@ def copy_code(app: State.Model) -> State.Model
   case Clipboard.choose(app.clipboard, app.host)
     none ->
       app.write.call(Tty.osc52(code))
-      app.with(device_copy: "Sent to terminal (OSC 52); copy unconfirmed")
+      app.with(device_copy: "Sent via OSC 52; copy unconfirmed")
     some(method) ->
       pending: Channel[Bool] = Channel.new(1)
       State.effect(
