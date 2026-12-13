@@ -53,6 +53,7 @@ COMMANDS = [
     args: "[NAME | reconnect NAME]",
     about: "the MCP servers and their states; with a name, its tools; reconnect starts one again",
   ),
+  Usage(name: "/jobs", about: "background jobs in finn: Enter reads output, Delete then y kills"),
   Usage(name: "/agents", about: "the session's subagents"),
   Usage(name: "/compact", about: "fold the history into a summary now"),
   Usage(
@@ -108,6 +109,7 @@ enum Command
   Profile(Optional[String])
   ## Lists the MCP servers without a name; with one, its tools, or (the flag) starts it again.
   Mcp(Optional[String], Bool)
+  Jobs
   Agents
   Compact
   ## The last lines of the server log.
@@ -222,6 +224,10 @@ def key_lines(bindings: Keys.Bindings) -> List[String]
     row("/mcp: l", "show the end of its log"),
     row("/mcp: ?", "a popup with the keys of the panel"),
     row("/mcp: Esc / Backspace", "back to the list; Esc on the list closes the panel"),
+    row("/jobs: Up / Down, j / k", "move the cursor over the background jobs of the session"),
+    row("/jobs: Enter", "read the end of the output of the selected job; again, read it anew"),
+    row("/jobs: Del then y", "kill the selected running job and its process group; n or Esc cancels"),
+    row("/jobs: Esc", "back from the output to the list; on the list, close the panel"),
     "all keys: finn docs cli",
   ]
 end
@@ -566,6 +572,7 @@ def command(name: String, argument: String) -> Result[Command]
     "/confine" -> confine(argument)
     "/profile" -> ok(Command.Profile(given(argument)))
     "/mcp" -> mcp(argument)
+    "/jobs" -> bare(Command.Jobs, name, argument)
     "/agents" -> bare(Command.Agents, name, argument)
     "/compact" -> bare(Command.Compact, name, argument)
     "/logs" -> logs(argument)

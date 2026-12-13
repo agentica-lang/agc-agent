@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- In `finn`, `/jobs` lists background jobs in the side panel. Read their output with Enter or kill a running job with Delete then `y`; the footer counts running jobs even when the panel is closed.
+
 - Finn refreshes the ChatGPT model list at server startup and every six hours. Use `/model refresh` to check for new models immediately without signing in again.
 
 - Background jobs: `bash` with `background: true` returns a job id at once and runs with no time limit (unless `timeout_ms` is given) in its own process group, its output in a file in the state folder; the new `job` tool lists the session's jobs, reads their output (from an offset, only the new part), waits for one (timing out leaves it running) and kills its whole process group. Completion notes survive a restart and are delivered once, including after a turn stops. Ephemeral subagents cannot start background jobs. Stopping the server stops its jobs; a restart lists unfinished jobs as lost with their output kept, and deleting a session removes its files. The `bash` description now gives the default timeout (2 minutes) beside the maximum (10).

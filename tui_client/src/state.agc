@@ -186,6 +186,8 @@ struct Model
   mcp: Optional[McpPanel] = none
   ## A short notice over the screen: it holds every key until Esc or `q` closes it.
   popup: Optional[Popup] = none
+  jobs: Jobs
+  jobs_panel: Optional[JobsPanel] = none
   ## The subagents of the session and the open `/agents` modal.
   agents: List[Protocol.AgentSummary] = []
   reading_agents: Bool = false
@@ -234,6 +236,22 @@ struct McpPanel
   log: List[String] = []
 end
 
+## The latest session snapshot outlives the side panel so the footer can track running jobs.
+struct Jobs
+  list: Optional[Protocol.JobList] = none
+  reading: Bool = false
+  generation: Int = 0
+  killing: Bool = false
+  failure: String = ""
+end
+
+struct JobsPanel
+  cursor: Int = 0
+  output: String = ""
+  confirming: String = ""
+  loading: Bool = false
+end
+
 ## The `/agents` modal: the cursor row, whether it shows the roster (`view` empty) or a child's `"transcript"`,
 ## any pending stop confirmation, and the loaded child session.
 struct AgentsPanel
@@ -265,6 +283,10 @@ enum Msg
   McpLogRead(Int, String, Result[Protocol.McpLog])
   ## The end of `/mcp reconnect`: the note, and the states of the servers read right after it, for the banner.
   Mcp(String, Optional[Protocol.McpStatus])
+  JobsTick
+  JobsRead(Int, Int, Result[Protocol.JobList])
+  JobOutput(Int, Int, Result[Protocol.JobText])
+  JobKilled(Int, Result[Protocol.JobText])
   ## The children of the session read for `opened`.
   AgentsRead(Int, Result[Protocol.AgentList])
   ## A child session read for the `/agents` transcript view.
@@ -327,6 +349,7 @@ def seed(
     screen_width: width,
     thinking: options.thinking,
     approvals: Approvals.Panel(),
+    jobs: Jobs(),
     yolo: Yolo.Yolo(on: options.yolo),
     theme: Theme.default(),
     home: System.env("HOME").unwrap_or(""),

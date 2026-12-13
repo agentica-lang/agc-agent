@@ -166,12 +166,14 @@ def hints(app: State.Model) -> List[String]
     if Side.active?(side, app.screen_width)
       keys = (
         mcp_hints(app) +
+        jobs_hints(app) +
         agents_hints(app) +
         ["Esc close panel", focus, "#{scroll_hint(app)} scroll panel", "#{short(app, "logs")} close panel", "^C quit"]
       )
 
       detail = (
         app.mcp.map { |panel| panel.view != "" }.unwrap_or(false) or
+        app.jobs_panel.map { |p| p.output != "" or p.confirming != "" }.unwrap_or(false) or
         app.agents_panel.map { |panel| panel.view != "" or panel.confirming_stop.some? }.unwrap_or(false)
       )
 
@@ -212,6 +214,19 @@ def mcp_hints(app: State.Model) -> List[String]
   return [] if app.prompt != "" or app.mcp.none?
 
   ["? keys"]
+end
+
+def jobs_hints(app: State.Model) -> List[String]
+  return [] if app.prompt != ""
+
+  for panel in State.option_list(app.jobs_panel)
+    return ["y kill", "n/Esc cancel"] if panel.confirming != ""
+    return ["Esc back", "Enter refresh", "↑↓/jk scroll"] if panel.output != ""
+
+    return ["↑↓/jk move", "Enter output", "Del kill"]
+  end
+
+  []
 end
 
 def agents_hints(app: State.Model) -> List[String]
@@ -278,6 +293,15 @@ def status(app: State.Model, width: Int) -> List[Footer.Span]
   state: List[String] = []
   if app.options.yolo
     state = state.push("YOLO")
+  end
+
+  for listed in State.option_list(app.jobs.list)
+    running = listed.jobs.select { |job| job.state == "running" }.size
+    if running == 1
+      state = state.push("1 job running")
+    elsif running > 1
+      state = state.push("#{running} jobs running")
+    end
   end
 
   if not State.busy?(app)

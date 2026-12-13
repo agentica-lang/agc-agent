@@ -80,6 +80,11 @@ def test_commands_parse_with_their_arguments() -> Result[Void]
     "#{keys}",
   )
 
+  try Test.assert(
+    keys.any? { |line| line.start_with?("/jobs: Enter ") } and keys.any? { |line| line.start_with?("/jobs: Del ") },
+    "#{keys}",
+  )
+
   chat = Client.help([], Client.CHAT_KEYS)
   Test.assert(not chat.any? { |line| line.include?("F6") }, "#{chat}")
 end

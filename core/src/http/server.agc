@@ -209,6 +209,9 @@ def app(token: String, sessions: Sessions.Sessions, control: Control, host: Stri
     |> Bond.get("#{one}/profiles", ->(conn) { reply(conn, 200, profiles(sessions, conn)) })
     |> Bond.get("#{one}/commands", ->(conn) { reply(conn, 200, commands(sessions, conn)) })
     |> Bond.get("#{one}/status-segments", ->(conn) { status_reply(sessions, conn, status_slots) })
+    |> Bond.get("#{one}/jobs", ->(conn) { reply(conn, 200, list_jobs(sessions, conn)) })
+    |> Bond.get("#{one}/jobs/:job/output", ->(conn) { reply(conn, 200, job_output(sessions, conn)) })
+    |> Bond.post("#{one}/jobs/:job/kill", ->(conn) { reply(conn, 200, kill_job(sessions, conn)) })
     |> Bond.get("#{one}/agents", ->(conn) { reply(conn, 200, list_agents(sessions, conn)) })
     |> Bond.post("#{one}/agents/:child/stop", ->(conn) { reply(conn, 200, stop_agent(sessions, conn)) })
     |> Bond.post("#{one}/stop", ->(conn) { reply(conn, 200, stop_turn(sessions, conn)) })
@@ -522,6 +525,21 @@ def stop_turn(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[String]
   request = try Protocol.decode_stop_turn(try String.from_bytes(conn.body))
   stopped = try Sessions.stop_turn(sessions, try Bond.param(conn, "id"), request.turn_id)
   ok(Protocol.encode_stopped(Protocol.Stopped(stopped: stopped)))
+end
+
+def list_jobs(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[String]
+  reply = try Sessions.list_jobs(sessions, try Bond.param(conn, "id"))
+  ok(Protocol.encode_job_list(reply))
+end
+
+def job_output(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[String]
+  reply = try Sessions.job_output(sessions, try Bond.param(conn, "id"), try Bond.param(conn, "job"))
+  ok(Protocol.encode_job_text(reply))
+end
+
+def kill_job(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[String]
+  reply = try Sessions.kill_job(sessions, try Bond.param(conn, "id"), try Bond.param(conn, "job"))
+  ok(Protocol.encode_job_text(reply))
 end
 
 def list_agents(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[String]
@@ -847,9 +865,14 @@ end
 def status_of(kind: String) -> Int
   return 400 if [Protocol.KIND_INVALID, Protocol.KIND_UNKNOWN, Protocol.KIND_LOGIN_REJECTED].include?(kind)
   return 403 if kind == Protocol.KIND_SHELL_DENIED
-  if [Protocol.KIND_SESSION_NOT_FOUND, Protocol.KIND_APPROVAL_NOT_FOUND, Protocol.KIND_MCP_NOT_FOUND].include?(kind)
-    return 404
-  end
+  not_found = [
+    Protocol.KIND_SESSION_NOT_FOUND,
+    Protocol.KIND_APPROVAL_NOT_FOUND,
+    Protocol.KIND_MCP_NOT_FOUND,
+    Protocol.KIND_JOB_NOT_FOUND,
+  ]
+
+  return 404 if not_found.include?(kind)
 
   if [
     Protocol.KIND_SESSION_BUSY,

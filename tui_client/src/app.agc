@@ -10,6 +10,7 @@
 
 import Client from "pkg/client/client"
 import TUI from "pkg/tui/tui"
+import JobsPanel from "jobs_panel"
 import AgentsPanel from "agents_panel"
 import Approvals from "approvals"
 import Args from "args"
@@ -288,6 +289,17 @@ end
 
 def subscriptions(model: State.Model) -> List[TUI.Sub[State.Msg]]
   subs = [TUI.Sub.Events(->(event) { State.Msg.Key(event) })]
+  if not model.id.empty?
+    # Only the interval changes: a list nobody shows waits on the status heartbeat, and a `bash` call still brings its
+    # new job in at once.
+    ms = Status.STATUS_MS
+    if JobsPanel.polls?(model)
+      ms = JobsPanel.POLL_MS
+    end
+
+    subs = subs.push(TUI.Sub.Tick(ms, State.Msg.JobsTick))
+  end
+
   if Status.polls?(model) or AgentsPanel.polls?(model)
     subs = subs.push(TUI.Sub.Tick(Status.STATUS_MS, State.Msg.StatusTick))
   end
@@ -307,12 +319,20 @@ private
 
 def handled(app: State.Model, msg: State.Msg) -> State.Model
   case msg
+    State.Msg.JobsTick -> JobsPanel.refresh(app)
+    State.Msg.JobsRead(opened, generation, result) if opened == app.opened and generation == app.jobs.generation ->
+      JobsPanel.read(app, result)
+    State.Msg.JobOutput(opened, serial, result) if opened == app.opened and serial == app.side_serial ->
+      JobsPanel.output(app, result)
+    State.Msg.JobKilled(opened, result) if opened == app.opened -> JobsPanel.killed(app, result)
+    State.Msg.JobsRead(_, _, _), State.Msg.JobOutput(_, _, _), State.Msg.JobKilled(_, _) -> app
     State.Msg.StatusTick -> AgentsPanel.tick(Status.tick(app))
     State.Msg.StatusRead(opened, serving, generation, result) if opened == app.opened and serving == app.serving and generation == app.status_generation ->
       Status.read(app, result)
 
     State.Msg.StatusRead(_, _, _, _) -> app
-    State.Msg.Key(TUI.Event.Resize(width, height)) -> AgentsPanel.redrawn(Sides.resized(app, width, height))
+    State.Msg.Key(TUI.Event.Resize(width, height)) ->
+      JobsPanel.redrawn(AgentsPanel.redrawn(Sides.resized(app, width, height)))
     State.Msg.Key(event) -> Keys.on_key(app, event)
     State.Msg.Signal(signal) -> Session.signalled(app, signal)
     State.Msg.Edited(result) -> Editor.closed(app, result)

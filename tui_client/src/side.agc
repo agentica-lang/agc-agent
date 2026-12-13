@@ -22,6 +22,8 @@ struct Side
   markdown: Bool = false
   ## A plain line longer than the panel is cut, not wrapped: one row per line.
   cut: Bool = false
+  ## Preserve spaces and hard-wrap output at the panel edge.
+  verbatim: Bool = false
   ## The lines cut to the width the panel has (`wrapped_at`), so that a draw cuts nothing.
   wrapped: List[String] = []
   ## The spans of each row of `wrapped` when the panel is markdown.
@@ -106,7 +108,7 @@ def fitted(side: Side, width: Int) -> Side
 
   return side.with(wrapped: noted.map { |line| Width.cut(line, width)[0] }, wrapped_at: width) if side.cut
 
-  side.with(wrapped: noted.flat_map { |line| Transcript.wrap(line, width) }, wrapped_at: width)
+  side.with(wrapped: noted.flat_map { |line| wrapped_line(side, line, width) }, wrapped_at: width)
 end
 
 ## The panel with `lines` in place of its own, cut for its width again.
@@ -130,6 +132,7 @@ def retitled(
     lines: lines,
     rich: rich,
     cut: cut,
+    verbatim: false,
     markdown: markdown,
     note: "",
     wrapped_at: 0,
@@ -234,7 +237,13 @@ end
 def height_of(side: Side, line: String, width: Int) -> Int
   return 1 if side.cut
 
-  Transcript.wrap(line, width).size
+  wrapped_line(side, line, width).size
+end
+
+def wrapped_line(side: Side, line: String, width: Int) -> List[String]
+  return Markdown.chunks(line, width) if side.verbatim
+
+  Transcript.wrap(line, width)
 end
 
 # The title with what the panel does: its state, and the keys.

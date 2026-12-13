@@ -37,6 +37,8 @@ LOAD_MS = 60_000
 KIND_UNKNOWN_API = "core.unknown_api"
 ## The requests that may wait for one load; past them a request answers 503.
 MAX_WAITING = 64
+## The first line the offset footer of a `job` reply starts with (see `without_footer`).
+JOB_FOOTER = "[output offset: "
 
 ## The registry, which owns the sessions.
 struct Sessions
@@ -353,6 +355,44 @@ def stop_turn(sessions: Sessions, id: String, turn_id: Optional[String]) -> Resu
   end
 
   ok(stopped)
+end
+
+## The jobs actor keeps older running jobs even when they fall outside the tool's recent list.
+def list_jobs(sessions: Sessions, id: String) -> Result[Protocol.JobList]
+  port = try jobs_of(sessions, id)
+  listed = try port.list.call(id)
+  jobs = (listed.older_running + listed.infos).map do |job|
+    command = job.command
+    if command.length > Jobs.COMMAND_MAX
+      command = "#{command.slice(0, Jobs.COMMAND_MAX)}…"
+    end
+
+    Protocol.JobSummary(id: job.id, command: command, state: job.state, status: job.status)
+  end
+
+  ok(Protocol.JobList(jobs: jobs, total: listed.total))
+end
+
+def job_output(sessions: Sessions, id: String, job: String) -> Result[Protocol.JobText]
+  port = try jobs_of(sessions, id)
+  ok(Protocol.JobText(text: without_footer(try port.output.call(id, job, none))))
+end
+
+## The offset footer of a `job` reply tells the model where to read on; the panel always reads the whole tail, so it
+## goes, with the line it starts.
+def without_footer(text: String) -> String
+  lines = text.split("\n")
+  return text if lines.size < 2
+
+  last = lines.last
+  return text if not last.start_with?(JOB_FOOTER) or not last.end_with?("]") or last.length == JOB_FOOTER.length + 1
+
+  lines.take(lines.size - 1).join("\n")
+end
+
+def kill_job(sessions: Sessions, id: String, job: String) -> Result[Protocol.JobText]
+  port = try jobs_of(sessions, id)
+  ok(Protocol.JobText(text: try port.kill.call(id, job)))
 end
 
 ## Lists the direct child subagents of `id`, oldest first, including both retained and ephemeral children.
@@ -849,6 +889,11 @@ def family_of(registry: Registry, entry: Entry) -> List[Entry]
   end
 
   family
+end
+
+def jobs_of(sessions: Sessions, id: String) -> Result[Spec.Jobs]
+  _ = try folder_of(sessions, id)
+  sessions.options.jobs.to_result("background jobs unavailable")
 end
 
 # Forgets the jobs of every entry of a delete, in order; the first failure stops the delete.

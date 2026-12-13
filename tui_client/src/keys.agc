@@ -2,6 +2,7 @@
 
 import Client from "pkg/client/client"
 import TUI from "pkg/tui/tui"
+import JobsPanel from "jobs_panel"
 import AgentsPanel from "agents_panel"
 import Answering from "answering"
 import Approvals from "approvals"
@@ -91,6 +92,12 @@ def keyed(app: State.Model, event: TUI.Event) -> State.Model
   for found in State.option_list(Files.mention_list(app))
     return send(Files.on_mention_key(app, found, event)) if Files.runs_choice?(app, found, event)
     return Files.on_mention_key(app, found, event) if Files.mention_key?(app, found, event)
+  end
+
+  if app.jobs_panel.some? and app.prompt.empty? and Sides.active?(app)
+    for handled in State.option_list(JobsPanel.on_key(app, event))
+      return handled
+    end
   end
 
   edited = on_prompt_key(unselected(app, event), event)

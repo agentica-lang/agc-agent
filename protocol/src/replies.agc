@@ -144,6 +144,24 @@ struct SessionList
   sessions: List[SessionSummary]
 end
 
+## A session's recent background jobs and any older jobs still running.
+struct JobSummary
+  id: String
+  command: String
+  state: String
+  status: String
+end
+
+struct JobList
+  jobs: List[JobSummary]
+  total: Int
+end
+
+## A bounded output tail or the result of a kill request.
+struct JobText
+  text: String
+end
+
 ## A child subagent of a session, in `GET /v1/sessions/ID/agents`. `worktree` is the branch name when the child
 ## runs in a Finn-managed worktree, and none otherwise.
 struct AgentSummary
@@ -429,6 +447,14 @@ def encode_session_list(reply: SessionList) -> String = JSON.encode(reply)
 
 def decode_session_list(text: String) -> Result[SessionList] = Wire.decode(text, SessionList.codec)
 
+def encode_job_list(reply: JobList) -> String = JSON.encode(reply)
+
+def decode_job_list(text: String) -> Result[JobList] = Wire.decode(text, JobList.codec)
+
+def encode_job_text(reply: JobText) -> String = JSON.encode(reply)
+
+def decode_job_text(text: String) -> Result[JobText] = Wire.decode(text, JobText.codec)
+
 def encode_agent_list(reply: AgentList) -> String = JSON.encode(reply)
 
 def decode_agent_list(text: String) -> Result[AgentList] = Wire.decode(text, AgentList.codec)
@@ -585,6 +611,9 @@ def shape() -> List[String]
     Wire.record("MessageAccepted", MessageAccepted.members),
     Wire.record("SessionSummary", SessionSummary.members),
     Wire.record("SessionList", SessionList.members),
+    Wire.record("JobSummary", JobSummary.members),
+    Wire.record("JobList", JobList.members),
+    Wire.record("JobText", JobText.members),
     Wire.record("AgentSummary", AgentSummary.members),
     Wire.record("AgentList", AgentList.members),
     Wire.record("ProviderInfo", ProviderInfo.members),

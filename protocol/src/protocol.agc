@@ -44,6 +44,7 @@ export Kinds.KIND_SESSION_UNAVAILABLE
 export Kinds.KIND_APPROVAL_NOT_FOUND
 export Kinds.KIND_APPROVAL_RESOLVED
 export Kinds.KIND_RELOAD_BUSY
+export Kinds.KIND_JOB_NOT_FOUND
 export Kinds.KIND_MCP_NOT_FOUND
 export Kinds.KIND_MCP_STARTING
 export Kinds.KIND_SERVER_STOPPING
@@ -78,6 +79,9 @@ export Routes.mcp_log_path
 export Routes.profiles_path
 export Routes.commands_path
 export Routes.status_segments_path
+export Routes.jobs_path
+export Routes.job_output_path
+export Routes.kill_job_path
 export Routes.agents_path
 export Routes.stop_agent_path
 export Routes.auth_path
@@ -132,6 +136,9 @@ export Replies.SessionCreated
 export Replies.MessageAccepted
 export Replies.SessionSummary
 export Replies.SessionList
+export Replies.JobSummary
+export Replies.JobList
+export Replies.JobText
 export Replies.AgentSummary
 export Replies.AgentList
 export Replies.ProviderInfo
@@ -172,6 +179,10 @@ export Replies.encode_message_accepted
 export Replies.decode_message_accepted
 export Replies.encode_session_list
 export Replies.decode_session_list
+export Replies.encode_job_list
+export Replies.decode_job_list
+export Replies.encode_job_text
+export Replies.decode_job_text
 export Replies.encode_agent_list
 export Replies.decode_agent_list
 export Replies.encode_provider_list
