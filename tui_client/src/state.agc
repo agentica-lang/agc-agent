@@ -137,6 +137,8 @@ struct Model
   device: Optional[Protocol.DeviceLogin] = none
   device_for: String = ""
   device_serial: Int = 0
+  ## Dialog feedback only. While a clipboard command runs, none prevents a second copy.
+  device_copy: Optional[String] = none
   ## A login offered at the first start: closing it stores an empty key file, so it is offered once. With
   ## `login_only` (`finn login`), the app ends after the login.
   first_login: Bool = false
@@ -313,6 +315,7 @@ enum Msg
   Moved(Result[Protocol.Branched])
   ## The reply to a login, with no key in it.
   LoggedIn(String, Result[Protocol.LoginStatus])
+  DeviceCopied(Int, String)
   ## The start of the device login of a provider, with its serial.
   DeviceStarted(String, Int, Result[Protocol.DeviceLogin])
   ## Where that device login is now.

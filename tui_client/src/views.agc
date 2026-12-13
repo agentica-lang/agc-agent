@@ -4,6 +4,7 @@ import Client from "pkg/client/client"
 import TUI from "pkg/tui/tui"
 import Protocol from "pkg/protocol/protocol"
 import Approvals from "approvals"
+import Components from "components"
 import Footer from "footer"
 import Input from "input"
 import Picker from "picker"
@@ -23,6 +24,31 @@ def shown_name(shown: Bool) -> String
   "folded"
 end
 
+## The code lives only in this overlay, never in the prompt or the transcript behind it.
+def device_dialog(app: State.Model, device: Protocol.DeviceLogin, behind: TUI.Node) -> TUI.Node
+  width = [Side.popup_width(app.screen_width), 52].min.unwrap!
+  inner = [width - 2, 1].max.unwrap!
+  room = [app.height - 3, 0].max.unwrap!
+  head = "Code: #{Client.printable(device.user_code)}\n#{Client.printable(device.url)}"
+  keys = [Layout.Key(label: "c Copy code"), Layout.Key(label: "Esc cancel")]
+  note = app.device_copy.unwrap_or("Copying…")
+  if note == ""
+    note = "Waiting for authorization (#{device.expires_in / 60} min limit)"
+  end
+
+  rows = Layout.fit(
+    head,
+    keys,
+    ->(left: Int) { Transcript.wrap(note, inner).take(left).map { |line| Layout.Row(text: line) } },
+    inner,
+    room,
+  )
+
+  body = rows.map { |row| Screen.panel_row(row, app.theme.panel) }
+  box = Components.modal(" #{app.device_for} login", body, width, app.theme)
+  Screen.overlaid(behind, box, width, rows.size + 3, app.screen_width, app.height)
+end
+
 def framed(app: State.Model) -> Screen.Frame = laid_out(app, app.selection.some? or app.pressed.some?)
 
 ## The same, with the rows counted from the first row of the transcript: what the mouse needs to place a cell.
@@ -37,11 +63,6 @@ def laid_out(app: State.Model, counted: Bool) -> Screen.Frame
     end
 
     prompt = Prompt.view(hidden, hidden.length, app.width, app.height)
-  end
-
-  for device in State.option_list(app.device)
-    waiting = "login of #{app.device_for}: enter #{device.user_code} at #{device.url} (Esc cancels)"
-    prompt = Prompt.view(waiting, waiting.length, app.width, app.height)
   end
 
   parts = Screen.Parts(

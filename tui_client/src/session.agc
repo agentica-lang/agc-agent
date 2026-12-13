@@ -158,6 +158,7 @@ def fresh(app: State.Model) -> State.Model
     stream: app.stream,
     feed: app.feed,
     generation: app.generation,
+    device_serial: app.device_serial + 1,
     now: app.now,
     clock_s: app.clock_s,
     effects: app.effects,

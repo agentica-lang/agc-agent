@@ -267,6 +267,10 @@ end
 
 def view(model: State.Model) -> TUI.Node
   under = screen(model)
+  for device in State.option_list(model.device)
+    return Views.device_dialog(model, device, under)
+  end
+
   case model.popup
     some(popup) -> Screen.popup(under, popup.title, popup.lines, model.screen_width, model.height, model.theme)
     none -> under
@@ -372,6 +376,7 @@ def handled(app: State.Model, msg: State.Msg) -> State.Model
     State.Msg.Leveled(result) -> Level.level_reply(app, result)
     State.Msg.Moved(result) -> Commands.moved(app, result)
     State.Msg.LoggedIn(name, result) -> Logins.logged_in(app, name, result)
+    State.Msg.DeviceCopied(serial, note) -> Logins.device_copied(app, serial, note)
     State.Msg.DeviceStarted(name, serial, result) -> Logins.device_started(app, name, serial, result)
     State.Msg.DevicePolled(name, serial, result) -> Logins.device_polled(app, name, serial, result)
     State.Msg.Rechecked(generation, result) if generation == app.generation -> Session.rechecked(app, result)

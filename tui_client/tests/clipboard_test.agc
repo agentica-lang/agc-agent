@@ -128,6 +128,17 @@ end
 
 def note(model: App.Model) -> String = model.entries.last.text
 
+# OSC 52 has no acknowledgement. A sent code is not a confirmed copy.
+def test_device_copy_over_osc52_is_unconfirmed() -> Result[Void]
+  rig = machine(Clipboard.Host(), ok(""))
+  device = Protocol.DeviceLogin(user_code: "Mix-123", url: "https://auth.example/device", expires_in: 900)
+  shown = App.update(rig.model, App.Msg.DeviceStarted("chatgpt", rig.model.device_serial, ok(device))).model
+  sent = App.update(shown, App.Msg.Key(TUI.Event.Char("c", TUI.Mods()))).model
+  try Test.eq(rig.written.recv(0), ok(Tty.osc52(device.user_code)))
+  try Test.eq(sent.device_copy, some("Sent to terminal (OSC 52); copy unconfirmed"))
+  Test.eq(sent.entries, shown.entries)
+end
+
 # A program that copies: the text goes to it, nothing goes to the terminal, and the note names the program.
 def test_a_tool_that_copies_is_named_in_the_note() -> Result[Void]
   rig = machine(Clipboard.Host(x11: true, tools: ["xclip"]), ok(""))

@@ -3,6 +3,8 @@
 import Client from "pkg/client/client"
 import Protocol from "pkg/protocol/protocol"
 import TUI from "pkg/tui/tui"
+import Clipboard from "clipboard"
+import Tty from "terminal"
 import Picker from "picker"
 import Prompt from "prompt"
 import State from "state"
@@ -73,14 +75,21 @@ def on_secret_key(app: State.Model, name: String, event: TUI.Event) -> State.Mod
   end
 end
 
-## While a device login waits, Esc stops waiting for it; other keys do nothing.
+## Only the dialog has the keyboard while a device login waits.
 def on_device_key(app: State.Model, event: TUI.Event) -> State.Model
   case event
     TUI.Event.Key(TUI.Key.Escape, _) ->
-      stopped = app.with(device: none, device_serial: app.device_serial + 1)
+      stopped = app.with(device: none, device_serial: app.device_serial + 1, device_copy: none)
       login_cancelled(State.noted(stopped, "the login of #{app.device_for} is cancelled"))
+    TUI.Event.Char("c", mods) if not mods.ctrl and not mods.alt and app.device_copy.some? -> copy_code(app)
     _ -> app
   end
+end
+
+def device_copied(app: State.Model, serial: Int, note: String) -> State.Model
+  return app if app.device.none? or serial != app.device_serial
+
+  app.with(device_copy: some(note))
 end
 
 ## The device login started: the user opens its URL and types its code, while the server waits; the app asks where
@@ -90,12 +99,7 @@ def device_started(app: State.Model, name: String, serial: Int, result: Result[P
 
   case result
     ok(device) ->
-      minutes = device.expires_in / 60
-      shown = State.noted(
-        app.with(device: some(device), device_for: name),
-        "open #{device.url} and enter the code #{device.user_code} (within #{minutes} min): Esc cancels",
-      )
-
+      shown = app.with(device: some(device), device_for: name, device_copy: some(""))
       State.effect(shown, poll(app, name, serial))
     error(e) -> ended(State.noted(app, "error: #{e.message}"), false)
   end
@@ -104,15 +108,17 @@ end
 def device_polled(app: State.Model, name: String, serial: Int, result: Result[Protocol.DeviceState]) -> State.Model
   return app if serial != app.device_serial or app.device.none?
 
-  stopped = app.with(device: none, device_serial: serial + 1)
+  code = app.device.unwrap!.user_code
+  stopped = app.with(device: none, device_serial: serial + 1, device_copy: none)
   case result
     ok(state) if state.state == Protocol.DEVICE_WAITING -> State.effect(app, poll(app, name, serial))
     ok(state) if state.state == Protocol.DEVICE_DONE ->
       ended(lined(moved(stopped, name, "#{name} is set up", state.made_default), name, state.made_default), true)
     ok(state) if state.state == Protocol.DEVICE_FAILED ->
-      ended(State.noted(stopped, "error: the login of #{name} failed: #{state.message}"), false)
+      reason = state.message.replace(code, "[redacted]")
+      ended(State.noted(stopped, "error: the login of #{name} failed: #{reason}"), false)
     ok(_) -> ended(State.noted(stopped, "error: the login of #{name} is no longer waited for"), false)
-    error(e) -> ended(State.noted(stopped, "error: #{e.message}"), false)
+    error(e) -> ended(State.noted(stopped, "error: #{e.message.replace(code, "[redacted]")}"), false)
   end
 end
 
@@ -274,6 +280,36 @@ def named_login(app: State.Model, logins: List[Protocol.LoginStatus], name: Stri
   end
 
   asking(app, name)
+end
+
+# Neither the code nor a program's output belongs in the transcript or the reply.
+def copy_code(app: State.Model) -> State.Model
+  code = app.device.unwrap!.user_code
+  serial = app.device_serial
+  run = app.run
+  case Clipboard.choose(app.clipboard, app.host)
+    none ->
+      app.write.call(Tty.osc52(code))
+      app.with(device_copy: some("Sent to terminal (OSC 52); copy unconfirmed"))
+    some(method) ->
+      State.effect(
+        app.with(device_copy: none),
+        TUI.Cmd.Run(
+          -> {
+            result = run.call(method.argv, Clipboard.input(method, code))
+            checked = Clipboard.checked(run, method, result)
+            note = case result
+              error(_) -> "Copy failed; enter the code manually"
+              ok(_) if Clipboard.buffer_only?(method, checked) -> "tmux buffer only; enter the code manually"
+              ok(_) if method.name == "tmux" and checked == Clipboard.UNKNOWN -> "tmux buffer set; copy unconfirmed"
+              ok(_) -> "Code copied"
+            end
+
+            State.Msg.DeviceCopied(serial, note)
+          },
+        ),
+      )
+  end
 end
 
 # A new device login drops the polls of one that still waits.
