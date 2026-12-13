@@ -2465,6 +2465,11 @@ def test_jobs_panel_reads_and_confirms_a_kill_and_polls_while_closed() -> Result
   asked = App.update(back, delete)
   try Test.assert(rows(asked.model).join(" ").include?("Kill job-2?"), "show the selected job before killing it")
   try Test.eq(asked.cmds.size, 0)
+  both = listed.with(jobs: [job.with(id: "job-1"), job])
+  short = selected.with(jobs: selected.jobs.with(list: some(both)))
+  resized = App.update(short, App.Msg.Key(TUI.Event.Resize(80, 7))).model
+  confirm = rows(App.update(resized, delete).model)
+  try Test.assert(confirm.any? { |row| row.include?("Kill job-2?") }, "#{confirm}")
   # Ctrl+C quits while the question waits, and any other key leaves it up.
   try Test.eq(App.update(asked.model, ctrl("c")).model.exit, some(0))
   try Test.eq(App.update(asked.model, key_char("x")).model.jobs_panel.unwrap!.confirming, "job-2")
@@ -2475,8 +2480,9 @@ def test_jobs_panel_reads_and_confirms_a_kill_and_polls_while_closed() -> Result
   killed = run(confirmed.cmds[0])[0]
   try Test.eq(try calls.recv(0), "s1:job-2")
   closed = App.update(confirmed.model, escape()).model
-  try Test.assert(rows(closed).include?("◉ 1 job · job-2 build now"), "#{rows(closed)}")
-  try Test.assert(not rows(closed).last.include?("1 job"), rows(closed).last)
+  closed_rows = rows(closed)
+  try Test.assert(closed_rows.include?("◉ 1 job · job-2 build now"), "#{closed_rows}")
+  try Test.assert(not closed_rows.last.include?("1 job"), closed_rows.last)
   other = closed.with(id: "s2", opened: 2, jobs: State.Jobs())
   try Test.eq(App.update(other, killed).cmds.size, 0)
   try Test.eq(App.update(other, run(poll.cmds[0])[0]).model.jobs.list, none)
@@ -2488,7 +2494,8 @@ def test_jobs_panel_reads_and_confirms_a_kill_and_polls_while_closed() -> Result
   try Test.eq(App.update(tick.model, App.Msg.JobsTick).cmds.size, 0)
   done = App.update(tick.model, run(tick.cmds[0])[0]).model
   late = App.update(done, run(poll.cmds[0])[0]).model
-  Test.assert(not rows(late).any? { |row| row.include?("◉ 1 job") }, "#{rows(late)}")
+  finished = rows(late)
+  Test.assert(not finished.any? { |row| row.include?("◉ 1 job") }, "#{finished}")
 end
 
 # A poll that fails keeps the last list: the activity row stays visible and the panel shows the failure over

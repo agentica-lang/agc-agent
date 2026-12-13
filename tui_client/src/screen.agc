@@ -130,11 +130,16 @@ def frame(width: Int, height: Int, lines: List[Transcript.Line], scroll: Int, pa
   end
 
   available = [height - editor - asked.size - place.size - CHROME, 0].max.unwrap!
-  activity = parts.activity.take(available)
-  queued = parts.queued.take(available - activity.size)
-  room = available - activity.size - queued.size
-  banner = parts.banner.take(room)
-  area = room - banner.size
+  room = available
+  if parts.cover.some?
+    # Keep the panel title and a body row visible, especially a job-kill confirmation.
+    room = [available - 2, 0].max.unwrap!
+  end
+
+  activity = parts.activity.take(room)
+  queued = parts.queued.take(room - activity.size)
+  banner = parts.banner.take(room - activity.size - queued.size)
+  area = available - activity.size - queued.size - banner.size
   hidden = [lines.size - area, 0].max.unwrap!
   top = [hidden - [scroll, hidden].min.unwrap!, 0].max.unwrap!
   shown = lines.drop(top).take(area)
