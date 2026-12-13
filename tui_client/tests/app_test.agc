@@ -2284,7 +2284,7 @@ def test_jobs_panel_reads_and_confirms_a_kill_and_polls_while_closed() -> Result
   app = model_of(90, 14)
   backend = app.backend.with(
     list_jobs: ->(_id) { ok(listed) },
-    job_output: ->(id, key) { ok(Protocol.JobText(text: "#{id}:#{key}\nline\rend")) },
+    job_output: ->(id, key) { ok(Protocol.JobText(text: "#{id}:#{key}\n    line\rend")) },
     kill_job: ->(id, key) {
       _ = calls.send("#{id}:#{key}", 0)
       ok(Protocol.JobText(text: "stopping"))
@@ -2303,15 +2303,28 @@ def test_jobs_panel_reads_and_confirms_a_kill_and_polls_while_closed() -> Result
   reading = App.update(selected, enter())
   output = run(reading.cmds[0])[0]
   shown = App.update(reading.model, output).model
-  try Test.eq(shown.side.unwrap!.lines, ["s1:job-2", "line end"])
+  try Test.eq(shown.side.unwrap!.lines.first, "s1:job-2")
+  drawn = TUI.layout(App.view(shown), shown.width, shown.height)
+  line = drawn.select { |cell| cell.y == 2 }.map { |cell| cell.char }.join("")
+  try Test.assert(line.start_with?("    line end"), line.inspect)
   back = App.update(shown, escape()).model
   try Test.eq(App.update(back, output).model.side.unwrap!.lines, back.side.unwrap!.lines)
-  asked = App.update(back, key_char("s"))
+  typing = back
+  for char in "sync".split("")
+    step = App.update(typing, key_char(char))
+    try Test.eq(step.cmds.size, 0)
+    typing = step.model
+  end
+
+  try Test.eq(typing.prompt, "sync")
+  delete = key(TUI.Key.Delete, TUI.Mods())
+  asked = App.update(back, delete)
+  try Test.assert(rows(asked.model).join(" ").include?("Kill job-2?"), "show the selected job before killing it")
   try Test.eq(asked.cmds.size, 0)
   cancelled = App.update(asked.model, escape()).model
   try Test.eq(cancelled.side.unwrap!.lines, back.side.unwrap!.lines)
   poll = App.update(cancelled, App.Msg.JobsTick)
-  confirmed = App.update(App.update(poll.model, key_char("s")).model, key_char("y"))
+  confirmed = App.update(App.update(poll.model, delete).model, key_char("y"))
   killed = run(confirmed.cmds[0])[0]
   try Test.eq(try calls.recv(0), "s1:job-2")
   closed = App.update(confirmed.model, escape()).model

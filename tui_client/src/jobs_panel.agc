@@ -62,7 +62,7 @@ def output(app: State.Model, result: Result[Protocol.JobText]) -> State.Model
       error(e) -> ["error: #{Client.printable(e.message)}"]
     end
 
-    side = Side.replaced(app.side.unwrap!, lines)
+    side = Side.replaced(app.side.unwrap!.with(verbatim: true), lines)
     return app.with(side: some(side), jobs_panel: some(panel.with(loading: false)))
   end
 
@@ -98,7 +98,7 @@ def on_key(app: State.Model, event: TUI.Event) -> Optional[State.Model]
     TUI.Event.Char("k", mods) if plain?(mods) -> some(step(app, panel, -1))
     TUI.Event.Key(TUI.Key.Escape, _) if panel.output != "" -> some(back(app, panel))
     TUI.Event.Key(TUI.Key.Enter, mods) if not mods.alt -> some(view(app, panel))
-    TUI.Event.Char("s", mods) if plain?(mods) and panel.output.empty? -> some(ask(app, panel))
+    TUI.Event.Key(TUI.Key.Delete, mods) if plain?(mods) and panel.output.empty? -> some(ask(app, panel))
     _ -> none
   end
 end
@@ -141,7 +141,7 @@ def redrawn(app: State.Model) -> State.Model
       end
     end
 
-    shown = Side.retitled(side, title, "↑↓ Enter output s kill", lines)
+    shown = Side.retitled(side, title, "↑↓ Enter output Del kill", lines)
     return Sides.revealed(app.with(side: some(shown)), panel.cursor)
   end
 

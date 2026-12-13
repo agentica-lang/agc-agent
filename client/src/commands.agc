@@ -53,7 +53,7 @@ COMMANDS = [
     args: "[NAME | reconnect NAME]",
     about: "the MCP servers and their states; with a name, its tools; reconnect starts one again",
   ),
-  Usage(name: "/jobs", about: "background jobs: read output or kill a job in finn"),
+  Usage(name: "/jobs", about: "background jobs in finn: Enter reads output, Delete then y kills"),
   Usage(name: "/agents", about: "the session's subagents"),
   Usage(name: "/compact", about: "fold the history into a summary now"),
   Usage(

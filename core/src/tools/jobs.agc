@@ -221,9 +221,12 @@ struct RetryAt
   dir: String
 end
 
+## Key the resident records by session first: a footer poll reads only that session's history.
+type SessionJobs = Map[String, Record]
+
 struct Board
   dir: String
-  jobs: Map[String, Record] = {}
+  jobs: Map[String, SessionJobs] = {}
   counters: Map[String, Int] = {}
   totals: Map[String, Int] = {}
   next_waiter: Int = 0
@@ -266,11 +269,10 @@ def handled(board: Board, msg: Msg) -> Actor.Step[Board]
       Actor.continue(board)
     Msg.Take(session, id, reply) -> Actor.continue(taken(board, session, id, reply))
     Msg.Leave(session, id, token) ->
-      key = key_of(session, id)
-      case board.jobs.get(key)
+      case jobs_of(board, session).get(id)
         some(record) ->
           waiting = record.waiters.select { |w| w.token != token }
-          Actor.continue(board.with(jobs: board.jobs.put(key, record.with(waiters: waiting))))
+          Actor.continue(stored(board, record.with(waiters: waiting)))
         none -> Actor.continue(board)
       end
 
@@ -296,7 +298,7 @@ def handled(board: Board, msg: Msg) -> Actor.Step[Board]
 end
 
 def terminate(board: Board) -> Void
-  running = records(board).select { |r| r.state == "running" }
+  running = board.jobs.keys.flat_map { |session| records(board, session) }.select { |r| r.state == "running" }
   if not running.empty?
     Logger.warning("stopping the server stops #{running.size} background job(s); killing their process groups")
   end
@@ -385,8 +387,7 @@ def started(board: Board, s: Spec.JobStart, reply: Actor.Reply[Result[String]]) 
       )
 
       Actor.reply(reply, ok(id))
-      counted.with(
-        jobs: counted.jobs.put(key_of(s.session, id), record),
+      stored(counted, record).with(
         totals: counted.totals.put(s.session, counted.totals.get(s.session).unwrap_or(0) + 1),
       )
     error(e) ->
@@ -407,7 +408,7 @@ def taken(board: Board, session: String, id: String, reply: Actor.Reply[Result[S
       channel: Channel[Result[Spec.JobInfo]] = Channel.new(1)
       waiting = record.waiters.push(Waiter(token: token, channel: channel))
       Actor.reply(reply, ok(Seat(token: token, channel: some(channel))))
-      board.with(jobs: board.jobs.put(key_of(session, id), record.with(waiters: waiting)), next_waiter: token)
+      stored(board, record.with(waiters: waiting)).with(next_waiter: token)
     error(e) ->
       Actor.reply(reply, error(e.message, kind: e.kind))
       board
@@ -431,7 +432,7 @@ def killed(board: Board, session: String, id: String, reply: Actor.Reply[Result[
       end
 
       Actor.reply(reply, ok("killed job #{id}; its process group is ending"))
-      board.with(jobs: board.jobs.put(key_of(session, id), record.with(kill_requested: true)))
+      stored(board, record.with(kill_requested: true))
     error(e) ->
       Actor.reply(reply, error(e.message, kind: e.kind))
       board
@@ -446,7 +447,7 @@ def done(board: Board, session: String, id: String, waited: Waited, reply: Actor
     return board
   end
 
-  case board.jobs.get(key_of(session, id))
+  case jobs_of(board, session).get(id)
     some(record) ->
       ended = record.with(
         state: "exited",
@@ -464,7 +465,7 @@ def done(board: Board, session: String, id: String, waited: Waited, reply: Actor
       end
 
       Actor.reply(reply, ok(info))
-      evict(board.with(jobs: board.jobs.put(key_of(session, id), ended)), session)
+      evict(stored(board, ended), session)
     none ->
       Actor.reply(reply, error("no such job #{id}"))
       board
@@ -474,8 +475,8 @@ end
 ## The leader ended (the watcher is about to clean its group up): from here a kill no longer counts as asked
 ## for, so the end reads as the exit it was.
 def leader_gone(board: Board, session: String, id: String) -> Board
-  case board.jobs.get(key_of(session, id))
-    some(record) -> board.with(jobs: board.jobs.put(key_of(session, id), record.with(leader_gone: true)))
+  case jobs_of(board, session).get(id)
+    some(record) -> stored(board, record.with(leader_gone: true))
     none -> board
   end
 end
@@ -486,11 +487,11 @@ def mark_notified(board: Board, session: String, id: String) -> Board
   return board if not safe_directory?("#{board.dir}/#{session}")
 
   remaining = board.awaiting.select { |r| not (r.session == session and r.id == id) }
-  case board.jobs.get(key_of(session, id))
+  case jobs_of(board, session).get(id)
     some(record) ->
       told = record.with(notified: true)
       write_notified(board, session, told)
-      board.with(jobs: board.jobs.put(key_of(session, id), told), awaiting: remaining)
+      stored(board, told).with(awaiting: remaining)
     none ->
       for record in board.awaiting
         if record.session == session and record.id == id
@@ -650,23 +651,17 @@ def forgotten(board: Board, session: String, reply: Actor.Reply[Result[Void]]) -
       return board
   end
 
-  kept: Map[String, Record] = {}
-  for key in board.jobs.keys
-    record = board.jobs.get(key).unwrap!
-    if record.session != session
-      kept = kept.put(key, record)
-    else
-      kill_group(record)
-      for waiter in record.waiters
-        _ = waiter.channel.send(error("job #{record.id} was forgotten with its session"), 0)
-        waiter.channel.close
-      end
+  for record in records(board, session)
+    kill_group(record)
+    for waiter in record.waiters
+      _ = waiter.channel.send(error("job #{record.id} was forgotten with its session"), 0)
+      waiter.channel.close
     end
   end
 
   Actor.reply(reply, ok())
   board.with(
-    jobs: kept,
+    jobs: without(board.jobs, session),
     totals: without(board.totals, session),
     counters: without(board.counters, session),
     awaiting: board.awaiting.select { |r| r.session != session },
@@ -674,8 +669,8 @@ def forgotten(board: Board, session: String, reply: Actor.Reply[Result[Void]]) -
   )
 end
 
-def without(map: Map[String, Int], key: String) -> Map[String, Int]
-  kept: Map[String, Int] = {}
+def without[T](map: Map[String, T], key: String) -> Map[String, T]
+  kept: Map[String, T] = {}
   for name in map.keys
     if name != key
       kept = kept.put(name, map.get(name).unwrap!)
@@ -967,7 +962,7 @@ end
 ## the resident set, and every `exited` record still unnotified is collected whole into `awaiting` for the
 ## startup replay, resident or evicted alike.
 def scan(dir: String) -> Board
-  jobs: Map[String, Record] = {}
+  jobs: Map[String, SessionJobs] = {}
   counters: Map[String, Int] = {}
   totals: Map[String, Int] = {}
   awaiting: List[Record] = []
@@ -976,6 +971,7 @@ def scan(dir: String) -> Board
       next if not valid_session?(session)
       next if not safe_directory?("#{dir}/#{session}")
 
+      resident: SessionJobs = {}
       kept_completed: List[Record] = []
       for name in names("#{dir}/#{session}")
         for number in option_list(reserved_number(name))
@@ -999,17 +995,19 @@ def scan(dir: String) -> Board
             logged(write_meta("#{dir}/#{session}", kept), "mark job #{id} lost")
           end
 
-          jobs = jobs.put(key_of(session, id), kept)
+          resident = resident.put(id, kept)
           if kept.state == "exited"
             kept_completed = kept_completed.push(kept)
             if kept_completed.size > MAX_COMPLETED
               oldest = oldest_of(kept_completed)
               kept_completed = kept_completed.select { |r| r.id != oldest.id }
-              jobs = without_record(jobs, key_of(session, oldest.id))
+              resident = without(resident, oldest.id)
             end
           end
         end
       end
+
+      jobs = jobs.put(session, resident)
     end
   end
 
@@ -1171,7 +1169,7 @@ end
 
 ## The most recent jobs of a session (at most `LIST_MAX`, oldest first as read), with the session's total.
 def listed(board: Board, session: String) -> Spec.JobListing
-  all = records(board).select { |r| r.session == session }.map { |r| info_of(r) }.sort_by { |info| info.started_ms }
+  all = records(board, session).map { |r| info_of(r) }.sort_by { |info| info.started_ms }
   recent = all
   if all.size > LIST_MAX
     recent = all.drop(all.size - LIST_MAX)
@@ -1184,17 +1182,17 @@ end
 ## Drops the oldest completed records of `session` past `MAX_COMPLETED` from the index. Their meta and output files
 ## stay on disk; `output` reads a job's file whether the index still holds it or not.
 def evict(board: Board, session: String) -> Board
-  completed = records(board)
-    .select { |r| r.session == session and r.state != "running" }
+  completed = records(board, session)
+    .select { |r| r.state != "running" }
     .sort_by { |r| r.ended_ms.unwrap_or(r.lost_ms.unwrap_or(r.started_ms)) }
 
   excess = completed.size - MAX_COMPLETED
   return board if excess < 1
 
-  jobs = board.jobs
+  jobs = jobs_of(board, session)
   awaiting = board.awaiting
   for record in completed.take(excess)
-    jobs = without_record(jobs, key_of(session, record.id))
+    jobs = without(jobs, record.id)
     if (
       record.state == "exited" and
       not record.notified and
@@ -1204,24 +1202,23 @@ def evict(board: Board, session: String) -> Board
     end
   end
 
-  board.with(jobs: jobs, awaiting: awaiting)
+  board.with(jobs: board.jobs.put(session, jobs), awaiting: awaiting)
 end
 
-def without_record(jobs: Map[String, Record], key: String) -> Map[String, Record]
-  kept: Map[String, Record] = {}
-  for name in jobs.keys
-    if name != key
-      kept = kept.put(name, jobs.get(name).unwrap!)
-    end
-  end
+def jobs_of(board: Board, session: String) -> SessionJobs = board.jobs.get(session).unwrap_or({})
 
-  kept
+def stored(board: Board, record: Record) -> Board
+  jobs = jobs_of(board, record.session).put(record.id, record)
+  board.with(jobs: board.jobs.put(record.session, jobs))
 end
 
-def records(board: Board) -> List[Record] = board.jobs.keys.map { |key| board.jobs.get(key).unwrap! }
+def records(board: Board, session: String) -> List[Record]
+  jobs = jobs_of(board, session)
+  jobs.keys.map { |id| jobs.get(id).unwrap! }
+end
 
 def find(board: Board, session: String, id: String) -> Result[Record]
-  case board.jobs.get(key_of(session, id))
+  case jobs_of(board, session).get(id)
     some(record) -> ok(record)
     none -> error("no such job #{id}", kind: Protocol.KIND_JOB_NOT_FOUND)
   end
@@ -1342,8 +1339,6 @@ def valid_id?(id: String) -> Bool
   rest = id.slice(4, id.length - 4)
   not rest.empty? and rest.split("").all? { |c| c.compare("0") >= 0 and c.compare("9") <= 0 }
 end
-
-def key_of(session: String, id: String) -> String = "#{session}/#{id}"
 
 def number_of(id: String, at_least: Int) -> Int
   number = id.slice(4, id.length - 4).to_i.unwrap_or(0)

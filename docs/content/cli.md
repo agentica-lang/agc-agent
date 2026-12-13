@@ -146,7 +146,7 @@ The command runs as the `bash` tool would, with a timeout of 10 minutes. It neve
 
 `/jobs` in `finn` shows the session's 50 most recent [background jobs](tools.md#background-jobs) and any older ones still running. The list and the running count in the footer's `state` refresh every two seconds, even with the panel closed. The count disappears when no jobs run.
 
-With the panel focused and the prompt empty, use Up and Down or `j` and `k` to select a job. Enter shows the tail of its output (up to 30,000 bytes); scroll with the arrows or PgUp and PgDn, press Enter to refresh, or Esc to return to the list. On the list, `s` asks to kill the selected running job and its process group. Press `y` to confirm or `n` or Esc to cancel. Esc on the list closes the panel.
+With the panel focused and the prompt empty, use Up and Down or `j` and `k` to select a job. Enter shows the tail of its output (up to 30,000 bytes); scroll with the arrows or PgUp and PgDn, press Enter to refresh, or Esc to return to the list. On the list, Delete asks to kill the selected running job and its process group. Press `y` to confirm or `n` or Esc to cancel. Esc on the list closes the panel.
 
 ## The subagents panel
 

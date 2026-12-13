@@ -223,7 +223,7 @@ def jobs_hints(app: State.Model) -> List[String]
     return ["y kill", "n/Esc cancel"] if panel.confirming != ""
     return ["Esc back", "Enter refresh", "↑↓/jk scroll"] if panel.output != ""
 
-    return ["↑↓/jk move", "Enter output", "s kill"]
+    return ["↑↓/jk move", "Enter output", "Del kill"]
   end
 
   []

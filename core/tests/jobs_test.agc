@@ -525,60 +525,60 @@ def test_forget_settles_a_waiter_and_removes_the_jobs() -> Result[Void]
 end
 
 # Many completed jobs: `list` shows a bounded most-recent set with the total, long commands are truncated in it,
-# and an evicted job's output file still reads.
+# and an evicted job's output file still reads. The panel also lists an older job while it runs, for a kill.
 def test_list_is_bounded_and_an_evicted_output_stays_readable() -> Result[Void]
-  s = try setup()
-  dir = "#{s.base}/jobs/s-jobtest"
-  try Dir.mkdir(dir)
-  long = ""
-  for _i in 1..300
-    long = long + "x"
-  end
+  settings = H.Setup(replies: [], approvals: false)
+  H.using(settings) do |h|
+    session = try H.new_session(h)
+    dir = "#{H.sessions(h)}/jobs"
+    try Dir.mkdir("#{dir}/#{session}")
+    # Put the completed history ahead of the clock so a real running job sorts before the entire recent window.
+    future = Time.now_ms + 60000
+    for n in 1..105
+      command = "cmd-#{n}"
+      if n == 105
+        command = "x" * 300
+      end
 
-  for n in 1..105
-    try File.write_text("#{dir}/job-#{n}.out", "out-#{n}\n")
-    command = "cmd-#{n}"
-    if n == 105
-      command = long
+      try plant_job(dir, session, n, command, true, future)
     end
 
-    meta = JSON.encode(
-      JSON.object({
-        "id": JSON.from("job-#{n}"),
-        "command": JSON.from(command),
-        "state": JSON.from("exited"),
-        "status": JSON.from("exit 0"),
-        "started_ms": JSON.from(1000 * n),
-        "ended_ms": JSON.from(1000 * n + 500),
-        "notified": JSON.from(true),
-        "lost_ms": JSON.from(0),
-      }),
-    )
+    H.restarted(h, settings, "") do |again|
+      handle = again.server.sessions.options.jobs.unwrap!
+      ctx = (try Tools.context(again.work, &fake_env, false)).with(
+        session: some(session),
+        jobs: some(handle),
+        host: some(fake_host()),
+      )
 
-    try File.write_text("#{dir}/job-#{n}.json", meta)
+      started = Tools.run(ctx, "bash", JSON.parse("{\"command\":\"sleep 60\",\"background\":true}").unwrap!)
+      try Test.assert(not started.is_error, started.text)
+      listed = try handle.list.call(session)
+      try Test.eq(listed.total, 106)
+      try Test.eq(listed.infos.size, 50)
+      try Test.eq(listed.infos.first.id, "job-56")
+      try Test.eq(listed.infos.last.id, "job-105")
+      output = try handle.output.call(session, "job-1", none)
+      try Test.assert(output.include?("out-1"), output)
+      shown = Tools.run(ctx, "job", JSON.parse("{\"action\": \"list\"}").unwrap!)
+      try Test.assert(shown.text.include?("[command truncated]"), shown.text)
+      try Test.assert(shown.text.include?("[showing the most recent 50 of 106 jobs]"), shown.text)
+      try Test.assert(not shown.text.include?("job-106"), shown.text)
+
+      path = Protocol.jobs_path(session)
+      panel = try Protocol.decode_job_list((try H.get(again, path)).text)
+      try Test.eq(panel.jobs.size, 51)
+      try Test.eq([panel.jobs.first.id, panel.jobs.first.state], ["job-106", "running"])
+      killed = try H.post(again, Protocol.kill_job_path(session, "job-106"), "")
+      try Test.eq(killed.status, 200)
+      ended = try handle.wait.call(session, "job-106", 5000)
+      Test.assert(ended.include?("killed"), ended)
+    end
   end
-
-  restarted = Jobs.start("#{s.base}/jobs")
-  handle = Jobs.handle(restarted, "#{s.base}/jobs")
-  listed = try handle.list.call("s-jobtest")
-  try Test.eq(listed.total, 105)
-  try Test.eq(listed.infos.size, 50)
-  try Test.eq(listed.infos.first.id, "job-56")
-  try Test.eq(listed.infos.last.id, "job-105")
-
-  output = try handle.output.call("s-jobtest", "job-1", none)
-  try Test.assert(output.include?("out-1"), output)
-
-  ctx = s.ctx.with(jobs: some(handle))
-  shown = Tools.run(ctx, "job", JSON.parse("{\"action\": \"list\"}").unwrap!)
-  try Test.assert(shown.text.include?("[command truncated]"), shown.text)
-  try Test.assert(shown.text.include?("[showing the most recent 50 of 105 jobs]"), shown.text)
-  Jobs.stop(restarted)
-  done(s)
 end
 
 # Plants one exited job's meta and output under `dir/<session>` (the scale tests' fixture, written directly).
-def plant_job(dir: String, session: String, n: Int, command: String, notified: Bool) -> Result[Void]
+def plant_job(dir: String, session: String, n: Int, command: String, notified: Bool, base_ms: Int = 0) -> Result[Void]
   session_dir = "#{dir}/#{session}"
   try File.write_text("#{session_dir}/job-#{n}.out", "out-#{n}\n")
   meta = JSON.encode(
@@ -587,8 +587,8 @@ def plant_job(dir: String, session: String, n: Int, command: String, notified: B
       "command": JSON.from(command),
       "state": JSON.from("exited"),
       "status": JSON.from("exit 0"),
-      "started_ms": JSON.from(1000 * n),
-      "ended_ms": JSON.from(1000 * n + 500),
+      "started_ms": JSON.from(base_ms + 1000 * n),
+      "ended_ms": JSON.from(base_ms + 1000 * n + 500),
       "notified": JSON.from(notified),
       "lost_ms": JSON.from(0),
     }),
@@ -646,16 +646,33 @@ def test_the_scan_of_many_jobs_stays_bounded_and_fast() -> Result[Void]
     try plant_job("#{s.base}/jobs", "s-jobtest", n, "cmd-#{n}", true)
   end
 
+  # Unrelated sessions reuse the same ids. Their jobs must not mix on a poll or disappear on a forget.
+  for number in 1..16
+    try Dir.mkdir("#{s.base}/jobs/s-other-#{number}")
+    for n in 1..10
+      try plant_job("#{s.base}/jobs", "s-other-#{number}", n, "other-#{number}", true)
+    end
+  end
+
   started_ms = Time.monotonic_ms
   restarted = Jobs.start("#{s.base}/jobs")
   elapsed = Time.monotonic_ms - started_ms
   try Test.assert(elapsed < 4000, "the scan took #{elapsed} ms")
 
-  listed = try Jobs.handle(restarted, "#{s.base}/jobs").list.call("s-jobtest")
+  handle = Jobs.handle(restarted, "#{s.base}/jobs")
+  listed = try handle.list.call("s-jobtest")
   try Test.eq(listed.total, 300)
   try Test.eq(listed.infos.size, 50)
   try Test.eq(listed.infos.first.id, "job-251")
   try Test.eq(listed.infos.last.id, "job-300")
+  try handle.forget.call("s-other-1")
+  try Test.eq((try handle.list.call("s-other-1")).total, 0)
+  for number in 2..16
+    other = try handle.list.call("s-other-#{number}")
+    try Test.eq(other.infos.size, 10)
+    try Test.eq(other.infos.first.command, "other-#{number}")
+  end
+
   Jobs.stop(restarted)
   done(s)
 end

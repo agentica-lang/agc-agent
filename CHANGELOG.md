@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-- In `finn`, `/jobs` lists background jobs in the side panel. Read their output or kill a running job there; the footer counts running jobs even when the panel is closed.
+- In `finn`, `/jobs` lists background jobs in the side panel. Read their output with Enter or kill a running job with Delete then `y`; the footer counts running jobs even when the panel is closed.
 
 - Finn refreshes the ChatGPT model list at server startup and every six hours. Use `/model refresh` to check for new models immediately without signing in again.
 
