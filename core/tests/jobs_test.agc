@@ -665,7 +665,8 @@ end
 def test_a_kill_during_the_cleanup_grace_is_not_a_kill() -> Result[Void]
   s = try setup()
   command = (
-    "(trap 'echo termed > termed.txt' TERM; while true; do sleep 0.01; done) & echo $! > grandchild.pid; while [ ! -f go ]; do sleep 0.01; done; exit 137"
+    "(trap 'echo termed > termed.txt' TERM; echo $BASHPID > grandchild.pid; while true; do sleep 0.01; done) & " +
+    "while [ ! -f go ]; do sleep 0.01; done; exit 137"
   )
 
   started = run(s, "bash", "{\"command\": #{JSON.encode(command)}, \"background\": true}")

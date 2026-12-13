@@ -304,6 +304,7 @@ def started(board: Board, s: Spec.JobStart, reply: Actor.Reply[Result[String]]) 
   options = Process.Options(chdir: s.root, pgroup: true, out: out_path, err: out_path)
   case Process.spawn("/usr/bin/env", s.words, options)
     ok(process) ->
+      pid = Process.pid(process).unwrap_or(0)
       _ = Process.close_stdin(process, 1000)
       record = Record(
         session: s.session,
@@ -335,7 +336,7 @@ def started(board: Board, s: Spec.JobStart, reply: Actor.Reply[Result[String]]) 
           session: s.session,
           id: id,
           process: process,
-          pid: Process.pid(process).unwrap_or(0),
+          pid: pid,
           out_path: out_path,
           started_mono: Time.monotonic_ms,
           timeout_ms: s.timeout_ms,
@@ -591,7 +592,7 @@ end
 def signal_pgid(pid: Int, signal: String) -> Void
   return if pid < 1
 
-  case Process.spawn("/usr/bin/env", ["kill", "-#{signal}", "-#{pid}"])
+  case Process.spawn("/usr/bin/env", ["kill", "-#{signal}", "--", "-#{pid}"])
     ok(kill) -> _ = Process.wait(kill, 5000)
     error(_) -> nil
   end
