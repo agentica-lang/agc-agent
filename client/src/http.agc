@@ -321,7 +321,7 @@ def job_output(server: Server, id: String, job: String) -> Result[Protocol.JobTe
 end
 
 def kill_job(server: Server, id: String, job: String) -> Result[Protocol.JobText]
-  Protocol.decode_job_text(try call(server, "POST", Protocol.kill_job_path(id, job), "{}"))
+  Protocol.decode_job_text(try call(server, "POST", Protocol.kill_job_path(id, job), ""))
 end
 
 ## Lists the direct child subagents of session `id`, oldest first.

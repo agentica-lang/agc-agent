@@ -37,6 +37,8 @@ LOAD_MS = 60_000
 KIND_UNKNOWN_API = "core.unknown_api"
 ## The requests that may wait for one load; past them a request answers 503.
 MAX_WAITING = 64
+## The first line the offset footer of a `job` reply starts with (see `without_footer`).
+JOB_FOOTER = "[output offset: "
 
 ## The registry, which owns the sessions.
 struct Sessions
@@ -373,7 +375,19 @@ end
 
 def job_output(sessions: Sessions, id: String, job: String) -> Result[Protocol.JobText]
   port = try jobs_of(sessions, id)
-  ok(Protocol.JobText(text: try port.output.call(id, job, none)))
+  ok(Protocol.JobText(text: without_footer(try port.output.call(id, job, none))))
+end
+
+## The offset footer of a `job` reply tells the model where to read on; the panel always reads the whole tail, so it
+## goes, with the line it starts.
+def without_footer(text: String) -> String
+  lines = text.split("\n")
+  return text if lines.size < 2
+
+  last = lines.last
+  return text if not last.start_with?(JOB_FOOTER) or not last.end_with?("]") or last.length == JOB_FOOTER.length + 1
+
+  lines.take(lines.size - 1).join("\n")
 end
 
 def kill_job(sessions: Sessions, id: String, job: String) -> Result[Protocol.JobText]

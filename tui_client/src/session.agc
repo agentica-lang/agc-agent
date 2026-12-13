@@ -8,6 +8,7 @@ import Approvals from "approvals"
 import Calls from "calls"
 import Args from "args"
 import Git from "git"
+import JobsPanel from "jobs_panel"
 import Rate from "rate"
 import Transcript from "transcript"
 import Yolo from "pkg/client/yolo"
@@ -337,8 +338,12 @@ def on_event(app: State.Model, id: Optional[Int], event: Protocol.Event) -> Stat
     Protocol.Event.ToolFinished(tool) if tool.session.some? -> shown
     Protocol.Event.ToolFinished(tool) ->
       was_agent = agent_call?(shown.entries, tool.call_id)
+      started_job = bash_call?(shown.entries, tool.call_id)
       finished_app = shown.with(entries: Transcript.tool_finished(shown.entries, tool))
       return AgentsPanel.refresh(finished_app) if was_agent or not State.running_agents(finished_app.agents).empty?
+
+      # A `bash` call with `background: true` answers as it starts its job: read the list now, not at the next poll.
+      return JobsPanel.refresh(finished_app) if started_job
 
       finished_app
     Protocol.Event.ShellStarted(started) ->
@@ -478,4 +483,9 @@ def agent_call?(entries: List[Transcript.Entry], call_id: String) -> Bool
       entry.call.map { |c| ["agent", "agent_send", "agent_stop"].include?(c.name) }.unwrap_or(false)
     )
   end
+end
+
+## Whether the finished call was a `bash` one: a background job may have started, and the list is read again for it.
+def bash_call?(entries: List[Transcript.Entry], call_id: String) -> Bool
+  entries.any? do |entry| entry.call_id == call_id and entry.call.map { |c| c.name == Calls.BASH }.unwrap_or(false) end
 end

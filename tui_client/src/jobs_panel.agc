@@ -1,4 +1,8 @@
 ## The session's background jobs. The list poll also drives the footer; output is a snapshot, read only on request.
+##
+## The list is a request per client, so the panel only takes the faster poll while something of it shows: the open
+## panel, or a footer that counts running jobs. A job's start arrives as the event of its `bash` call, so with no jobs
+## the list rides the slower status heartbeat.
 
 import Client from "pkg/client/client"
 import Protocol from "pkg/protocol/protocol"
@@ -8,6 +12,15 @@ import Sides from "sides"
 import State from "state"
 
 POLL_MS = 2000
+
+## Whether the list needs the faster poll: the open panel shows fresh rows, and the footer counts the jobs of a list
+## that has some.
+def polls?(app: State.Model) -> Bool
+  return false if app.id.empty?
+  return true if app.jobs_panel.some?
+
+  app.jobs.list.map { |list| not list.jobs.empty? }.unwrap_or(false)
+end
 
 def opened(app: State.Model) -> State.Model
   return State.noted(app, "no active session") if app.id.empty?
@@ -32,9 +45,11 @@ end
 def read(app: State.Model, result: Result[Protocol.JobList]) -> State.Model
   jobs = app.jobs.with(reading: false)
   case result
-    error(e) -> redrawn(app.with(jobs: jobs.with(list: none, failure: Client.printable(e.message))))
+    # A poll that fails keeps the last list: the footer still counts, and the panel shows the failure over it.
+    error(e) -> redrawn(app.with(jobs: jobs.with(failure: Client.printable(e.message))))
     ok(list) ->
-      return app.with(jobs: jobs) if jobs.list == some(list)
+      # A poll that brings the same list changes nothing, unless it clears a failure the panel still shows.
+      return app.with(jobs: jobs.with(failure: "")) if jobs.list == some(list) and app.jobs.failure.empty?
 
       updated = app.with(jobs: jobs.with(list: some(list), failure: ""))
       for panel in State.option_list(app.jobs_panel)
@@ -80,14 +95,17 @@ end
 
 ## Only take the list keys. The ordinary side panel keeps focus switching, paging, mouse and close.
 def on_key(app: State.Model, event: TUI.Event) -> Optional[State.Model]
+  # Ctrl+C quits whatever the panel waits for, a kill confirmation too.
+  return none if State.ctrl_c?(event)
+
   panel = app.jobs_panel.unwrap!
   if panel.confirming != ""
     case event
       TUI.Event.Char("y", mods) if plain?(mods) -> return some(kill(app, panel))
       TUI.Event.Char("n", mods) if plain?(mods) -> return some(back(app, panel))
       TUI.Event.Key(TUI.Key.Escape, _) -> return some(back(app, panel))
-      TUI.Event.Char(_, _), TUI.Event.Key(TUI.Key.Enter, _) -> return some(app)
-      _ -> return none
+      # Whatever else the terminal sends, a paste or the mouse too, waits in the panel for its answer.
+      _ -> return some(app)
     end
   end
 
@@ -114,13 +132,8 @@ def redrawn(app: State.Model) -> State.Model
     end
 
     title = "Jobs"
-    lines = ["loading jobs..."]
-    if not app.jobs.failure.empty?
-      lines = ["error: #{app.jobs.failure}"]
-    end
-
+    rows: List[String] = []
     for list in State.option_list(app.jobs.list)
-      lines = []
       if list.total > list.jobs.size
         title = "Jobs #{list.jobs.size}/#{list.total}"
       end
@@ -133,16 +146,26 @@ def redrawn(app: State.Model) -> State.Model
 
         job = list.jobs[index]
         label = "#{job.id} #{job.state} #{job.status}".strip
-        lines = lines.push("#{prefix}#{Client.printable(label)} · #{Client.printable(job.command)}")
+        rows = rows.push("#{prefix}#{Client.printable(label)} · #{Client.printable(job.command)}")
       end
+    end
 
-      if lines.empty?
+    # The error goes over the rows of the last list read, which the footer still counts; `lead` keeps the cursor on
+    # its row whatever stands above them.
+    lines: List[String] = ["loading jobs..."]
+    lead = 0
+    if not app.jobs.failure.empty?
+      lines = ["error: #{app.jobs.failure}"] + rows
+      lead = 1
+    elsif app.jobs.list.some?
+      lines = rows
+      if rows.empty?
         lines = ["no background jobs"]
       end
     end
 
     shown = Side.retitled(side, title, "↑↓ Enter output Del kill", lines)
-    return Sides.revealed(app.with(side: some(shown)), panel.cursor)
+    return Sides.revealed(app.with(side: some(shown)), panel.cursor + lead)
   end
 
   app
@@ -188,7 +211,12 @@ def view(app: State.Model, panel: State.JobsPanel) -> State.Model
   id = app.id
   opened = app.opened
   serial = app.side_serial + 1
-  reset = app.side.unwrap!.with(top: 0)
+  # A job opens at the end of its output, following it; a refresh of the same job keeps the place it was scrolled to.
+  reset = app.side.unwrap!
+  if panel.output != job
+    reset = reset.with(top: 0, follow: true)
+  end
+
   side = Side.retitled(reset, Client.printable(job), "Enter refresh Esc back", ["loading..."])
   shown = app.with(side: some(side), side_serial: serial, jobs_panel: some(panel.with(output: job, loading: true)))
   State.effect(shown, TUI.Cmd.Run(-> { State.Msg.JobOutput(opened, serial, backend.job_output.call(id, job)) }))

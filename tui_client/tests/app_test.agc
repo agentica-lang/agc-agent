@@ -9,6 +9,8 @@ import Input from "../src/input"
 import Picker from "../src/picker"
 import Prompt from "../src/prompt"
 import Rate from "../src/rate"
+import JobsPanel from "../src/jobs_panel"
+import Status from "../src/status"
 import Session from "../src/session"
 import State from "../src/state"
 import Transcript from "../src/transcript"
@@ -2321,6 +2323,9 @@ def test_jobs_panel_reads_and_confirms_a_kill_and_polls_while_closed() -> Result
   asked = App.update(back, delete)
   try Test.assert(rows(asked.model).join(" ").include?("Kill job-2?"), "show the selected job before killing it")
   try Test.eq(asked.cmds.size, 0)
+  # Ctrl+C quits while the question waits, and any other key leaves it up.
+  try Test.eq(App.update(asked.model, ctrl("c")).model.exit, some(0))
+  try Test.eq(App.update(asked.model, key_char("x")).model.jobs_panel.unwrap!.confirming, "job-2")
   cancelled = App.update(asked.model, escape()).model
   try Test.eq(cancelled.side.unwrap!.lines, back.side.unwrap!.lines)
   poll = App.update(cancelled, App.Msg.JobsTick)
@@ -2341,6 +2346,107 @@ def test_jobs_panel_reads_and_confirms_a_kill_and_polls_while_closed() -> Result
   done = App.update(tick.model, run(tick.cmds[0])[0]).model
   late = App.update(done, run(poll.cmds[0])[0]).model
   Test.assert(not rows(late).last.include?("job running"), rows(late).last)
+end
+
+# A poll that fails keeps the last list: the footer still counts its running job and the panel shows the failure over
+# the rows it read last. With no job and no panel the list waits on the status heartbeat instead of a poll of its own.
+def test_a_failed_jobs_poll_keeps_the_last_list_and_its_count() -> Result[Void]
+  job = Protocol.JobSummary(id: "job-1", command: "make", state: "running", status: "")
+  listed = Protocol.JobList(jobs: [job], total: 1)
+  app = model_of(90, 14)
+  backend = app.backend.with(list_jobs: ->(_id) { ok(listed) })
+  opened = App.update(app.with(id: "s1", backend: backend, prompt: "/jobs", cursor: 5), enter())
+  loaded = App.update(opened.model, run(opened.cmds[0])[0]).model
+  try Test.eq(loaded.jobs.failure, "")
+  try Test.eq(ticks(loaded), [JobsPanel.POLL_MS])
+
+  gone = loaded.with(backend: backend.with(list_jobs: ->(_id) { error("connection lost") }))
+  tick = App.update(gone, App.Msg.JobsTick)
+  try Test.eq(tick.cmds.size, 1)
+  failed = App.update(tick.model, run(tick.cmds[0])[0]).model
+  shown = rows(failed).join(" ")
+  try Test.assert(shown.include?("error: connection lost"), shown)
+  try Test.assert(shown.include?("job-1 running"), shown)
+  try Test.assert(rows(failed).last.include?("1 job running"), rows(failed).last)
+
+  healed = App.update(failed.with(backend: backend), App.Msg.JobsTick)
+  read = App.update(healed.model, run(healed.cmds[0])[0]).model
+  try Test.eq(read.jobs.failure, "")
+  try Test.eq(read.jobs.list, some(listed))
+
+  # The panel closed, and nothing left to count: the list is read at the status heartbeat, not every two seconds.
+  empty = Protocol.JobList(jobs: [], total: 0)
+  closed = App.update(read, escape()).model.with(jobs: State.Jobs(list: some(empty)))
+  Test.eq(ticks(closed), [Status.STATUS_MS])
+end
+
+# A kill that fails says so, ends the confirmation and reads the list again: the panel is usable at once.
+def test_a_failed_jobs_kill_says_so_and_reads_the_list_again() -> Result[Void]
+  job = Protocol.JobSummary(id: "job-1", command: "make", state: "running", status: "")
+  listed = Protocol.JobList(jobs: [job], total: 1)
+  app = model_of(90, 14)
+  backend = app.backend.with(list_jobs: ->(_id) { ok(listed) }, kill_job: ->(_id, _job) { error("no such job job-1") })
+
+  opened = App.update(app.with(id: "s1", backend: backend, prompt: "/jobs", cursor: 5), enter())
+  loaded = App.update(opened.model, run(opened.cmds[0])[0]).model
+  asked = App.update(loaded, key(TUI.Key.Delete, TUI.Mods()))
+  try Test.eq(asked.model.jobs_panel.unwrap!.confirming, "job-1")
+  confirm = App.update(asked.model, key_char("y"))
+  try Test.eq(confirm.model.jobs_panel.unwrap!.confirming, "")
+  try Test.eq(confirm.model.jobs.killing, true)
+  killed = App.update(confirm.model, run(confirm.cmds[0])[0]).model
+  try Test.eq(killed.jobs.killing, false)
+  try Test.eq(killed.jobs.reading, true)
+  try Test.eq(killed.jobs.failure, "")
+  try Test.assert(killed.entries.last.text.include?("error: kill job: no such job job-1"), killed.entries.last.text)
+  Test.assert(rows(killed).join(" ").include?("job-1 running"), rows(killed).join(" "))
+end
+
+# A job's output opens at its end and follows it; reading it again with Enter keeps the place it was scrolled to.
+def test_the_job_output_opens_at_its_end_and_keeps_its_place() -> Result[Void]
+  job = Protocol.JobSummary(id: "job-1", command: "make", state: "exited", status: "exit 0")
+  listed = Protocol.JobList(jobs: [job], total: 1)
+  lines = (0...30).to_a.map { |i| "row #{i}" }
+  app = model_of(60, 10)
+  backend = app.backend.with(
+    list_jobs: ->(_id) { ok(listed) },
+    job_output: ->(_id, _key) { ok(Protocol.JobText(text: lines.join("\n"))) },
+  )
+
+  opened = App.update(app.with(id: "s1", backend: backend, prompt: "/jobs", cursor: 5), enter())
+  loaded = App.update(opened.model, run(opened.cmds[0])[0]).model
+  reading = App.update(loaded, enter())
+  shown = App.update(reading.model, run(reading.cmds[0])[0]).model
+  drawn = rows(shown).join(" ")
+  try Test.assert(drawn.include?("row 29"), drawn)
+  try Test.assert(not drawn.include?("row 0 "), drawn)
+
+  away = App.update(shown, key(TUI.Key.PageUp, TUI.Mods())).model
+  top = away.side.unwrap!.top
+  try Test.assert(top > 0, "the page never scrolled the output: #{top}")
+  again = App.update(away, enter())
+  try Test.eq(again.model.jobs_panel.unwrap!.loading, true)
+  try Test.eq(again.cmds.size, 1)
+  refreshed = App.update(again.model, run(again.cmds[0])[0]).model
+  try Test.eq(refreshed.side.unwrap!.top, top)
+  Test.eq(refreshed.side.unwrap!.follow, false)
+end
+
+# `/jobs` without a session says so and opens no panel.
+def test_the_jobs_command_needs_a_session() -> Result[Void]
+  typed = App.update(model_of(90, 14).with(prompt: "/jobs", cursor: 5), enter()).model
+  try Test.eq([typed.side.none?, typed.jobs_panel.none?], [true, true])
+  Test.assert(typed.entries.last.text.include?("no active session"), typed.entries.last.text)
+end
+
+# The periods of the ticks the app asks for, in order.
+def ticks(model: App.Model) -> List[Int]
+  App.subscriptions(model).flat_map do |sub|
+    case sub
+      TUI.Sub.Tick(ms, _) -> [ms]
+      _ -> []
+    end
+  end
 end
 
 def rows(model: App.Model) -> List[String]

@@ -865,10 +865,14 @@ end
 def status_of(kind: String) -> Int
   return 400 if [Protocol.KIND_INVALID, Protocol.KIND_UNKNOWN, Protocol.KIND_LOGIN_REJECTED].include?(kind)
   return 403 if kind == Protocol.KIND_SHELL_DENIED
-  return 404 if kind == Protocol.KIND_JOB_NOT_FOUND
-  if [Protocol.KIND_SESSION_NOT_FOUND, Protocol.KIND_APPROVAL_NOT_FOUND, Protocol.KIND_MCP_NOT_FOUND].include?(kind)
-    return 404
-  end
+  not_found = [
+    Protocol.KIND_SESSION_NOT_FOUND,
+    Protocol.KIND_APPROVAL_NOT_FOUND,
+    Protocol.KIND_MCP_NOT_FOUND,
+    Protocol.KIND_JOB_NOT_FOUND,
+  ]
+
+  return 404 if not_found.include?(kind)
 
   if [
     Protocol.KIND_SESSION_BUSY,

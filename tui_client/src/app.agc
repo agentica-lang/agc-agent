@@ -290,7 +290,14 @@ end
 def subscriptions(model: State.Model) -> List[TUI.Sub[State.Msg]]
   subs = [TUI.Sub.Events(->(event) { State.Msg.Key(event) })]
   if not model.id.empty?
-    subs = subs.push(TUI.Sub.Tick(JobsPanel.POLL_MS, State.Msg.JobsTick))
+    # Only the interval changes: a list nobody shows waits on the status heartbeat, and a `bash` call still brings its
+    # new job in at once.
+    ms = Status.STATUS_MS
+    if JobsPanel.polls?(model)
+      ms = JobsPanel.POLL_MS
+    end
+
+    subs = subs.push(TUI.Sub.Tick(ms, State.Msg.JobsTick))
   end
 
   if Status.polls?(model) or AgentsPanel.polls?(model)
