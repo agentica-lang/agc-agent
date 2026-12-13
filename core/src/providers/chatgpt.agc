@@ -131,14 +131,15 @@ def store(login: Login, tokens: Tokens) -> Result[Void]
   result
 end
 
-## Writes the file, private from the start: a new one under another name in the same folder, then renamed.
+## Writes the file, private from the start: a new one under another name in the same folder, then renamed. The tokens
+## are the login and the models are not: a cache that cannot be written warns and the tokens are saved anyway.
 def save(login: Login, tokens: Tokens) -> Result[Void]
   if File.lstat(login.path).ok?
     try usable(login)
   end
 
   if not tokens.models.empty?
-    try cache_models(login, tokens.account, tokens.models)
+    cache_warned(login, tokens.account, tokens.models)
   end
 
   save_tokens(login, tokens)
@@ -315,8 +316,7 @@ def cached_usage(login: Login) -> Result[List[Quota.Window]]
 end
 
 def refresh_usage(login: Login, tokens: Tokens, holder: String) -> Result[List[Quota.Window]]
-  initial = try load(login)
-  return error("the ChatGPT login changed during the usage request") if initial != some(tokens)
+  return error("the ChatGPT login changed during the usage request") if not same_login?(login, tokens)
 
   failures = 0
   for entry in option_list(usage_entry(login, tokens))
@@ -333,9 +333,9 @@ def refresh_usage(login: Login, tokens: Tokens, holder: String) -> Result[List[Q
       Logger.debug("the ChatGPT usage read failed: #{e.message}")
   end
 
-  same_account = load(login) == ok(some(tokens))
+  unchanged = same_login?(login, tokens)
   owned = login.lock.get(USAGE_LOCK).unwrap_or("").start_with?("#{holder} ")
-  if same_account and owned
+  if unchanged and owned
     login.usage_cache.put(
       USAGE_LOCK,
       CachedUsage(
@@ -348,7 +348,7 @@ def refresh_usage(login: Login, tokens: Tokens, holder: String) -> Result[List[Q
     )
   end
 
-  return error("the ChatGPT login changed during the usage request") if not same_account
+  return error("the ChatGPT login changed during the usage request") if not unchanged
   return error("the ChatGPT usage request expired") if not owned
 
   result
@@ -464,6 +464,15 @@ def usage_url(endpoints: Endpoints) -> String
   "#{root}/wham/usage"
 end
 
+# The login changed under a request when its access token or its account is another one: the models come from a file
+# of their own (`cache_models`), so a background refresh of the list is not a change of the login.
+def same_login?(login: Login, tokens: Tokens) -> Bool
+  case load(login)
+    ok(some(now)) -> now.access == tokens.access and now.account == tokens.account
+    _ -> false
+  end
+end
+
 def usage_entry(login: Login, tokens: Tokens) -> Optional[CachedUsage]
   case login.usage_cache.get(USAGE_LOCK)
     ok(entry) if entry.access == tokens.access and entry.account == tokens.account -> some(entry)
@@ -537,15 +546,18 @@ def read_tokens(login: Login) -> Result[TokenFile]
 end
 
 def save_tokens(login: Login, tokens: Tokens) -> Result[Void]
-  text = JSON.encode(
-    JSON.object({
-      "access_token": JSON.from(tokens.access),
-      "refresh_token": JSON.from(tokens.refresh),
-      "account_id": JSON.from(tokens.account),
-    }),
-  )
+  fields = {
+    "access_token": JSON.from(tokens.access),
+    "refresh_token": JSON.from(tokens.refresh),
+    "account_id": JSON.from(tokens.account),
+  }
 
-  write_private(login, text)
+  # No cache file serves these models yet: the login file keeps the list, so a failed cache write drops nothing.
+  if not tokens.models.empty? and cached_for(login, tokens.account).none?
+    fields = fields.put("models", JSON.from(tokens.models))
+  end
+
+  write_private(login, JSON.encode(JSON.object(fields)))
 end
 
 def write_private(login: Login, text: String) -> Result[Void]
@@ -569,20 +581,37 @@ end
 def model_file(login: Login) -> Login = login.with(path: login.models_path)
 
 def cached_models(login: Login, file: TokenFile) -> List[String]
-  cache = model_file(login)
-  if usable(cache).ok?
-    case JSON.decode(File.read_text(cache.path).unwrap_or(""), ModelCache)
-      ok(c) if c.account == file.account_id and c.url == login.endpoints.base_url -> return c.models
-      _ -> nil
-    end
-  end
-
-  file.models.unwrap_or([])
+  cached_for(login, file.account_id).unwrap_or(file.models.unwrap_or([]))
 end
 
+# The models of the cache file when it is one and serves `account` at these endpoints; none when there is no such file.
+def cached_for(login: Login, account: String) -> Optional[List[String]]
+  cache = model_file(login)
+  return none if not usable(cache).ok?
+
+  case JSON.decode(File.read_text(cache.path).unwrap_or(""), ModelCache)
+    ok(c) if c.account == account and c.url == login.endpoints.base_url -> some(c.models)
+    _ -> none
+  end
+end
+
+# The cache holds model names and not keys, so a file with another mode, owner or kind is replaced and never refused
+# for good (the login file's wording about keys is not its own).
 def cache_models(login: Login, account: String, models: List[String]) -> Result[Void]
-  cache = ModelCache(account: account, url: login.endpoints.base_url, models: models)
-  write_private(model_file(login), JSON.encode(cache))
+  cache = model_file(login)
+  if File.lstat(cache.path).ok? and not usable(cache).ok?
+    try Path.remove(cache.path)
+  end
+
+  write_private(cache, JSON.encode(ModelCache(account: account, url: login.endpoints.base_url, models: models)))
+end
+
+# A list that could not be cached is only a warning: the login works without it.
+def cache_warned(login: Login, account: String, models: List[String]) -> Void
+  case cache_models(login, account, models)
+    ok(_) -> nil
+    error(e) -> Logger.warning("the ChatGPT models were not cached: #{e.message}")
+  end
 end
 
 def update_models(login: Login, tokens: Tokens, models: List[String]) -> Result[Void]
@@ -643,8 +672,8 @@ def renewed_locked(login: Login, used: String) -> Result[Tokens]
   return ok(now) if now.access != used
 
   fresh = try refreshed(login.endpoints, now)
-  if not now.models.empty? and not File.lstat(login.models_path).ok?
-    _ = cache_models(login, now.account, now.models)
+  if not now.models.empty? and cached_for(login, now.account).none?
+    cache_warned(login, now.account, now.models)
   end
 
   case save_tokens(login, fresh)
