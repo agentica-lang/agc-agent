@@ -103,12 +103,13 @@ struct Saved
   ## The wakes that wait for the next user message. A `parked` record adds one; the next user record
   ## (no `source`) carries the ones it takes in its own `parked` field and drops them, so a restart replays
   ## exactly the wakes no user message took yet. Wake records (with `source`) never take any. A `parked_set`
-  ## record replaces the list whole: a branch writes one atomically with its own record, so the waiting wakes
-  ## stay with the session and not with the branch history.
+  ## record replaces the list whole, and the `pending` list with it: a branch writes one atomically with its own
+  ## record, so the waiting wakes stay with the session and not with the branch history.
   parked: List[Parked] = []
   ## Job wakes queued into an unfinished turn and not yet written as delivered. A `parked` or `parked_set`
   ## record supersedes the matching pending wake, and a user record takes the pending wakes it lists in its
-  ## `pending` field (the wakes a `next_turn` turn took from its queue) or with its own `source`.
+  ## `pending` field (the wakes a `next_turn` turn took from its queue) or with its own `source`. A load folds what
+  ## is left into the waiting list: a crash between the queue and the turn's record waits for the next user message.
   pending: List[Parked] = []
   ## Job wakes accepted, including those written as delivered or as a turn's first message.
   job_receipts: List[String] = []
@@ -1116,13 +1117,14 @@ def added(saved: Saved, json: JSON.Value) -> Result[Saved]
     "parked_set" ->
       waiting = try parked_list_of(json)
       known = saved.job_receipts
-      pending = saved.pending
       for wake in waiting
         known = receipts(known, some(wake.source))
-        pending = without_pending(pending, wake)
       end
 
-      ok(saved.with(parked: waiting, pending: pending, job_receipts: known))
+      # The snapshot is the whole live waiting list, so it replaces the `pending` wakes before it as well: one a
+      # turn already took in its own user record is not waiting, and a load folds `pending` into the waiting list.
+      cleared: List[Parked] = []
+      ok(saved.with(parked: waiting, pending: cleared, job_receipts: known))
     "pending" ->
       wake = Parked(text: try field(json, "text"), source: try field(json, "source"))
       ok(saved.with(pending: saved.pending.push(wake), job_receipts: receipts(saved.job_receipts, some(wake.source))))

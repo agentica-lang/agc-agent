@@ -74,6 +74,8 @@ struct Setup
   props: Bool = false
   before_load: Optional[Fn[String, Void]] = none
   after_load: Optional[Fn[String, Void]] = none
+  ## Told a session and a job id once that job's record is on disk as notified (`Config.Options.job_told`).
+  job_told: Optional[Fn[String, String, Void]] = none
   ## The model API of the server, as `FINN_API` names it; the fixtures come from the folder of its format.
   api: String = "openai"
   ## The tools of MCP servers, and those that come after the start.
@@ -393,6 +395,7 @@ def start(setup: Setup, base: String, fake: Fake.Fake) -> Result[Harness]
     props_url: props_url(setup, fake),
     before_load: setup.before_load,
     after_load: setup.after_load,
+    job_told: setup.job_told,
     tools: setup.tools + setup.registry.map { |r| Extensions.spec_tools(r) }.unwrap_or([]),
     diff: setup.diff,
     code_mode: code_mode(setup.monty),

@@ -65,7 +65,7 @@ def folder(options: Config.Options) -> String = "#{options.data_dir}/#{SESSIONS_
 def start(given: Config.Options, store: Optional[Store.Port] = none) -> Sessions
   observers = given.registry.map { |served| Extensions.observe(served.registry) }.unwrap_or([])
   jobs_dir = "#{folder(given)}/jobs"
-  jobs_ref = Jobs.start(jobs_dir)
+  jobs_ref = Jobs.start(jobs_dir, Jobs.GRACE_MS, given.job_told)
   jobs = Jobs.handle(jobs_ref, jobs_dir)
   options = given.with(
     logins: some(Logins.start(given.providers, given.login)),

@@ -62,9 +62,12 @@ end
 type Ref = Actor.Ref[Board, Msg]
 
 ## Starts the jobs actor over `dir`, marking the jobs a previous run left `running` as lost (their output files stay)
-## and reserving the id of every `job-N` file found, meta or orphan output alike.
-def start(dir: String) -> Ref
-  found = scan(dir)
+## and reserving the id of every `job-N` file found, meta or orphan output alike. `grace_ms` is the cleanup grace of
+## a job's group after its leader ended (the server takes the default; a test widens it so its own kill is the only
+## thing that can end the group), and `told` gets a session and a job id once that job's record is on disk as
+## notified (a test watches the flag this way instead of polling the file).
+def start(dir: String, grace_ms: Int = GRACE_MS, told: Optional[Fn[String, String, Void]] = none) -> Ref
+  found = scan(dir).with(grace_ms: grace_ms, told: told)
   Actor.start(Actor.Behaviour(init: -> { found }, handle: &handled, terminate: some(&terminate)))
 end
 
@@ -182,6 +185,8 @@ end
 
 struct Watch
   at: Address[Msg]
+  dir: String
+  grace_ms: Int
   session: String
   id: String
   process: Process
@@ -228,6 +233,10 @@ struct Board
   ## Deliveries refused and retried until accepted (see `PendingNote`); `retrying` while their task runs.
   pending_notes: List[PendingNote] = []
   retrying: Bool = false
+  ## The cleanup grace of a job's group once its leader ended (see `GRACE_MS`).
+  grace_ms: Int = GRACE_MS
+  ## Told a session and a job id once that job's record is on disk as notified (see `start`).
+  told: Optional[Fn[String, String, Void]] = none
 end
 
 enum Msg
@@ -277,6 +286,7 @@ def handled(board: Board, msg: Msg) -> Actor.Step[Board]
       Actor.reply(reply, ok(board.pending_notes))
       Actor.continue(board)
     Msg.RetryStopped -> Actor.continue(retry_stopped(board))
+    Msg.Attach(_) if board.awaiting.empty? -> Actor.continue(board)
     Msg.Attach(notifier) ->
       inbox: Channel[Msg] = Actor.inbox
       _ = Task.spawn(&replay, Replay(at: inbox.address, dir: board.dir, records: board.awaiting, notifier: notifier))
@@ -361,6 +371,8 @@ def started(board: Board, s: Spec.JobStart, reply: Actor.Reply[Result[String]]) 
         &watch,
         Watch(
           at: inbox.address,
+          dir: board.dir,
+          grace_ms: board.grace_ms,
           session: s.session,
           id: id,
           process: process,
@@ -477,16 +489,27 @@ def mark_notified(board: Board, session: String, id: String) -> Board
   case board.jobs.get(key_of(session, id))
     some(record) ->
       told = record.with(notified: true)
-      logged(write_meta("#{board.dir}/#{session}", told), "mark job #{id} notified")
+      write_notified(board, session, told)
       board.with(jobs: board.jobs.put(key_of(session, id), told), awaiting: remaining)
     none ->
       for record in board.awaiting
         if record.session == session and record.id == id
-          logged(write_meta("#{board.dir}/#{session}", record.with(notified: true)), "mark job #{id} notified")
+          write_notified(board, session, record.with(notified: true))
         end
       end
 
       board.with(awaiting: remaining)
+  end
+end
+
+# Writes a job's record as notified, and tells the observer of `start` once it is on disk.
+def write_notified(board: Board, session: String, record: Record) -> Void
+  written = write_meta("#{board.dir}/#{session}", record)
+  logged(written, "mark job #{record.id} notified")
+  return if not written.ok?
+
+  for told in option_list(board.told)
+    told.call(session, record.id)
   end
 end
 
@@ -608,7 +631,7 @@ def retry_loop(r: RetryAt) -> Void
 end
 
 def retry_note(r: RetryAt, note: PendingNote) -> Result[Void]
-  return error("job session was forgotten") if not safe_directory?("#{r.dir}/#{note.session}")
+  return error("job session was forgotten") if not session_present?(r.dir, note.session)
 
   note.notify.call(note.id, note.text)
 end
@@ -669,7 +692,7 @@ def watch(w: Watch) -> Void
   deadline = w.timeout_ms.map { |ms| w.started_mono + ms }
   waited = awaited(w.process, deadline)
   _ = Actor.cast(w.at, Msg.LeaderGone(w.session, w.id), CALL_MS)
-  cleanup_group(w.process, w.pid)
+  cleanup_group(w.process, w.pid, w.grace_ms)
   Process.close(w.process)
   for info in option_list(record_done(w, waited))
     note = note_text(w.id, info, last_lines(w.out_path))
@@ -688,10 +711,10 @@ end
 ## TERM the group, a bounded grace, then KILL: the leader's exit does not end what it backgrounded, and the handle
 ## is released (and its group unaddressable) right after this. Once the leader is reaped the handle no longer
 ## signals its group, so the group is also signalled by its id (the captured leader pid) with `kill`.
-def cleanup_group(process: Process, pid: Int) -> Void
+def cleanup_group(process: Process, pid: Int, grace_ms: Int) -> Void
   _ = Process.signal_group(process, System.Signal.Term)
   signal_pgid(pid, "TERM")
-  Task.sleep(GRACE_MS)
+  Task.sleep(grace_ms)
   _ = Process.signal_group(process, System.Signal.Kill)
   signal_pgid(pid, "KILL")
 end
@@ -724,8 +747,13 @@ def record_done(w: Watch, waited: Waited) -> Optional[Spec.JobInfo]
   none
 end
 
+# The watcher's own tries of a note: each one checks that the session is still there, so a session removed while
+# its job was ending is never woken (a wake loads a session, which would bring its file back); `retry_note` refuses
+# a forgotten session the same way. A `false` leaves the record unnotified, for the next startup to tell again.
 def notify_tries(w: Watch, note: String) -> Bool
   for _try in 1..NOTIFY_TRIES
+    return false if not session_present?(w.dir, w.session)
+
     case w.notify.call(w.id, note)
       ok(_) -> return true
       error(_) -> Task.sleep(RETRY_MS)
@@ -1110,6 +1138,12 @@ def ensure_dir(path: String) -> Result[Void]
       error("#{path} is not a real directory")
     error(e) -> error(e.message, kind: e.kind)
   end
+end
+
+# Whether the session a note is for still has its jobs folder, and the root above it: a removed session owns
+# neither, and nothing may wake it or write a path there.
+def session_present?(dir: String, session: String) -> Bool
+  safe_directory?(dir) and safe_directory?("#{dir}/#{session}")
 end
 
 def safe_directory?(path: String) -> Bool

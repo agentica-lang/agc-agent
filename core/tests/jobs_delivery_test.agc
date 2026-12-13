@@ -16,7 +16,7 @@ struct BusySetup
   root: String
   ctx: Tools.Context
   ref: Jobs.Ref
-  tasks: Int
+  told: Channel[String]
 end
 
 def started_sources(seen: List[H.Seen]) -> List[String]
@@ -167,7 +167,14 @@ def fake_env(name: String) -> Result[String]
   end
 end
 
-def busy_setup(attempts: Channel[Int], until: Int, kind: String) -> Result[BusySetup]
+# A unit setup whose wakes the fake host refuses with `kind`; the first wake waits for `gate` when the test gives one,
+# so the test acts (a forget, say) while the watcher holds that attempt and before its retries.
+def busy_setup(
+  attempts: Channel[Int],
+  until: Int,
+  kind: String,
+  gate: Optional[Channel[Bool]] = none,
+) -> Result[BusySetup]
   tmp = System.env("TMPDIR").unwrap_or("/tmp")
   base = "#{tmp}/agc-jobs-busy-#{Random.int(0, 999999999)}"
   try Dir.mkdir_private(base)
@@ -175,7 +182,8 @@ def busy_setup(attempts: Channel[Int], until: Int, kind: String) -> Result[BusyS
   root = "#{base}/work"
   try Dir.mkdir(root)
   dir = "#{base}/jobs"
-  ref = Jobs.start(dir)
+  told: Channel[String] = Channel.new(1)
+  ref = Jobs.start(dir, Jobs.GRACE_MS, some(->(who: String, id: String) { _ = told.send("#{who} #{id}", 1000) }))
   tries: ATS[String, Int] = ATS.new()
   host = Spec.Host(
     create: ->(_child: Spec.NewChild) { error("test sessions have no children") },
@@ -192,6 +200,13 @@ def busy_setup(attempts: Channel[Int], until: Int, kind: String) -> Result[BusyS
         n = tries.get("wakes").unwrap_or(0) + 1
         tries.put("wakes", n)
         _ = attempts.send(n, 1000)
+        if n == 1
+          case gate
+            some(held) -> _ = held.recv(5000)
+            none -> nil
+          end
+        end
+
         answer: Result[Protocol.MessageAccepted] = error("refused", kind: kind)
         if until > 0 and n >= until
           answer = ok(Protocol.MessageAccepted(turn_id: "test"))
@@ -208,42 +223,17 @@ def busy_setup(attempts: Channel[Int], until: Int, kind: String) -> Result[BusyS
     host: some(host),
   )
 
-  ok(BusySetup(base: base, root: root, ctx: ctx, ref: ref, tasks: Task.pending_count()))
+  ok(BusySetup(base: base, root: root, ctx: ctx, ref: ref, told: told))
 end
 
 def busy_done(s: BusySetup) -> Result[Void]
-  handle = Jobs.handle(s.ref, "#{s.base}/jobs")
-  for _try in 1..50000
-    if Task.pending_count() <= s.tasks
-      Jobs.stop(s.ref)
-      _ = Path.remove(s.base)
-      return ok()
-    end
-
-    _ = handle.list.call("s-jobtest")
-    Task.sleep(10)
-  end
-
   Jobs.stop(s.ref)
   _ = Path.remove(s.base)
   ok()
 end
 
-def until_notified(path: String, handle: Spec.Jobs, session: String) -> Result[Void]
-  for _try in 1..500
-    _ = handle.list.call(session)
-    case File.read_text(path)
-      ok(text) -> return ok() if text.include?("\"notified\":true") or text.include?("\"notified\": true")
-      error(_) -> nil
-    end
-  end
-
-  error("the meta of #{path} never became notified")
-end
-
 # The session is busy when the job ends (five refusals: the watcher's three tries, then the pending queue's
-# rounds): the note is delivered once it frees, with no restart, and exactly once. The 300 ms receive at the
-# end proves no sixth attempt came.
+# rounds): the note is delivered once it frees, with no restart, and exactly once.
 def test_a_refused_delivery_is_retried_until_the_session_frees() -> Result[Void]
   attempts: Channel[Int] = Channel.new(16)
   s = try busy_setup(attempts, 5, Protocol.KIND_SESSION_BUSY)
@@ -254,16 +244,17 @@ def test_a_refused_delivery_is_retried_until_the_session_frees() -> Result[Void]
     try Test.eq(attempts.recv(5000), ok(expected))
   end
 
-  handle = Jobs.handle(s.ref, "#{s.base}/jobs")
-  try until_notified("#{s.base}/jobs/s-jobtest/job-1.json", handle, "s-jobtest")
+  try Test.eq(s.told.recv(5000), ok("s-jobtest job-1"))
+  meta = try JSON.parse(try File.read_text("#{s.base}/jobs/s-jobtest/job-1.json"))
+  try Test.eq(JSON.encode(meta).include?("\"notified\":true"), true)
+  # The round that delivered it is the last one to find the note queued, and the next re-read is a pause away.
   sixth: Result[Int] = attempts.recv(300)
   try Test.assert(not sixth.ok?, "the note was delivered more than once")
   busy_done(s)
 end
 
-# A delivery refused for a reason other than busy is dropped, not retried forever: the watcher's three tries
-# and the pending queue's first round are all it gets, and the 300 ms receive at the end proves no further
-# attempt came (a retry round waits at most 100 ms here, so one more attempt would have landed inside it).
+# A delivery refused for a reason other than busy is dropped, not retried forever: the watcher's three tries and the
+# pending queue's first round are all it gets, and the next round finds no note to retry (100 ms away).
 def test_a_delivery_refused_for_good_is_dropped_not_retried_forever() -> Result[Void]
   attempts: Channel[Int] = Channel.new(16)
   s = try busy_setup(attempts, 0, Protocol.KIND_SESSION_NOT_FOUND)
@@ -276,6 +267,29 @@ def test_a_delivery_refused_for_good_is_dropped_not_retried_forever() -> Result[
 
   fifth: Result[Int] = attempts.recv(300)
   try Test.assert(not fifth.ok?, "the note kept being retried after a permanent refusal")
+  busy_done(s)
+end
+
+# A session deleted while its job was ending is not woken: the watcher checks the session's jobs folder at every try
+# (a wake loads the session, which would bring its file back), as the retry queue already did. The first try is held
+# by the fake host until the test has forgotten the session, so the second try would land 100 ms later with the bug.
+def test_a_note_for_a_forgotten_session_is_not_told() -> Result[Void]
+  attempts: Channel[Int] = Channel.new(8)
+  gate: Channel[Bool] = Channel.new(1)
+  s = try busy_setup(attempts, 0, Protocol.KIND_SESSION_BUSY, some(gate))
+  started = Tools.run(
+    s.ctx,
+    "bash",
+    JSON.parse("{\"command\": \"while [ ! -f go ]; do sleep 0.05; done\", \"background\": true}").unwrap!,
+  )
+
+  try Test.assert(not started.is_error, started.text)
+  try File.write_text("#{s.root}/go", "")
+  try Test.eq(attempts.recv(5000), ok(1))
+  try Jobs.handle(s.ref, "#{s.base}/jobs").forget.call("s-jobtest")
+  _ = gate.send(true, 1000)
+  second: Result[Int] = attempts.recv(Jobs.RETRY_MS + 300)
+  try Test.assert(not second.ok?, "the watcher woke a forgotten session: #{second.inspect}")
   busy_done(s)
 end
 
@@ -352,8 +366,7 @@ def kind_of[T](result: Result[T]) -> String
 end
 
 # A delivery refused as unavailable is retried only a bounded number of times in the pending queue (the
-# watcher's three tries, then `UNAVAILABLE_TRIES` rounds), then dropped like a permanent refusal: no further
-# attempt comes within 300 ms.
+# watcher's three tries, then `UNAVAILABLE_TRIES` rounds), then dropped like a permanent refusal.
 def test_a_delivery_refused_as_unavailable_is_dropped_after_bounded_retries() -> Result[Void]
   attempts: Channel[Int] = Channel.new(16)
   s = try busy_setup(attempts, 0, Protocol.KIND_SESSION_UNAVAILABLE)
@@ -364,7 +377,10 @@ def test_a_delivery_refused_as_unavailable_is_dropped_after_bounded_retries() ->
     try Test.eq(attempts.recv(5000), ok(expected))
   end
 
-  ninth: Result[Int] = attempts.recv(300)
+  # A note only retries from the actor's queue, and a round waits at most `MAX_BACKOFF_MS` before the next: an
+  # absence past that bound can only mean the note was dropped (the round the drop ended leaves a pause that
+  # length behind it, so a shorter wait could not tell the two apart).
+  ninth: Result[Int] = attempts.recv(Jobs.MAX_BACKOFF_MS + 200)
   try Test.assert(not ninth.ok?, "the note kept being retried after bounded unavailable refusals")
   busy_done(s)
 end

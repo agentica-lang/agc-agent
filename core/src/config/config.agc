@@ -159,6 +159,9 @@ struct Options
   before_load: Optional[Fn[String, Void]] = none
   ## Runs in that task once what it read is on its way to the registry: a seam for the tests.
   after_load: Optional[Fn[String, Void]] = none
+  ## Told with a session and a job id once that job's record is on disk as notified (`Jobs.start`): a seam for the
+  ## tests, which wait on the flag this way instead of reading the meta file.
+  job_told: Optional[Fn[String, String, Void]] = none
   ## Code mode: the model may also call the tools from a Python script (`run_script`).
   code_mode: Optional[CodeMode.Settings] = none
   ## Code mode is off because this machine has no Monty worker, not because `FINN_CODE_MODE=0` asked.

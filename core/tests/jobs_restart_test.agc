@@ -1,6 +1,7 @@
 ## Job notes that reached a running session survive a server restart and are delivered once.
 
 import Protocol from "pkg/protocol/protocol"
+import Store from "../src/session/store"
 import H from "support/harness"
 
 def count_of(text: String, needle: String) -> Int = text.split(needle).size - 1
@@ -29,26 +30,11 @@ def last_turn_id(seen: List[H.Seen]) -> String
   ids.last
 end
 
-# Polls the meta file alone: a round-trip `H.get` per try made this loop burn the test's step budget on a
-# slow runner before the flip landed. The pause only paces the poll (and lets the watcher task run).
-def until_notified_meta(_h: H.Harness, session: String, meta: String) -> Result[Void]
-  for _try in 1..500
-    case File.read_text(meta)
-      ok(text) -> return ok() if text.include?("\"notified\":true") or text.include?("\"notified\": true")
-      error(_) -> nil
-    end
-
-    Task.sleep(10)
-  end
-
-  error("the meta of #{meta} of #{session} never became notified")
-end
-
 # After the restart: the startup replay tells the session the job again (its meta still says unnotified); the
 # receipt the load rebuilt from the parked record answers it as already received, so no second turn carries the
-# note. Waiting for the meta to flip back proves the tell was processed before the count below can pass.
-def told_once(again: H.Harness, session: String, meta: String) -> Result[Void]
-  try until_notified_meta(again, session, meta)
+# note. The notified write of that tell is the event: it proves the tell was processed before the counts below.
+def told_once(again: H.Harness, session: String, told: Channel[String]) -> Result[Void]
+  try Test.eq(told.recv(5000), ok("#{session} job-1"))
   sub = try H.subscribe(again, session)
   _ = try H.send(again, session, "Again.")
   sub = try H.until(sub, Protocol.EventKind.TurnFinished)
@@ -83,19 +69,18 @@ end
 # The meta is flipped back to unnotified by hand: the on-disk state of a crash between the wake landing (the
 # user record that took the parked note) and the flag's write.
 def test_a_parked_note_taken_by_a_user_message_is_not_told_twice_after_restart() -> Result[Void]
-  setup = H.Setup(replies: ["bg_bash.sse", "text.sse@hold", "text.sse", "text.sse", "text.sse"], approvals: false)
+  told: Channel[String] = Channel.new(8)
+  setup = H.Setup(
+    replies: ["bg_bash.sse", "text.sse@hold", "text.sse", "text.sse", "text.sse"],
+    approvals: false,
+    job_told: some(->(who: String, id: String) { _ = told.send("#{who} #{id}", 1000) }),
+  )
 
   H.using(setup) do |h|
     session = try H.new_session(h)
     sub = try H.subscribe(h, session)
     _ = try H.send(h, session, "Run it in the background.")
     sub = try H.until(sub, Protocol.EventKind.TurnStarted)
-    for _try in 1..500
-      break if File.stat("#{H.sessions(h)}/jobs/#{session}/job-1.out").ok?
-
-      Task.sleep(10)
-    end
-
     _ = try H.next_request(h)
     _ = try H.next_request(h)
     stopped = try Protocol.decode_stopped(
@@ -107,18 +92,20 @@ def test_a_parked_note_taken_by_a_user_message_is_not_told_twice_after_restart()
     H.release(h)
     meta = "#{H.sessions(h)}/jobs/#{session}/job-1.json"
     try File.write_text("#{h.work}/go", "")
-    try until_notified_meta(h, session, meta)
+    # The note parks in the stop window (the `message_queued` event is its acceptance) and the actor writes its
+    # record as notified: the write is the event to wait for before the flag is flipped by hand.
+    sub = try H.until(sub, Protocol.EventKind.MessageQueued)
+    try Test.eq(told.recv(5000), ok("#{session} job-1"))
     _ = try H.send(h, session, "Continue.")
     _ = try H.idle(h, session)
     H.close(sub)
 
-    try until_notified_meta(h, session, meta)
     text = try File.read_text(meta)
     flipped = text.replace("\"notified\":true", "\"notified\":false")
     flipped = flipped.replace("\"notified\": true", "\"notified\": false")
     try Test.assert(flipped != text, "the meta of #{meta} held no notified flag to flip")
     try File.write_text(meta, flipped)
-    H.restarted(h, setup, "", ->(again) { told_once(again, session, meta) })
+    H.restarted(h, setup, "", ->(again) { told_once(again, session, told) })
   end
 end
 
@@ -188,4 +175,59 @@ def test_a_job_note_parked_by_a_stop_is_not_delivered_twice_after_restart() -> R
 
     H.restarted(h, setup, "", ->(again) { after_restart_note_once(again, session) })
   end
+end
+
+# The user entry a note is the message of: the turn `next_turn` started from the queue.
+def note_turn(nodes: List[Protocol.TreeNode]) -> Result[Int]
+  for node in nodes
+    return ok(node.id) if node.text.include?("[background job job-1 finished]")
+  end
+
+  error("no user message holds the job note")
+end
+
+# After the branch and the restart: nothing waits for the next user message, and the next turn's request carries the
+# note no more than the history it branched to (which holds none: it went into the turn the branch left behind).
+def no_note_after_the_branch(again: H.Harness, session: String) -> Result[Void]
+  saved = try Store.load(Store.Ref(port: Store.disk(), path: H.session_file(again, session)))
+  try Test.eq(saved.parked, [])
+  try Test.eq(saved.pending, [])
+  b = try H.subscribe(again, session)
+  _ = try H.send(again, session, "Continue.")
+  b = try H.until(b, Protocol.EventKind.TurnFinished)
+  H.close(b)
+  sent = (try H.request_messages(again, 1)).map { |m| JSON.encode(m) }.join("\n")
+  try Test.assert(not sent.include?("[background job job-1 finished]"), "the note came back: #{sent}")
+  ok()
+end
+
+# A note `next_turn` took from the queue of a cut turn is part of that turn's own message, so it is not a wake the
+# session still waits for: branching back to the leaf before that message and restarting must not park it again
+# from the `pending` record at the end of the selected history.
+def test_a_note_taken_by_next_turn_does_not_come_back_after_a_branch_and_restart() -> Result[Void]
+  setup = H.Setup(replies: ["bg_bash.sse", "text_length.sse@hold", "text.sse", "text.sse"], approvals: false)
+  H.using(setup) do |h|
+    session = try H.new_session(h)
+    sub = try H.subscribe(h, session)
+    _ = try H.send(h, session, "Run it in the background.")
+    sub = try H.until(sub, Protocol.EventKind.TurnStarted)
+    try File.write_text("#{h.work}/go", "")
+    sub = try H.until(sub, Protocol.EventKind.MessageQueued)
+    _ = try H.request_messages(h, 1)
+    _ = try H.request_messages(h, 1)
+    H.release(h)
+    sub = try H.until(sub, Protocol.EventKind.TurnFinished)
+    _ = try H.idle(h, session)
+    _ = try H.request_messages(h, 1)
+    nodes = try tree(h, session)
+    entry = try note_turn(nodes)
+    _ = try H.post(h, Protocol.branch_path(session), Protocol.encode_branch(Protocol.Branch(entry: entry)))
+    H.close(sub)
+
+    H.restarted(h, setup, "", ->(again) { no_note_after_the_branch(again, session) })
+  end
+end
+
+def tree(h: H.Harness, id: String) -> Result[List[Protocol.TreeNode]]
+  ok((try Protocol.decode_session_tree((try H.get(h, Protocol.tree_path(id))).text)).nodes)
 end

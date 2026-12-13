@@ -25,7 +25,7 @@ def fake_env(name: String) -> Result[String]
   end
 end
 
-def setup() -> Result[Setup]
+def setup(grace_ms: Int = Jobs.GRACE_MS) -> Result[Setup]
   tmp = System.env("TMPDIR").unwrap_or("/tmp")
   base = "#{tmp}/agc-jobs-#{Random.int(0, 999999999)}"
   try Dir.mkdir_private(base)
@@ -33,7 +33,7 @@ def setup() -> Result[Setup]
   root = "#{base}/work"
   try Dir.mkdir(root)
   dir = "#{base}/jobs"
-  ref = Jobs.start(dir)
+  ref = Jobs.start(dir, grace_ms)
   ctx = (try Tools.context(root, &fake_env, false)).with(
     session: some("s-jobtest"),
     jobs: some(Jobs.handle(ref, dir)),
@@ -725,12 +725,13 @@ def test_a_kill_during_the_cleanup_grace_is_not_a_kill() -> Result[Void]
   done(s)
 end
 
-# A kill that lands after the leader exited (the watcher is in its cleanup grace, signalled by the
-# grandchild's TERM trap writing its file, so the handle can no longer signal the group) still gets the
-# surviving grandchild through the captured pid: it is gone right after the kill returns, inside the grace
-# the watcher still owes. `probe_now` asks at once (no settling sleep), a few times for the reap to land.
+# A kill that lands after the leader exited (the watcher is in its cleanup grace, signalled by the grandchild's TERM
+# trap writing its file, so the handle can no longer signal the group) still gets the surviving grandchild through
+# the captured pid. The grace is widened to 1 s: the watcher's own KILL at its end could otherwise be what ends the
+# group, and the test would pass without the kill reaching anything. `probe` asks after the reap lands.
 def test_a_kill_after_the_leader_exited_still_gets_the_group() -> Result[Void]
-  s = try setup()
+  grace_ms = 1000
+  s = try setup(grace_ms)
   command = (
     "(trap 'echo termed > termed.txt' TERM; echo $BASHPID > grandchild.pid; while true; do sleep 0.01; done) & " +
     "while [ ! -f go ]; do sleep 0.01; done; exit 0"
@@ -740,24 +741,16 @@ def test_a_kill_after_the_leader_exited_still_gets_the_group() -> Result[Void]
   try Test.assert(not started.is_error, started.text)
   grandchild = try pid_in("#{s.root}/grandchild.pid")
 
+  before_exit = Time.monotonic_ms
   try File.write_text("#{s.root}/go", "")
   _ = try until_file("#{s.root}/termed.txt")
-  _ = run(s, "job", "{\"action\": \"kill\", \"id\": \"job-1\"}")
-  alive = true
-  for _try in 1..20
-    alive = try probe_now(grandchild) == 0
-    break if not alive
-  end
-
-  try Test.assert(not alive, "the grandchild survived a kill after its leader exited")
+  killed = run(s, "job", "{\"action\": \"kill\", \"id\": \"job-1\"}")
+  try Test.assert(killed.text.include?("already ended"), killed.text)
+  try Test.eq(probe(grandchild), ok(1))
+  try Test.assert(Time.monotonic_ms - before_exit < grace_ms, "cleanup grace expired before the probe")
   waited = run(s, "job", "{\"action\": \"wait\", \"id\": \"job-1\", \"timeout_ms\": 5000}")
   try Test.assert(waited.text.include?("(exit 0)"), waited.text)
   done(s)
-end
-
-def probe_now(pid: Int) -> Result[Int]
-  process = try Process.spawn("sh", ["-c", "kill -0 #{pid}"])
-  Process.wait(process, 5000)
 end
 
 def started_source(seen: List[H.Seen]) -> String
