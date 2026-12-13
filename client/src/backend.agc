@@ -51,6 +51,9 @@ struct Backend
   ## What the server's config asks of the full screen: the mouse and the clipboard (one read of the status).
   display: Fn[Http.Display]
   status_segments: Fn[String, Result[Protocol.StatusSegments]]
+  list_jobs: Fn[String, Result[Protocol.JobList]]
+  job_output: Fn[String, String, Result[Protocol.JobText]]
+  kill_job: Fn[String, String, Result[Protocol.JobText]]
   list_agents: Fn[String, Result[Protocol.AgentList]]
   stop_agent: Fn[String, String, Result[Bool]]
 end
@@ -95,6 +98,9 @@ def http_backend(server: Http.Server) -> Backend
     yolo_warning: -> { Http.yolo_warning(server) },
     display: -> { Http.display(server) },
     status_segments: ->(id) { Http.status_segments(server, id) },
+    list_jobs: ->(id) { Http.list_jobs(server, id) },
+    job_output: ->(id, job) { Http.job_output(server, id, job) },
+    kill_job: ->(id, job) { Http.kill_job(server, id, job) },
     list_agents: ->(id) { Http.list_agents(server, id) },
     stop_agent: ->(id, child) { Http.stop_agent(server, id, child) },
   )
@@ -139,6 +145,9 @@ def unreachable_backend() -> Backend
     yolo_warning: -> { Http.YOLO_ASKS_NOT },
     display: -> { Http.unset() },
     status_segments: ->(_id) { failed() },
+    list_jobs: ->(_id) { failed() },
+    job_output: ->(_id, _job) { failed() },
+    kill_job: ->(_id, _job) { failed() },
     list_agents: ->(_id) { failed() },
     stop_agent: ->(_id, _child) { failed() },
   )

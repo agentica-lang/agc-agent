@@ -465,6 +465,7 @@ def on_command(chat: Chat, command: Client.Command) -> Result[Step]
     Client.Command.Confine(on) -> confine_command(chat, on)
     Client.Command.Profile(name) -> tried(chat, profile_command(chat, name))
     Client.Command.Mcp(name, reconnecting) -> tried(chat, mcp_command(chat, name, reconnecting))
+    Client.Command.Jobs -> said(chat, "[open /jobs in the full screen with finn]")
     Client.Command.Agents -> tried(chat, agents_command(chat))
     Client.Command.Compact -> said(compact_command(chat), "[compacting the history]")
     Client.Command.Logs(count) -> logs_command(chat, count)

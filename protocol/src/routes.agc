@@ -54,6 +54,12 @@ def commands_path(session_id: String) -> String = "#{session_path(session_id)}/c
 
 def status_segments_path(session_id: String) -> String = "#{session_path(session_id)}/status-segments"
 
+def jobs_path(session_id: String) -> String = "#{session_path(session_id)}/jobs"
+
+def job_output_path(session_id: String, job: String) -> String = "#{jobs_path(session_id)}/#{job}/output"
+
+def kill_job_path(session_id: String, job: String) -> String = "#{jobs_path(session_id)}/#{job}/kill"
+
 def agents_path(session_id: String) -> String = "#{session_path(session_id)}/agents"
 
 def stop_agent_path(session_id: String, child_id: String) -> String
@@ -93,6 +99,9 @@ def shape() -> List[String]
     profiles_path("ID"),
     commands_path("ID"),
     status_segments_path("ID"),
+    jobs_path("ID"),
+    job_output_path("ID", "J"),
+    kill_job_path("ID", "J"),
     agents_path("ID"),
     stop_agent_path("ID", "C"),
     auth_path("P"),

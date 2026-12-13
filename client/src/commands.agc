@@ -53,6 +53,7 @@ COMMANDS = [
     args: "[NAME | reconnect NAME]",
     about: "the MCP servers and their states; with a name, its tools; reconnect starts one again",
   ),
+  Usage(name: "/jobs", about: "background jobs: read output or kill a job in finn"),
   Usage(name: "/agents", about: "the session's subagents"),
   Usage(name: "/compact", about: "fold the history into a summary now"),
   Usage(
@@ -108,6 +109,7 @@ enum Command
   Profile(Optional[String])
   ## Lists the MCP servers without a name; with one, its tools, or (the flag) starts it again.
   Mcp(Optional[String], Bool)
+  Jobs
   Agents
   Compact
   ## The last lines of the server log.
@@ -566,6 +568,7 @@ def command(name: String, argument: String) -> Result[Command]
     "/confine" -> confine(argument)
     "/profile" -> ok(Command.Profile(given(argument)))
     "/mcp" -> mcp(argument)
+    "/jobs" -> bare(Command.Jobs, name, argument)
     "/agents" -> bare(Command.Agents, name, argument)
     "/compact" -> bare(Command.Compact, name, argument)
     "/logs" -> logs(argument)

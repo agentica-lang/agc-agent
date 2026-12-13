@@ -94,6 +94,7 @@ Type them in either client:
 | `/thinking [low\|medium\|high\|default]` | show or change the thinking level |
 | `/confine [on\|off]` | keep the file tools in the session folder, or let them reach any path; alone: show it |
 | `/mcp [NAME \| reconnect NAME]` | the [MCP servers](mcp.md) with their states (`connecting`, `connected`, `failed` and why) in the side panel of `finn` with a cursor (see below; `finn chat` prints them); `/mcp NAME` lists the tools of one; `/mcp reconnect NAME` starts one again, such as a server that failed at the start (Tab completes the name in `finn`, the failed ones first); a failed server is also in the banner at the start of `finn` |
+| `/jobs` | [background jobs](#the-jobs-panel) of this session in the side panel of `finn`: read output or kill a running job |
 | `/agents` | the session's [subagents](tools.md#sub-agents) in a centered dialog of `finn` (or `F4`), with their states, models, profiles and places; Enter opens a read-only transcript of the selected child and `s` stops a running one |
 | `/profile [NAME]` | change the [profile](tools.md#profiles) between turns (Tab completes it in `finn`); alone, list them (in the side panel of `finn`) |
 | `/compact` | fold the history into a summary now |
@@ -140,6 +141,12 @@ The command runs as the `bash` tool would, with a timeout of 10 minutes. It neve
 ## The MCP panel
 
 `/mcp` in `finn` opens the [MCP servers](mcp.md) in a centered dialog over the session. The session remains visible around the dialog where space permits, but the dialog keeps keyboard focus until it closes. Up and Down or `j` and `k` move the cursor, `r` reconnects the selected server, `t` or Enter lists its tools by name (one row each, with a cursor; the title says how many; Enter on a tool shows its description), and `l` shows the end of its log. `?` opens a popup with the keys of the panel; the popup holds every key until Esc or `q` closes it. Esc or Backspace returns from a description to the tools, and from tools or logs to the list; Esc on the list closes the dialog. The list scrolls to keep the cursor in view, and the mouse wheel or page keys scroll the dialog.
+
+## The jobs panel
+
+`/jobs` in `finn` shows the session's 50 most recent [background jobs](tools.md#background-jobs) and any older ones still running. The list and the running count in the footer's `state` refresh every two seconds, even with the panel closed. The count disappears when no jobs run.
+
+With the panel focused and the prompt empty, use Up and Down or `j` and `k` to select a job. Enter shows the tail of its output (up to 30,000 bytes); scroll with the arrows or PgUp and PgDn, press Enter to refresh, or Esc to return to the list. On the list, `s` asks to kill the selected running job and its process group. Press `y` to confirm or `n` or Esc to cancel. Esc on the list closes the panel.
 
 ## The subagents panel
 

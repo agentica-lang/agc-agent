@@ -11,6 +11,7 @@ import Git from "git"
 import Rate from "rate"
 import Transcript from "transcript"
 import Yolo from "pkg/client/yolo"
+import Sides from "sides"
 import State from "state"
 import Answering from "answering"
 import Turn from "turn"
@@ -72,6 +73,8 @@ def create(app: State.Model) -> Result[State.Model]
     serving: serving,
     status_segments: [],
     reading_status: false,
+    jobs: State.Jobs(),
+    jobs_panel: none,
     agents: [],
     reading_agents: false,
     agents_panel: none,
@@ -217,6 +220,10 @@ end
 # Draws the history of the session and reads the events after it; while a turn runs, from the start of the turn, unless
 # `skip_replay` (a server that no longer has that start).
 def attach(app: State.Model, session: Protocol.Session, skip_replay: Bool) -> State.Model
+  if app.jobs_panel.some?
+    app = Sides.closed(app)
+  end
+
   from = Client.replay_from(session, skip_replay)
 
   entries = Transcript.from_history(session.history)
@@ -230,6 +237,8 @@ def attach(app: State.Model, session: Protocol.Session, skip_replay: Bool) -> St
     opened: app.opened + 1,
     status_segments: [],
     reading_status: false,
+    jobs: State.Jobs(),
+    jobs_panel: none,
     agents: [],
     reading_agents: false,
     agents_panel: none,

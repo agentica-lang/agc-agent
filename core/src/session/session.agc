@@ -355,6 +355,32 @@ def stop_turn(sessions: Sessions, id: String, turn_id: Optional[String]) -> Resu
   ok(stopped)
 end
 
+## The jobs actor keeps older running jobs even when they fall outside the tool's recent list.
+def list_jobs(sessions: Sessions, id: String) -> Result[Protocol.JobList]
+  port = try jobs_of(sessions, id)
+  listed = try port.list.call(id)
+  jobs = (listed.older_running + listed.infos).map do |job|
+    command = job.command
+    if command.length > Jobs.COMMAND_MAX
+      command = "#{command.slice(0, Jobs.COMMAND_MAX)}…"
+    end
+
+    Protocol.JobSummary(id: job.id, command: command, state: job.state, status: job.status)
+  end
+
+  ok(Protocol.JobList(jobs: jobs, total: listed.total))
+end
+
+def job_output(sessions: Sessions, id: String, job: String) -> Result[Protocol.JobText]
+  port = try jobs_of(sessions, id)
+  ok(Protocol.JobText(text: try port.output.call(id, job, none)))
+end
+
+def kill_job(sessions: Sessions, id: String, job: String) -> Result[Protocol.JobText]
+  port = try jobs_of(sessions, id)
+  ok(Protocol.JobText(text: try port.kill.call(id, job)))
+end
+
 ## Lists the direct child subagents of `id`, oldest first, including both retained and ephemeral children.
 def list_agents(sessions: Sessions, id: String) -> Result[Protocol.AgentList]
   all = try entries(sessions)
@@ -849,6 +875,11 @@ def family_of(registry: Registry, entry: Entry) -> List[Entry]
   end
 
   family
+end
+
+def jobs_of(sessions: Sessions, id: String) -> Result[Spec.Jobs]
+  _ = try folder_of(sessions, id)
+  sessions.options.jobs.to_result("background jobs unavailable")
 end
 
 # Forgets the jobs of every entry of a delete, in order; the first failure stops the delete.

@@ -844,6 +844,8 @@ end
 
 def checked_kill(ref: Ref, session: String, id: String) -> Result[String]
   try check_session(session)
+  return error("invalid job id #{id.inspect}", kind: Protocol.KIND_INVALID) if not valid_id?(id)
+
   kill_job(ref, session, id)
 end
 
@@ -890,12 +892,12 @@ end
 
 def job_output(dir: String, session: String, id: String, offset: Optional[Int]) -> Result[String]
   try check_session(session)
-  return error("invalid job id #{id.inspect}") if not valid_id?(id)
+  return error("invalid job id #{id.inspect}", kind: Protocol.KIND_INVALID) if not valid_id?(id)
 
   path = "#{dir}/#{session}/#{id}.out"
-  return error("no such job #{id}") if not safe_directory?(dir)
-  return error("no such job #{id}") if not safe_directory?("#{dir}/#{session}")
-  return error("no such job #{id}") if not regular_file?(path)
+  return error("no such job #{id}", kind: Protocol.KIND_JOB_NOT_FOUND) if not safe_directory?(dir)
+  return error("no such job #{id}", kind: Protocol.KIND_JOB_NOT_FOUND) if not safe_directory?("#{dir}/#{session}")
+  return error("no such job #{id}", kind: Protocol.KIND_JOB_NOT_FOUND) if not regular_file?(path)
 
   size = 0
   found = false
@@ -906,7 +908,7 @@ def job_output(dir: String, session: String, id: String, offset: Optional[Int]) 
     error(_) -> nil
   end
 
-  return error("no such job #{id}") if not found
+  return error("no such job #{id}", kind: Protocol.KIND_JOB_NOT_FOUND) if not found
 
   # The cap `Spec.output` applies to this result is OUTPUT_BUDGET characters; the footer rides at its end, so
   # its exact length (from the final offset's digits, at most the file size's) is reserved before reading.
@@ -1175,7 +1177,8 @@ def listed(board: Board, session: String) -> Spec.JobListing
     recent = all.drop(all.size - LIST_MAX)
   end
 
-  Spec.JobListing(infos: recent, total: board.totals.get(session).unwrap_or(all.size))
+  older = all.take(all.size - recent.size).select { |info| info.state == "running" }
+  Spec.JobListing(infos: recent, older_running: older, total: board.totals.get(session).unwrap_or(all.size))
 end
 
 ## Drops the oldest completed records of `session` past `MAX_COMPLETED` from the index. Their meta and output files
@@ -1220,7 +1223,7 @@ def records(board: Board) -> List[Record] = board.jobs.keys.map { |key| board.jo
 def find(board: Board, session: String, id: String) -> Result[Record]
   case board.jobs.get(key_of(session, id))
     some(record) -> ok(record)
-    none -> error("no such job #{id}")
+    none -> error("no such job #{id}", kind: Protocol.KIND_JOB_NOT_FOUND)
   end
 end
 

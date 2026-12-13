@@ -312,6 +312,18 @@ def stop(server: Server, id: String, turn_id: Optional[String] = none) -> Result
   ok((try Protocol.decode_stopped(try call(server, "POST", Protocol.stop_path(id), body))).stopped)
 end
 
+def list_jobs(server: Server, id: String) -> Result[Protocol.JobList]
+  Protocol.decode_job_list(try call(server, "GET", Protocol.jobs_path(id), ""))
+end
+
+def job_output(server: Server, id: String, job: String) -> Result[Protocol.JobText]
+  Protocol.decode_job_text(try call(server, "GET", Protocol.job_output_path(id, job), ""))
+end
+
+def kill_job(server: Server, id: String, job: String) -> Result[Protocol.JobText]
+  Protocol.decode_job_text(try call(server, "POST", Protocol.kill_job_path(id, job), "{}"))
+end
+
 ## Lists the direct child subagents of session `id`, oldest first.
 def list_agents(server: Server, id: String) -> Result[Protocol.AgentList]
   Protocol.decode_agent_list(try call(server, "GET", Protocol.agents_path(id), ""))

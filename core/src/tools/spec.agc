@@ -84,6 +84,8 @@ end
 ## What a `list` of a session's jobs gives: the most recent ones, and how many there are in total.
 struct JobListing
   infos: List[JobInfo]
+  ## Older jobs that still need to be counted and reachable for a kill.
+  older_running: List[JobInfo]
   total: Int
 end
 

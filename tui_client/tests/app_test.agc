@@ -94,22 +94,22 @@ def test_status_poll_loads_once_at_a_time_and_recovers_after_failure() -> Result
   gone_poll = App.update(shown.with(backend: gone_backend), App.Msg.StatusTick)
   gone = App.update(gone_poll.model, run(gone_poll.cmds[0])[0]).model
   try Test.eq(App.update(gone, App.Msg.StatusTick).cmds.size, 0)
-  Test.eq(App.subscriptions(gone).size, 1)
+  Test.eq(App.subscriptions(gone).size, 2)
 end
 
 # The default row asks for the quota only in a ChatGPT session; a layout with the quota only does the same.
 def test_the_quota_is_polled_only_in_a_chatgpt_session() -> Result[Void]
   local = model_of(60, 8).with(id: "s1", serving: "local/m")
   chatgpt = local.with(serving: "chatgpt/m")
-  try Test.eq([App.subscriptions(local).size, App.subscriptions(chatgpt).size], [1, 2])
+  try Test.eq([App.subscriptions(local).size, App.subscriptions(chatgpt).size], [2, 3])
   only = some(Protocol.StatusLine(left: ["state", "chatgpt.quota"], right: ["model"]))
   try Test.eq(
     [App.subscriptions(local.with(statusline: only)).size, App.subscriptions(chatgpt.with(statusline: only)).size],
-    [1, 2],
+    [2, 3],
   )
 
   extra = some(Protocol.StatusLine(left: ["extra"], right: []))
-  try Test.eq(App.subscriptions(local.with(statusline: extra)).size, 2)
+  try Test.eq(App.subscriptions(local.with(statusline: extra)).size, 3)
   Test.eq(App.update(local, App.Msg.StatusTick).cmds.size, 0)
 end
 
@@ -571,7 +571,7 @@ def test_a_bang_line_runs_a_shell_command() -> Result[Void]
   try Test.eq([sending.model.prompt, "#{sending.model.outbox}", "#{sending.cmds.size}"], ["", "[]", "1"])
   started = Protocol.Event.ShellStarted(Protocol.ShellStarted(shell_id: "sh1", command: "echo one", context: true))
   running = App.update(sending.model, App.Msg.Stream(1, [Client.Item.Event(some(1), started)])).model
-  try Test.eq([running.shell, App.subscriptions(running).size == 2], [true, true])
+  try Test.eq([running.shell, App.subscriptions(running).size == 3], [true, true])
   try Test.assert(rows(running).include?("$ echo one"), "the command is drawn: #{rows(running)}")
   stopping = App.update(running, App.Msg.Key(TUI.Event.Key(TUI.Key.Escape, TUI.Mods())))
   try Test.eq([stopping.model.stopping, stopping.model.entries.last.text == "stopping the command"], [true, true])
@@ -865,7 +865,7 @@ def test_a_command_running_on_attach_waits_for_its_end() -> Result[Void]
   model = model_of(40, 8).with(backend: backend, id: "s1", generation: 1)
   resynced = App.update(model, App.Msg.Stream(1, [Client.Item.Event(some(3), Protocol.Event.Resync)])).model
   Task.await(resynced.stream.unwrap!)
-  try Test.eq([resynced.shell, App.subscriptions(resynced).size == 2], [true, true])
+  try Test.eq([resynced.shell, App.subscriptions(resynced).size == 3], [true, true])
   cut = Protocol.ShellFinished(
     shell_id: "sh1",
     command: "make",
@@ -2275,6 +2275,59 @@ def test_agents_modal_lists_opens_transcript_and_stops_with_confirmation() -> Re
 
   closed = App.update(refreshed, escape()).model
   Test.eq([closed.agents_panel.none?, closed.side.none?], [true, true])
+end
+
+def test_jobs_panel_reads_and_confirms_a_kill_and_polls_while_closed() -> Result[Void]
+  job = Protocol.JobSummary(id: "job-2", command: "build\rnow", state: "running", status: "")
+  listed = Protocol.JobList(jobs: [job.with(id: "job-1", state: "lost"), job], total: 2)
+  calls: Channel[String] = Channel.new(1)
+  app = model_of(90, 14)
+  backend = app.backend.with(
+    list_jobs: ->(_id) { ok(listed) },
+    job_output: ->(id, key) { ok(Protocol.JobText(text: "#{id}:#{key}\nline\rend")) },
+    kill_job: ->(id, key) {
+      _ = calls.send("#{id}:#{key}", 0)
+      ok(Protocol.JobText(text: "stopping"))
+    },
+  )
+
+  opened = App.update(app.with(id: "s1", backend: backend, prompt: "/jobs", cursor: 5), enter())
+  loaded = App.update(opened.model, run(opened.cmds[0])[0]).model
+  narrow = rows(loaded).join(" ")
+  try Test.assert(narrow.include?("build now"), narrow)
+  wide = App.update(loaded, App.Msg.Key(TUI.Event.Resize(110, 14))).model
+  cells = TUI.layout(App.view(wide), wide.screen_width, wide.height)
+  right = cells.select { |cell| cell.x > wide.width }.map { |cell| cell.char }.join("")
+  try Test.assert(right.include?("job-2 running"), right)
+  selected = App.update(loaded, down()).model
+  reading = App.update(selected, enter())
+  output = run(reading.cmds[0])[0]
+  shown = App.update(reading.model, output).model
+  try Test.eq(shown.side.unwrap!.lines, ["s1:job-2", "line end"])
+  back = App.update(shown, escape()).model
+  try Test.eq(App.update(back, output).model.side.unwrap!.lines, back.side.unwrap!.lines)
+  asked = App.update(back, key_char("s"))
+  try Test.eq(asked.cmds.size, 0)
+  cancelled = App.update(asked.model, escape()).model
+  try Test.eq(cancelled.side.unwrap!.lines, back.side.unwrap!.lines)
+  poll = App.update(cancelled, App.Msg.JobsTick)
+  confirmed = App.update(App.update(poll.model, key_char("s")).model, key_char("y"))
+  killed = run(confirmed.cmds[0])[0]
+  try Test.eq(try calls.recv(0), "s1:job-2")
+  closed = App.update(confirmed.model, escape()).model
+  try Test.assert(rows(closed).last.include?("1 job running"), rows(closed).last)
+  other = closed.with(id: "s2", opened: 2, jobs: State.Jobs())
+  try Test.eq(App.update(other, killed).cmds.size, 0)
+  try Test.eq(App.update(other, run(poll.cmds[0])[0]).model.jobs.list, none)
+  refreshed = App.update(closed, killed)
+  try Test.eq(refreshed.cmds.size, 1)
+  after = App.update(refreshed.model, run(refreshed.cmds[0])[0]).model
+  idle = backend.with(list_jobs: ->(_id) { ok(Protocol.JobList(jobs: [], total: 0)) })
+  tick = App.update(after.with(backend: idle), App.Msg.JobsTick)
+  try Test.eq(App.update(tick.model, App.Msg.JobsTick).cmds.size, 0)
+  done = App.update(tick.model, run(tick.cmds[0])[0]).model
+  late = App.update(done, run(poll.cmds[0])[0]).model
+  Test.assert(not rows(late).last.include?("job running"), rows(late).last)
 end
 
 def rows(model: App.Model) -> List[String]
