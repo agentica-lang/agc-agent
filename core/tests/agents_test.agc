@@ -12,6 +12,20 @@ ANSWER = "Hello! It's a pleasure to meet you."
 
 FAIL_STOP = "fail-stop"
 
+# The parent's session file once it holds a `parked` record naming `needle`: a parked wake is saved there, never in
+# the history, so no event says that it arrived.
+def parked(h: H.Harness, parent: String, needle: String) -> Result[String]
+  text = ""
+  for _i in 1..100
+    text = try File.read_text(H.session_file(h, parent))
+    return ok(text) if text.include?("\"parked\"") and text.include?(needle)
+
+    Task.sleep(50)
+  end
+
+  error("no parked record names #{needle}: #{text}")
+end
+
 # `agent` with two tasks answers at once with both ids, and each child's answer wakes the parent, under its name and
 # with its id, so two children of one profile stay apart.
 def test_agent_with_two_tasks_wakes_the_parent_with_both_answers() -> Result[Void]
@@ -209,10 +223,11 @@ end
 # The disconnect rule: a session that had clients attached and then has none past the grace
 # (`disconnect_grace_ms`) has its running subagent turns stopped, while the parent turn itself continues.
 # Dropping one of two subscribers, or reconnecting within the grace, leaves the child's turn untouched; once
-# the grace expires after the last one leaves, the child is cancelled and a reconnect replays the wake.
+# the grace expires after the last one leaves, the child is cancelled and a reconnect replays the wake. The grace
+# leaves the re-subscribe a round trip of headroom, so a slow moment cannot expire it.
 def test_subagent_turns_stop_when_the_last_client_stays_disconnected_past_the_grace() -> Result[Void]
   replies = ["agent_one.sse", "text.sse@hold", "text.sse@hold", "text.sse"]
-  setup = H.Setup(replies: replies, approvals: false, disconnect_grace_ms: 400)
+  setup = H.Setup(replies: replies, approvals: false, disconnect_grace_ms: 1000)
   H.using(setup) do |h|
     parent = try H.new_session(h)
     a1 = try H.subscribe(h, parent)
@@ -259,10 +274,10 @@ end
 
 # Detached work is exempt from the disconnect rule: a turn queued while no client was attached (the shape of
 # `finn -p --detach`) keeps its subagents past the grace, even after a brief attach-and-send comes and goes.
-# The bounded sleeps are the behavior under test (grace expiry), each past the 400 ms grace with margin.
+# The bounded sleeps are the behavior under test (grace expiry), each past the 200 ms grace with margin.
 def test_detached_work_survives_the_disconnect_grace() -> Result[Void]
   replies = ["agent_one.sse", "text.sse@hold", "text.sse@hold", "text.sse", "text.sse", "text.sse"]
-  setup = H.Setup(replies: replies, approvals: false, disconnect_grace_ms: 400)
+  setup = H.Setup(replies: replies, approvals: false, disconnect_grace_ms: 200)
   H.using(setup) do |h|
     parent = try H.new_session(h)
     _ = try H.send(h, parent, "Go.")
@@ -271,7 +286,7 @@ def test_detached_work_survives_the_disconnect_grace() -> Result[Void]
     end
 
     # No client ever attached: past the grace, the child's turn is untouched.
-    Task.sleep(900)
+    Task.sleep(500)
     a = try H.subscribe(h, parent, some(0))
     a = try H.until(a, Protocol.EventKind.ToolFinished)
     child = (try H.tool_output(a)).strip()
@@ -280,7 +295,7 @@ def test_detached_work_survives_the_disconnect_grace() -> Result[Void]
     _ = try H.send(h, parent, "Also.")
     H.close(a)
     # The brief attach came and went; the detached turn still runs, so past the grace the child survives.
-    Task.sleep(900)
+    Task.sleep(500)
     try Test.eq((try H.session(h, child)).turn_id, child_turn)
     try Test.assert((try H.session(h, parent)).turn_id.some?, "the detached parent turn ended")
     H.release(h)
@@ -308,12 +323,48 @@ def test_no_disconnect_rule_when_the_grace_is_zero() -> Result[Void]
     child_turn = (try H.session(h, child)).turn_id
     H.close(a)
     # A bounded wait past any grace: with the rule disabled the child's turn is untouched.
-    Task.sleep(600)
+    Task.sleep(300)
     try Test.eq((try H.session(h, child)).turn_id, child_turn)
     H.release(h)
     H.release(h)
     _ = try H.idle(h, child)
     _ = try H.idle(h, parent)
+    ok()
+  end
+end
+
+# A child's completion that lands past the disconnect grace starts no turn of the parent's own: the answer parks
+# (durable, the empty `turn_id` a client sees) and the next user message takes it. `max_rounds: 1` ends the parent's
+# turn right after its call, so the wake finds it idle, and the bounded sleep is the grace expiring (the rule
+# under test): the sweep stops the child's held turn and the parent must not start one with no client.
+def test_a_completion_past_the_disconnect_grace_parks_instead_of_starting_a_turn() -> Result[Void]
+  replies = ["agent_one.sse", "text.sse@hold", "text.sse"]
+  setup = H.Setup(replies: replies, approvals: false, disconnect_grace_ms: 200, max_rounds: some(1))
+  H.using(setup) do |h|
+    parent = try H.new_session(h)
+    a = try H.subscribe(h, parent)
+    _ = try H.send(h, parent, "Go.")
+    a = try H.until(a, Protocol.EventKind.ToolFinished)
+    child = (try H.tool_output(a)).strip()
+    for _i in 1..2
+      _ = try H.next_request(h)
+    end
+
+    c = try H.subscribe(h, child)
+    H.close(a)
+    c = try H.until(c, Protocol.EventKind.TurnFinished)
+    H.close(c)
+    try Test.eq(H.stop_reason(c), "cancelled")
+    _ = try parked(h, parent, "cancelled")
+    try Test.eq((try H.session(h, parent)).turn_id, none)
+    # The next user message takes the parked wake, so the answer is kept for whoever sends again.
+    b = try H.subscribe(h, parent)
+    _ = try H.send(h, parent, "Next.")
+    b = try H.until(b, Protocol.EventKind.TurnFinished)
+    H.close(b)
+    body = (try H.next_request(h)).body
+    try Test.assert(body.include?("cancelled"), "the parked completion never reached the parent: #{body}")
+    H.release(h)
     ok()
   end
 end

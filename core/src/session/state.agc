@@ -238,6 +238,9 @@ struct Unread
   id: String
   text: String
   source: Optional[String] = none
+  ## Whether it arrived while no client was attached, so the turn it starts is detached work the disconnect rule
+  ## leaves alone.
+  detached: Bool = false
 end
 
 ## A wake that waits for the next user message: its text, and who sent it (`child:ID` or `extension`).

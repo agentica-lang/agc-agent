@@ -147,7 +147,8 @@ end
 
 # `agent_send` to a running retained child queues into its session like a user message mid-turn: the send
 # answers at once, the running turn is not cancelled, and the queued text reaches the child's next model
-# request exactly once, with one wake for the answer when the turn that carried it ends.
+# request exactly once, with one wake for the answer when the turn that carried it ends. The cap is one, taken by
+# the running child: a steer joins that turn, so it claims no slot and is admitted over the full cap.
 def test_agent_send_to_a_running_retained_child_queues_and_steers_it() -> Result[Void]
   calls: Channel[Core.Call] = Channel.new(4)
   replies = ["spawn.sse", "text.sse", "text.sse@hold", "text.sse", "text.sse"]
@@ -157,7 +158,7 @@ def test_agent_send_to_a_running_retained_child_queues_and_steers_it() -> Result
     host = try host_of_after(h, parent, calls)
     _ = try H.next_request(h)
     _ = try H.next_request(h)
-    tools = retained_tools()
+    tools = retained_tools(some(Agents.Limits(max: 1, timeout_ms: 0)))
     ctx = retained_ctx(host, parent, h.work)
     started = try tools.agent.run.call(
       ctx,
@@ -213,14 +214,17 @@ def test_agent_stop_stops_a_running_retained_child() -> Result[Void]
     try Test.eq(H.stop_reason(c), "cancelled")
     idle = try tools.stop.run.call(ctx, try JSON.parse("{\"id\": \"#{child}\"}"))
     try Test.eq(idle, "idle")
-    _ = try H.idle(h, parent)
+    # The held reply is let go before the parent's wake turn asks for one: the child's prompt may not have reached
+    # the fake before its turn was stopped, and the hold then lands on the parent's request.
     H.release(h)
+    _ = try H.idle(h, parent)
     ok()
   end
 end
 
 # Past the disconnect grace, starting a subagent is refused with the disconnect named (and a retained child
-# the sweep stopped is stopped, not deleted: its file and session stay).
+# the sweep stopped is stopped, not deleted: its file and session stay); a send to the child, idle by then, is
+# refused the same way, so no new subagent turn starts unattended.
 def test_starting_a_subagent_past_the_disconnect_grace_is_refused() -> Result[Void]
   calls: Channel[Core.Call] = Channel.new(4)
   replies = ["spawn.sse", "text.sse", "text.sse@hold", "text.sse"]
@@ -254,7 +258,40 @@ def test_starting_a_subagent_past_the_disconnect_grace_is_refused() -> Result[Vo
       "the refusal does not name the disconnect: #{refused}",
     )
 
+    sent = tools.send.run.call(ctx, try JSON.parse("{\"id\": \"#{child}\", \"text\": \"Again.\"}"))
+    try Test.assert(not sent.ok?, "an idle retained child was sent past the disconnect grace: #{sent}")
+    try Test.assert(message_of(sent).include?("disconnect grace"), "the send refusal names no disconnect: #{sent}")
+    try Test.eq((try H.session(h, child)).turn_id, none)
+
     _ = try H.idle(h, parent)
+    H.release(h)
+    ok()
+  end
+end
+
+# The disconnect rule is the session's, not the child's retention: a follow-up that would start a turn on an idle
+# child without `retain` is refused too. The bounded sleep is the grace expiring (the rule under test).
+def test_an_idle_child_without_retain_is_not_sent_past_the_disconnect_grace() -> Result[Void]
+  calls: Channel[Core.Call] = Channel.new(4)
+  replies = ["spawn.sse", "text.sse"]
+  setup = H.Setup(replies: replies, registry: some(with_spawn(calls)), approvals: false, disconnect_grace_ms: 200)
+  H.using(setup) do |h|
+    parent = try H.new_session(h)
+    host = try host_of_after(h, parent, calls)
+    _ = try H.next_request(h)
+    _ = try H.next_request(h)
+    tools = retained_tools()
+    ctx = retained_ctx(host, parent, h.work)
+    a = try H.subscribe(h, parent)
+    child = try host.create.call(Core.NewChild())
+    try Test.eq((try H.session(h, child)).turn_id, none)
+    H.close(a)
+    # Past the grace with no client attached: the child is idle, so only the send's own check can refuse it.
+    Task.sleep(300)
+    sent = tools.send.run.call(ctx, try JSON.parse("{\"id\": \"#{child}\", \"text\": \"Again.\"}"))
+    try Test.assert(not sent.ok?, "an idle child that is not retained was sent past the disconnect grace: #{sent}")
+    try Test.assert(message_of(sent).include?("disconnect grace"), "the send refusal names no disconnect: #{sent}")
+    try Test.eq((try H.session(h, child)).turn_id, none)
     H.release(h)
     ok()
   end
@@ -634,8 +671,8 @@ def test_retained_child_tool_ceiling_survives_patch_reload_and_restart() -> Resu
   end
 end
 
-# Two concurrent `agent_send` calls on an idle retained child cannot both pass `resume_allowed`: one starts the
-# held turn and the other is refused with `"is running"`, before the held reply is released.
+# Two concurrent `agent_send` calls on an idle retained child cannot both be admitted for it: one starts the held
+# turn and the other is refused as another send in flight, before the held reply is released.
 def test_concurrent_agent_send_on_idle_retained_child_refuses_second_immediately() -> Result[Void]
   calls: Channel[Core.Call] = Channel.new(4)
   replies = ["spawn.sse", "text.sse", "text.sse@hold", "text.sse"]
@@ -656,7 +693,7 @@ def test_concurrent_agent_send_on_idle_retained_child_refuses_second_immediately
     Task.await(t2)
     refused = both.select { |r| not r.ok? }
     try Test.eq(refused.size, 1)
-    try Test.assert(message_of(refused[0]).include?("is running"), "unexpected refusal: #{refused[0]}")
+    try Test.assert(message_of(refused[0]).include?("in flight"), "unexpected refusal: #{refused[0]}")
     try Test.eq(both.select { |r| r.ok? }.map { |r| r.unwrap_or("") }, [child])
     H.release(h)
     _ = try H.until_history(h, parent, ["[retained as #{child}]"])

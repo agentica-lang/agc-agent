@@ -311,7 +311,9 @@ def handle(state: Session.State, msg: Session.Msg) -> Actor.Step[Session.State]
       Actor.reply(reply, Session.Load(running: running, asking: running and not state.pending.empty?))
       Actor.continue(state)
     Session.Msg.Subscribe(last, reply) -> Actor.continue(Stream.attach(state, last, reply))
-    Session.Msg.Send(text, reply) -> Actor.continue(Turn.start_turn(state, text, some(reply)))
+    Session.Msg.Send(text, reply) ->
+      detached = not Turn.attached?(state)
+      Actor.continue(Turn.start_turn(state, text, some(reply), detached: detached))
     Session.Msg.Wake(text, source, reply) -> Actor.continue(Turn.wake(state, text, source, reply))
     Session.Msg.Watch(names, handler, reply) ->
       Actor.reply(reply, true)

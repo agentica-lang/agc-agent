@@ -44,6 +44,11 @@ def wake(
     return park(state, text, source, reply)
   end
 
+  # Past the disconnect grace no client is there to read a new turn: the wake parks, durable, and the next user
+  # message takes it. A wake that finds the turn running still joins it (the running turn is the one the rule lets
+  # continue), and the sweep's own `cancelled` wakes land here with the parent idle.
+  return park(state, text, source, reply) if Stream.beyond_grace(state)
+
   start_turn(state, text, some(reply), some(source))
 end
 
@@ -82,6 +87,7 @@ def start_turn(
   reply: Optional[Actor.Reply[Result[Protocol.MessageAccepted]]],
   source: Optional[String] = none,
   pending_taken: List[Session.Parked] = [],
+  detached: Bool = false,
 ) -> Session.State
   if state.compacting or state.shell.some?
     answer(reply, error(Session.busy_reason(state), kind: Protocol.KIND_SESSION_BUSY))
@@ -123,16 +129,17 @@ def start_turn(
     end
 
     answer(reply, ok(Protocol.MessageAccepted(turn_id: running.id, message_id: some(message_id))))
-    waiting = state.queued.push(Session.Unread(id: message_id, text: typed, source: source))
+    # A user message that arrives while no client is attached is detached work (the shape of `-p --detach`): the
+    # turn it joins is marked until it ends, and the message carries the mark to the next turn it starts.
+    arrived = source.none? and not attached?(state)
+    waiting = state.queued.push(Session.Unread(id: message_id, text: typed, source: source, detached: arrived))
     cleared = state
     if source.none?
       cleared = state.with(wakes: 0, stop_window: false)
     end
 
     queued = cleared.with(turn: some(running.with(queued: running.queued + 1)), queued: waiting)
-    # A user message that arrives while no client is attached is detached work (the shape of `-p --detach`):
-    # the turn it queues into is marked until it ends, and the disconnect rule leaves it alone meanwhile.
-    if source.none? and not attached?(state)
+    if arrived
       queued = queued.with(detached_turn: some(running.id))
     end
 
@@ -240,17 +247,18 @@ def start_turn(
 
   task = Task.spawn(&run_turn, Job(turn: turn, address: address))
   # A user's turn takes the parked wakes and resets the count; a wake's turn counts and keeps them (none wait).
-  # A user message that arrives while no client is attached starts a detached turn (see the queued branch).
+  # The caller says whether the work arrived with no client attached: `detached` marks the turn, and the disconnect
+  # rule leaves it alone while it runs.
   wakes = state.wakes
   fresh_parked = state.parked
   window = state.stop_window
-  detached = state.detached_turn
+  marked = state.detached_turn
   if source.none?
     wakes = 0
     fresh_parked = []
     window = false
-    if not attached?(state)
-      detached = some(turn_id)
+    if detached
+      marked = some(turn_id)
     end
   end
 
@@ -265,7 +273,7 @@ def start_turn(
     turn_cost: 0.0,
     wakes: wakes,
     parked: fresh_parked,
-    detached_turn: detached,
+    detached_turn: marked,
     stop_window: window,
     history: state.history.push(LLM.Message(role: LLM.Role.User, content: [Agent.text_block(text)])),
     display: state.display.push(Protocol.Message(role: Protocol.Role.User, text: typed)),
@@ -537,10 +545,10 @@ end
 
 # The detached marker once `turn_id` ends: gone when it was that turn's, kept otherwise.
 def cleared_detached(state: Session.State, turn_id: String) -> Optional[String]
-  case state.detached_turn
-    some(id) if id == turn_id -> none
-    some(id) -> some(id)
-    none -> none
+  if state.detached_turn == some(turn_id)
+    none
+  else
+    state.detached_turn
   end
 end
 
@@ -977,7 +985,15 @@ def next_turn(state: Session.State) -> Session.State
     end
   end
 
-  started = start_turn(state.with(queued: []), texts(state.queued).join("\n\n"), none, first, consumed)
+  started = start_turn(
+    state.with(queued: []),
+    texts(state.queued).join("\n\n"),
+    none,
+    first,
+    consumed,
+    state.queued.any? { |waiting| waiting.detached },
+  )
+
   return Stream.unsent(started.with(queued: state.queued)) if started.turn.none?
 
   # The turn starts with all of them, as one message: each is delivered now. A client that attaches meanwhile gets the

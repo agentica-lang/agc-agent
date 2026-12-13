@@ -6,8 +6,9 @@
 ## of its own, cut at `MAX_ANSWER_CHARS` characters, under the child's name and provider and model;
 ## `Limits.timeout_ms` stops a turn that runs too long, and its wake keeps the part of the answer there is. A send
 ## to a running child queues into its session like a user message mid-turn and steers its turn at the next step
-## boundary, without cancelling it. A child stays open for `agent_send` follow-up and dies with its parent. One watcher per child dispatches each
-## `turn_finished` by turn id to the parent's wake, whose entry holds the real id of the session to wake. A turn
+## boundary, without cancelling it. A child stays open for `agent_send` follow-up and dies with its parent. One
+## watcher per child dispatches each `turn_finished` by turn id to the parent's wake, whose entry holds the real id
+## of the session to wake. A turn
 ## nobody is owed a wake for is stale and never wakes. A wake is owed before its send runs. The send's accepted turn
 ## is recorded at once; a finish that lands before that finds no expectation and wakes nothing, and the send
 ## reconciles it from its own snapshot, waking exactly once for a turn that already ended. The expected turn is
@@ -365,9 +366,10 @@ def run_send(
 
   retained = (try host.retained.call()).include?(args.id)
   if retained
-    # `false` blocks a second concurrent resume of this child without claiming a cap slot before `resume_allowed`.
+    # `false` blocks a second send to the same child while this one is admitted, without claiming a cap slot
+    # before `resume_allowed`.
     if not resuming.put_new(args.id, false)
-      return error("subagent #{args.id} is running; wait for its answer or stop it with agent_stop first")
+      return error("another agent_send to subagent #{args.id} is in flight; wait for its answer or stop it")
     end
 
     case resume_allowed(host, own, args.id, trusted)
