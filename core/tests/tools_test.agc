@@ -381,6 +381,16 @@ def test_bash_timeout_kills_the_whole_process_group() -> Result[Void]
   done(s)
 end
 
+# A background command is judged like a normal one: the same deny rule refuses it.
+def test_a_deny_rule_refuses_a_background_command_like_a_normal_one() -> Result[Void]
+  s = try setup_with([], ["bash(rm *)"])
+  normal = JSON.parse("{\"command\": \"rm -rf x\"}").unwrap!
+  background = JSON.parse("{\"command\": \"rm -rf x\", \"background\": true}").unwrap!
+  try Test.eq(verdict(s, "bash", normal), Tools.Verdict.Deny)
+  try Test.eq(verdict(s, "bash", background), Tools.Verdict.Deny)
+  done(s)
+end
+
 def test_a_change_under_git_always_asks() -> Result[Void]
   rules = try Approval.parse_rules(["allow write_file(*)", "allow edit_file(*)", "deny write_file(.git/hooks/*)"])
   try Test.eq(Approval.decide_one(rules, "write_file", "a.txt", true), Tools.Verdict.Allow)
