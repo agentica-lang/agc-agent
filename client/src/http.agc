@@ -10,9 +10,10 @@ CALL_TIMEOUT_MS = 10_000
 LOGIN_TIMEOUT_MS = 20_000
 PROBE_TIMEOUT_MS = 2_000
 COMPACT_TIMEOUT_MS = 600_000
-## A model refresh waits for the server, which waits for Codex at most `MODELS_WAIT_MS` (55 s, in
-## `core/src/providers/logins.agc`): this stays above it.
-MODELS_TIMEOUT_MS = 65_000
+## A model refresh waits for the server, which waits at most `MODELS_WAIT_MS` (100 s) for a place in the
+## refresh queue and the same again for the reply (`MODELS_WAIT_MS` in `core/src/providers/logins.agc`, one
+## fetch behind another): this stays above the two together.
+MODELS_TIMEOUT_MS = 210_000
 ## A reload waits up to 150 s for another one that runs, then reads the files.
 RELOAD_TIMEOUT_MS = 180_000
 ## A reconnect waits for the server to start and list its tools.

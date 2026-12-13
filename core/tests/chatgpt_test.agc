@@ -173,6 +173,22 @@ def test_a_cache_file_with_another_mode_is_replaced() -> Result[Void]
   end
 end
 
+# A logout removes the model cache too: one that is not usable, and one left behind with no login file at all.
+def test_logout_removes_an_unusable_model_cache() -> Result[Void]
+  setup = H.Setup(replies: [], api: "openai_responses", chatgpt: true)
+  H.using(setup) do |h|
+    login = H.chatgpt_login(h.fake, h.base)
+    try Chatgpt.save(login, TOKENS)
+    try Test.eq(try H.run("chmod", ["644", login.models_path]), 0)
+    try Chatgpt.remove(login)
+    try Test.eq(File.lstat(login.models_path).ok?, false)
+    try Test.eq(try Chatgpt.load(login), none)
+    try File.write_text(login.models_path, "cache")
+    try Chatgpt.remove(login)
+    Test.eq(File.lstat(login.models_path).ok?, false)
+  end
+end
+
 def test_usage_in_flight_does_not_cross_accounts() -> Result[Void]
   setup = H.Setup(replies: ["codex_usage.json@hold", "codex_usage.json"], api: "openai_responses", chatgpt: true)
   H.using(setup) do |h|

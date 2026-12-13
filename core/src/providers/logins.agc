@@ -16,7 +16,11 @@ import Logger from "std/logger"
 
 CALL_MS = 5000
 MODELS_INTERVAL_MS = 21_600_000
-MODELS_WAIT_MS = 55_000
+# The one model worker runs a fetch at a time, and one fetch is at most three calls of 15 s (listed, a token
+# refresh after a 401, listed again): a manual refresh may wait behind the fetch in flight and then run its
+# own, and a second one behind that fetch as well. The send (`refresh_models`) and the reply wait each cover
+# two fetches, and the client timeout stays above the two together (`MODELS_TIMEOUT_MS` in client/src/http.agc).
+MODELS_WAIT_MS = 100_000
 ## The check of a key at a login waits at most this long.
 CHECK_MS = 10_000
 FROM_ENV = "env"
@@ -135,7 +139,7 @@ def refresh_models(holder: Holder) -> Result[Void]
   return error("this server has no ChatGPT login", kind: Protocol.KIND_INVALID) if holder.worker.none?
 
   reply: Channel[Result[Void]] = Channel.new(1)
-  try holder.refresh.send(reply, CALL_MS)
+  try holder.refresh.send(reply, MODELS_WAIT_MS)
   result = try reply.recv(MODELS_WAIT_MS)
   refused_as(result, Protocol.KIND_LOGIN_REJECTED)
 end
@@ -392,15 +396,27 @@ def model_worker(
   active: Bool,
 ) -> Void
   if active
-    _ = fetch_models(address, login)
+    _ = fetch_models_logged(address, login)
   end
 
   while true
     case refresh.recv(MODELS_INTERVAL_MS)
       ok(reply) -> _ = reply.send(fetch_models(address, login), 0)
-      error(_) -> _ = fetch_models(address, login)
+      error(_) -> _ = fetch_models_logged(address, login)
     end
   end
+end
+
+# A refresh nobody asked for has no caller to show its failure to, so it is logged. The expected failure of a
+# server with no login file is not: a six-hourly tick there must not warn.
+def fetch_models_logged(address: Address[Msg], login: Chatgpt.Login) -> Result[Void]
+  result = fetch_models(address, login)
+  case result
+    error(e) if File.lstat(login.path).ok? -> Logger.warning("the ChatGPT models were not refreshed: #{e.message}")
+    _ -> nil
+  end
+
+  result
 end
 
 def fetch_models(address: Address[Msg], login: Chatgpt.Login) -> Result[Void]

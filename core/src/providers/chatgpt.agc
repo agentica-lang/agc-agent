@@ -178,13 +178,12 @@ end
 
 def remove_locked(login: Login) -> Result[Void]
   login.usage_cache.delete(USAGE_LOCK)
+  # A logout removes both files, whatever state the cache is in: an unusable one is still the account's list,
+  # and leaving it would serve that list to the next login of the account.
+  _ = Path.remove(login.models_path)
   return ok() if not File.stat(login.path).ok?
 
   try Path.remove(login.path)
-  if usable(model_file(login)).ok?
-    _ = Path.remove(login.models_path)
-  end
-
   ok()
 end
 
