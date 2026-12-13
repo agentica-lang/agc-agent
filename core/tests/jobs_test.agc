@@ -296,6 +296,18 @@ def test_invalid_session_ids_are_refused_and_nothing_outside_is_touched() -> Res
   handle = Jobs.handle(s.ref, "#{s.base}/jobs")
   try File.write_text("#{s.base}/victim.txt", "keep")
   for bad in ["../victim", "..", "a/b", "a\\b", ""]
+    started = handle.start.call(
+      Spec.JobStart(
+        session: bad,
+        command: "true",
+        root: s.root,
+        words: ["true"],
+        timeout_ms: none,
+        notify: ->(_id: String, _text: String) { ok() },
+      ),
+    )
+
+    try Test.assert(not started.ok?, "start accepted #{bad.inspect}")
     try Test.assert(not handle.list.call(bad).ok?, "list accepted #{bad.inspect}")
     try Test.assert(not handle.forget.call(bad).ok?, "forget accepted #{bad.inspect}")
     try Test.assert(not handle.kill.call(bad, "job-1").ok?, "kill accepted #{bad.inspect}")
@@ -319,10 +331,21 @@ def test_job_output_refuses_session_and_output_symlinks() -> Result[Void]
   try File.symlink(outside, "#{jobs}/s-evil")
   try File.symlink("#{s.base}/victim.txt", "#{jobs}/s-jobtest/job-1.out")
   try File.write_text("#{s.base}/victim.txt", "keep")
+  exited = (
+    "{\"id\": \"job-2\", \"command\": \"ok\", \"state\": \"exited\", \"status\": \"exit 0\", \"started_ms\": 1000, \"ended_ms\": 2000, \"notified\": true, \"lost_ms\": 0}"
+  )
+
+  try File.write_text("#{jobs}/s-jobtest/job-2.json", exited)
+  try File.symlink("#{s.base}/victim.txt", "#{jobs}/s-jobtest/job-2.out")
 
   handle = Jobs.handle(s.ref, jobs)
   try Test.assert(not handle.output.call("s-evil", "job-1", none).ok?, "output followed a session link")
   try Test.assert(not handle.output.call("s-jobtest", "job-1", none).ok?, "output followed an output link")
+  restarted = Jobs.start(jobs)
+  waited = try Jobs.handle(restarted, jobs).wait.call("s-jobtest", "job-2", 100)
+  Jobs.stop(restarted)
+  try Test.assert(waited.include?("(no output)"), waited)
+  try Test.assert(not waited.include?("keep"), waited)
   try Test.eq(File.read_text("#{s.base}/victim.txt"), ok("keep"))
   done(s)
 end

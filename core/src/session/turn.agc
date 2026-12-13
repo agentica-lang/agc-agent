@@ -674,9 +674,10 @@ def job_id_of(source: String) -> Optional[String]
   end
 end
 
-## The job receipts of a load: the job wakes its parked list still holds (their notes were accepted once).
-def job_receipts_of(sources: List[String]) -> List[String]
-  receipts: List[String] = []
+## The job receipts of a load: `known` with each job the wakes its parked list still holds folded in (their
+## notes were accepted once); a job `known` already holds stays once.
+def job_receipts_of(known: List[String], sources: List[String]) -> List[String]
+  receipts = known
   for source in sources
     for job in option_list(job_id_of(source))
       receipts = receipt_of(receipts, job)
@@ -698,6 +699,8 @@ def noted(state: Session.State, source: Optional[String]) -> Session.State
 end
 
 def receipt_of(receipts: List[String], job: String) -> List[String]
+  return receipts if receipts.include?(job)
+
   kept = receipts.push(job)
   if kept.size > MAX_JOB_RECEIPTS
     kept.drop(kept.size - MAX_JOB_RECEIPTS)

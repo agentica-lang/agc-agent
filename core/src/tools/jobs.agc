@@ -8,14 +8,16 @@
 ## The end of a job is told exactly once across restarts, by a persisted flag: the record a watcher completes says
 ## `notified: false` on disk, the wake marks it true, and a startup scan re-tells the `exited` ones still false (the
 ## session wakes it through the notifier `Sessions.start` attaches, in a task of its own). A wake refused while the
-## session is busy goes to this actor's pending queue and is retried with backoff until accepted, so no restart is
-## needed; the session deduplicates a repeated wake by job id, so a retry after an ambiguous timeout still lands
-## once. The one window that can repeat a note, never lose it, is a crash between the wake landing and the flag's
-## write (or a retry crossing that crash).
+## session is busy goes to this actor's pending queue and is retried with backoff while it stays busy, so no
+## restart is needed; a note refused for another reason is dropped (and logged) and stays unnotified for the next
+## startup. The session deduplicates a repeated wake by job id, and the record of every acceptance (queued,
+## parked, or the turn it starts) rebuilds that receipt on a load, so a retry or a startup re-tell after a crash
+## still lands once.
 ##
 ## A command that leaves its process group (`setsid`) escapes `kill`, a timeout and the cleanup at its leader's exit,
 ## as it escapes a normal `bash` timeout: nothing can signal a group it is no longer in.
 
+import Protocol from "pkg/protocol/protocol"
 import Actor from "std/actor"
 import Logger from "std/logger"
 import Shell from "shell"
@@ -231,6 +233,7 @@ enum Msg
   Notified(String, String)
   Undelivered(PendingNote)
   Delivered(String, String)
+  Dropped(String, String)
   PendingList(Actor.Reply[Result[List[PendingNote]]])
   RetryStopped
   Attach(Fn[String, String, String, Result[Void]])
@@ -259,6 +262,7 @@ def handled(board: Board, msg: Msg) -> Actor.Step[Board]
     Msg.Notified(session, id) -> Actor.continue(mark_notified(board, session, id))
     Msg.Undelivered(note) -> Actor.continue(undelivered(board, note))
     Msg.Delivered(session, id) -> Actor.continue(delivered(board, session, id))
+    Msg.Dropped(session, id) -> Actor.continue(dropped(board, session, id))
     Msg.PendingList(reply) ->
       Actor.reply(reply, ok(board.pending_notes))
       Actor.continue(board)
@@ -500,6 +504,16 @@ def delivered(board: Board, session: String, id: String) -> Board
   marked.with(pending_notes: marked.pending_notes.select { |n| not (n.session == session and n.id == id) })
 end
 
+## A queued delivery is dropped: its note leaves the queue, but its record stays unnotified, so the next
+## startup tells it again rather than the drop claiming a delivery that never landed.
+def dropped(board: Board, session: String, id: String) -> Board
+  board.with(pending_notes: board.pending_notes.select { |n| not (n.session == session and n.id == id) })
+end
+
+## Whether a refused delivery is worth retrying: only a session too busy (or still loading) to take the note now
+## refuses it for a moment; any other refusal would refuse it forever at the retry cadence.
+def retryable?(kind: String) -> Bool = kind == Protocol.KIND_SESSION_BUSY or kind == Protocol.KIND_SESSION_UNAVAILABLE
+
 def retry_stopped(board: Board) -> Board
   return board.with(retrying: false) if board.pending_notes.empty?
 
@@ -533,7 +547,10 @@ def retry_loop(r: RetryAt) -> Void
     for note in queued
       case retry_note(r, note)
         ok(_) -> _ = Actor.cast(r.at, Msg.Delivered(note.session, note.id), CALL_MS)
-        error(_) -> nil
+        error(e) if retryable?(e.kind) -> nil
+        error(e) ->
+          Logger.warning("dropping the undelivered note of job #{note.id} of #{note.session}: #{e.message}")
+          _ = Actor.cast(r.at, Msg.Dropped(note.session, note.id), CALL_MS)
       end
     end
 
@@ -553,10 +570,20 @@ def retry_note(r: RetryAt, note: PendingNote) -> Result[Void]
   note.notify.call(note.id, note.text)
 end
 
-## Forgets a session's jobs: settles their waiters with an error (a `wait` on a forgotten job fails rather than
-## hanging or reporting an end that never came), kills what runs, removes their files, and only then replies — the
-## reply carries the removal's error when there is one. A session with no jobs folder is already forgotten.
+## Forgets a session's jobs: removes their files, then kills what runs and settles their waiters with an error (a
+## `wait` on a forgotten job fails rather than hanging or reporting an end that never came), and only then
+## replies — the reply carries the removal's error when there is one, and a failed removal leaves the board
+## untouched, so a session kept for it still has its live jobs. A session with no jobs folder is already forgotten.
 def forgotten(board: Board, session: String, reply: Actor.Reply[Result[Void]]) -> Board
+  removed = Path.remove("#{board.dir}/#{session}", CALL_MS)
+  case removed
+    ok(_) -> nil
+    error(e) if e.kind == "io.not_found" -> nil
+    error(e) ->
+      Actor.reply(reply, error(e.message, kind: e.kind))
+      return board
+  end
+
   kept: Map[String, Record] = {}
   for key in board.jobs.keys
     record = board.jobs.get(key).unwrap!
@@ -571,30 +598,14 @@ def forgotten(board: Board, session: String, reply: Actor.Reply[Result[Void]]) -
     end
   end
 
-  removed = Path.remove("#{board.dir}/#{session}", CALL_MS)
-  case removed
-    ok(_) ->
-      Actor.reply(reply, ok())
-      board.with(
-        jobs: kept,
-        totals: without(board.totals, session),
-        counters: without(board.counters, session),
-        awaiting: board.awaiting.select { |r| r.session != session },
-        pending_notes: board.pending_notes.select { |n| n.session != session },
-      )
-    error(e) if e.kind == "io.not_found" ->
-      Actor.reply(reply, ok())
-      board.with(
-        jobs: kept,
-        totals: without(board.totals, session),
-        counters: without(board.counters, session),
-        awaiting: board.awaiting.select { |r| r.session != session },
-        pending_notes: board.pending_notes.select { |n| n.session != session },
-      )
-    error(e) ->
-      Actor.reply(reply, error(e.message, kind: e.kind))
-      board
-  end
+  Actor.reply(reply, ok())
+  board.with(
+    jobs: kept,
+    totals: without(board.totals, session),
+    counters: without(board.counters, session),
+    awaiting: board.awaiting.select { |r| r.session != session },
+    pending_notes: board.pending_notes.select { |n| n.session != session },
+  )
 end
 
 def without(map: Map[String, Int], key: String) -> Map[String, Int]
@@ -1102,7 +1113,11 @@ def evict(board: Board, session: String) -> Board
   awaiting = board.awaiting
   for record in completed.take(excess)
     jobs = without_record(jobs, key_of(session, record.id))
-    if not record.notified and not awaiting.any? { |r| r.session == session and r.id == record.id }
+    if (
+      record.state == "exited" and
+      not record.notified and
+      not awaiting.any? { |r| r.session == session and r.id == record.id }
+    )
       awaiting = awaiting.push(record)
     end
   end
@@ -1171,6 +1186,8 @@ def note_text(id: String, info: Spec.JobInfo, tail: String) -> String
 end
 
 def last_lines(path: String) -> String
+  return "(no output)" if not regular_file?(path)
+
   text = ""
   case File.stat(path, CALL_MS)
     ok(info) ->

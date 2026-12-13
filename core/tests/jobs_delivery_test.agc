@@ -131,7 +131,9 @@ def host_of(calls: Channel[Core.Call]) -> Result[Core.Host]
   call.host.to_result("the call has no host")
 end
 
-# A removal that fails on a deep jobs tree preserves the session and its output, independent of file permissions.
+# A removal that fails on a deep jobs tree preserves the session, independent of file permissions. The failed
+# removal may already have taken the output file (it deletes bottom-up before it fails), so nothing after the
+# failure may assert the file's contents; removing the tree by hand then lets the delete through.
 def test_a_session_whose_jobs_cannot_be_removed_is_not_deleted() -> Result[Void]
   H.using(H.Setup(replies: ["text.sse"], approvals: false)) do |h|
     session = try H.new_session(h)
@@ -149,9 +151,8 @@ def test_a_session_whose_jobs_cannot_be_removed_is_not_deleted() -> Result[Void]
     failed = H.call(h, "DELETE", Protocol.session_path(session), "", H.auth(h))
     try Test.eq((try failed).status, 500)
     try Test.eq((try H.get(h, Protocol.session_path(session))).status, 200)
-    try Test.eq(try File.read_text("#{jobs_dir}/job-1.out"), "kept\n")
     for dir in dirs.reverse()
-      try Path.remove(dir)
+      _ = Path.remove(dir)
     end
 
     try Test.eq((try H.call(h, "DELETE", Protocol.session_path(session), "", H.auth(h))).status, 200)
@@ -166,7 +167,7 @@ def fake_env(name: String) -> Result[String]
   end
 end
 
-def busy_setup(attempts: Channel[Int]) -> Result[BusySetup]
+def busy_setup(attempts: Channel[Int], until: Int, kind: String) -> Result[BusySetup]
   tmp = System.env("TMPDIR").unwrap_or("/tmp")
   base = "#{tmp}/agc-jobs-busy-#{Random.int(0, 999999999)}"
   try Dir.mkdir_private(base)
@@ -191,8 +192,8 @@ def busy_setup(attempts: Channel[Int]) -> Result[BusySetup]
         n = tries.get("wakes").unwrap_or(0) + 1
         tries.put("wakes", n)
         _ = attempts.send(n, 1000)
-        answer: Result[Protocol.MessageAccepted] = error("a turn is running", kind: Protocol.KIND_SESSION_BUSY)
-        if n >= 5
+        answer: Result[Protocol.MessageAccepted] = error("refused", kind: kind)
+        if until > 0 and n >= until
           answer = ok(Protocol.MessageAccepted(turn_id: "test"))
         end
 
@@ -244,7 +245,7 @@ end
 # end proves no sixth attempt came.
 def test_a_refused_delivery_is_retried_until_the_session_frees() -> Result[Void]
   attempts: Channel[Int] = Channel.new(16)
-  s = try busy_setup(attempts)
+  s = try busy_setup(attempts, 5, Protocol.KIND_SESSION_BUSY)
   started = Tools.run(s.ctx, "bash", JSON.parse("{\"command\": \"echo done\", \"background\": true}").unwrap!)
   try Test.assert(not started.is_error, started.text)
 
@@ -257,6 +258,56 @@ def test_a_refused_delivery_is_retried_until_the_session_frees() -> Result[Void]
   sixth: Result[Int] = attempts.recv(300)
   try Test.assert(not sixth.ok?, "the note was delivered more than once")
   busy_done(s)
+end
+
+# A delivery refused for a reason other than busy is dropped, not retried forever: the watcher's three tries
+# and the pending queue's first round are all it gets, and the 300 ms receive at the end proves no further
+# attempt came (a retry round waits at most 100 ms here, so one more attempt would have landed inside it).
+def test_a_delivery_refused_for_good_is_dropped_not_retried_forever() -> Result[Void]
+  attempts: Channel[Int] = Channel.new(16)
+  s = try busy_setup(attempts, 0, Protocol.KIND_SESSION_NOT_FOUND)
+  started = Tools.run(s.ctx, "bash", JSON.parse("{\"command\": \"echo done\", \"background\": true}").unwrap!)
+  try Test.assert(not started.is_error, started.text)
+
+  for expected in 1..4
+    try Test.eq(attempts.recv(5000), ok(expected))
+  end
+
+  fifth: Result[Int] = attempts.recv(300)
+  try Test.assert(not fifth.ok?, "the note kept being retried after a permanent refusal")
+  busy_done(s)
+end
+
+# An ephemeral subagent has no jobs: `bash` with `background: true` and the `job` tool are both refused in its
+# turns, and nothing is started for it. (A retained child's turns keep the server's jobs.)
+def test_an_ephemeral_subagent_has_no_background_jobs() -> Result[Void]
+  calls: Channel[Core.Call] = Channel.new(4)
+  replies = ["spawn.sse", "text.sse", "bg_bash.sse", "text.sse", "job_list.sse", "text.sse"]
+  H.using(H.Setup(replies: replies, registry: some(with_spawn(calls)), approvals: false)) do |h|
+    parent = try H.new_session(h)
+    a = try H.subscribe(h, parent)
+    _ = try H.send(h, parent, "Go.")
+    a = try H.until(a, Protocol.EventKind.TurnFinished)
+    H.close(a)
+    host = try host_of(calls)
+    child = try host.create.call(Core.NewChild())
+
+    _ = try host.send.call(child, "Run it in the background.")
+    c = try H.subscribe(h, child)
+    c = try H.until(c, Protocol.EventKind.TurnFinished)
+    bashed = try H.tool_output(c)
+    H.close(c)
+    try Test.assert(bashed.include?("background jobs are not available in this session"), bashed)
+
+    _ = try host.send.call(child, "List your jobs.")
+    c = try H.subscribe(h, child)
+    c = try H.until(c, Protocol.EventKind.TurnFinished)
+    listed = try H.tool_output(c)
+    H.close(c)
+    try Test.assert(listed.include?("background jobs are not available in this session"), listed)
+    try Test.assert(not File.stat("#{H.sessions(h)}/jobs/#{child}").ok?, "a job started for an ephemeral child")
+    ok()
+  end
 end
 
 # A child's host wake (the job note's path) reaches itself and its parent, and is refused for any other

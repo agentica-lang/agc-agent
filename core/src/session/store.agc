@@ -25,7 +25,7 @@ PROMPT_EXTENSION = ".prompt.json"
 ## A listing looks this far into a file for the first user message: the lines, and the bytes.
 TITLE_LINES = 64
 TITLE_BYTES = 262_144
-CONTENT = ["user", "queued", "messages", "answer", "compaction", "parked", "parked_set"]
+CONTENT = ["user", "queued", "messages", "answer", "compaction", "parked", "parked_set", "pending"]
 MAX_LINE_BYTES = 16_777_216
 MAX_WRITE_BYTES = 1_048_576
 ## A node of the tree has this much of its answer.
@@ -419,14 +419,17 @@ def point(entries: Entries, entry: Optional[Int]) -> Result[Point]
 end
 
 ## A new session file of `header` (0600) with the records of the branch that ends at `leaf`. Waiting wakes stay
-## with the original session: `parked` and `parked_set` records are left out, so the copy starts with none. A copy
-## that fails is removed.
+## with the original session: `parked`, `parked_set` and `pending` records are left out, so the copy starts with
+## none. A copy that fails is removed.
 def copy(file: Ref, dir: String, header: Header, leaf: Int) -> Result[Ref]
   entries = try read_entries(file)
   return error("no entry #{leaf}", kind: Protocol.KIND_INVALID) if not entry?(entries, leaf)
 
   created = try create(file.port, dir, header)
-  kept = branch(entries, leaf).select { |record| record.kind != "parked" and record.kind != "parked_set" }
+  kept = branch(entries, leaf).select do |record|
+    record.kind != "parked" and record.kind != "parked_set" and record.kind != "pending"
+  end
+
   text = kept.map { |record| "#{record.line}\n" }.join("")
   written = copied_content(file, created, text)
   if not written.ok?
@@ -1081,8 +1084,17 @@ def added(saved: Saved, json: JSON.Value) -> Result[Saved]
       )
     "parked" ->
       parked = Parked(text: try field(json, "text"), source: try field(json, "source"))
-      ok(saved.with(parked: saved.parked.push(parked)))
-    "parked_set" -> ok(saved.with(parked: try parked_list_of(json)))
+      ok(
+        saved.with(parked: saved.parked.push(parked), job_receipts: receipts(saved.job_receipts, some(parked.source))),
+      )
+    "parked_set" ->
+      waiting = try parked_list_of(json)
+      known = saved.job_receipts
+      for wake in waiting
+        known = receipts(known, some(wake.source))
+      end
+
+      ok(saved.with(parked: waiting, job_receipts: known))
     "pending" ->
       wake = Parked(text: try field(json, "text"), source: try field(json, "source"))
       ok(saved.with(pending: saved.pending.push(wake), job_receipts: receipts(saved.job_receipts, some(wake.source))))
