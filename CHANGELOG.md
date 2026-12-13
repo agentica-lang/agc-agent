@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- The TUI shows running jobs above the prompt with command previews instead of a footer count, and shows each running subagent's model alongside its profile.
+
 - `/login chatgpt` and `finn login chatgpt` now show a dialog. Press `c` to copy the device code with your configured clipboard, or `Esc` to stop waiting locally.
 
 - In `finn`, `/jobs` lists background jobs in the side panel. Read their output with Enter or kill a running job with Delete then `y`; the footer counts running jobs even when the panel is closed.

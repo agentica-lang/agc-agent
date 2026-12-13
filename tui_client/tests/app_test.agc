@@ -2291,13 +2291,18 @@ def test_running_subagents_line_shows_while_running_and_hides_when_idle() -> Res
   try Test.assert(not rows(model).any? { |row| row.include?("subagent") }, "no running line when 0 children run")
 
   one = App.update(model, App.Msg.AgentsRead(0, ok(Protocol.AgentList(agents: [c1, idle_c1.with(id: "s9")])))).model
-  try Test.assert(rows(one).any? { |row| row == "1 subagent running · s2 coder" }, "one running line: #{rows(one)}")
+  try Test.assert(rows(one).include?("◉ 1 subagent · s2 coder (claude)"), "one running line: #{rows(one)}")
 
   two = App.update(one, App.Msg.AgentsRead(0, ok(Protocol.AgentList(agents: [c1, c2])))).model
   try Test.assert(
-    rows(two).any? { |row| row == "2 subagents running · s2 coder · s3 reviewer" },
+    rows(two).include?("◉ 2 subagents · s2 coder (claude) · s3 reviewer (claude)"),
     "two running line: #{rows(two)}",
   )
+
+  job = Protocol.JobSummary(id: "j1", command: "make\rtest", state: "running", status: "")
+  listed = Protocol.JobList(jobs: [job, job.with(id: "j2", state: "exited")], total: 2)
+  both = two.with(width: 44, screen_width: 44, jobs: State.Jobs(list: some(listed)))
+  try Test.eq(rows(both).drop(3).take(2), ["◉ 1 job · j1 make test", "◉ 2 subagents · s2 coder (claude) · +1 more"])
 
   # StatusTick polls list_agents while running children exist; when none run, the line disappears.
   idle_backend = two.backend.with(list_agents: ->(_id) { ok(Protocol.AgentList(agents: [idle_c1])) })
@@ -2470,7 +2475,8 @@ def test_jobs_panel_reads_and_confirms_a_kill_and_polls_while_closed() -> Result
   killed = run(confirmed.cmds[0])[0]
   try Test.eq(try calls.recv(0), "s1:job-2")
   closed = App.update(confirmed.model, escape()).model
-  try Test.assert(rows(closed).last.include?("1 job running"), rows(closed).last)
+  try Test.assert(rows(closed).include?("◉ 1 job · job-2 build now"), "#{rows(closed)}")
+  try Test.assert(not rows(closed).last.include?("1 job"), rows(closed).last)
   other = closed.with(id: "s2", opened: 2, jobs: State.Jobs())
   try Test.eq(App.update(other, killed).cmds.size, 0)
   try Test.eq(App.update(other, run(poll.cmds[0])[0]).model.jobs.list, none)
@@ -2482,10 +2488,10 @@ def test_jobs_panel_reads_and_confirms_a_kill_and_polls_while_closed() -> Result
   try Test.eq(App.update(tick.model, App.Msg.JobsTick).cmds.size, 0)
   done = App.update(tick.model, run(tick.cmds[0])[0]).model
   late = App.update(done, run(poll.cmds[0])[0]).model
-  Test.assert(not rows(late).last.include?("job running"), rows(late).last)
+  Test.assert(not rows(late).any? { |row| row.include?("◉ 1 job") }, "#{rows(late)}")
 end
 
-# A poll that fails keeps the last list: the footer still counts its running job and the panel shows the failure over
+# A poll that fails keeps the last list: the activity row stays visible and the panel shows the failure over
 # the rows it read last. With no job and no panel the list waits on the status heartbeat instead of a poll of its own.
 def test_a_failed_jobs_poll_keeps_the_last_list_and_its_count() -> Result[Void]
   job = Protocol.JobSummary(id: "job-1", command: "make", state: "running", status: "")
@@ -2504,7 +2510,7 @@ def test_a_failed_jobs_poll_keeps_the_last_list_and_its_count() -> Result[Void]
   shown = rows(failed).join(" ")
   try Test.assert(shown.include?("error: connection lost"), shown)
   try Test.assert(shown.include?("job-1 running"), shown)
-  try Test.assert(rows(failed).last.include?("1 job running"), rows(failed).last)
+  try Test.assert(rows(failed).include?("◉ 1 job · job-1 make"), "#{rows(failed)}")
 
   healed = App.update(failed.with(backend: backend), App.Msg.JobsTick)
   read = App.update(healed.model, run(healed.cmds[0])[0]).model
