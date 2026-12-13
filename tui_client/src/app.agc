@@ -195,7 +195,12 @@ end
 ## The mouse off when the config of the server says so, and the clipboard it asks for.
 def configured(app: State.Model) -> State.Model
   wanted = app.backend.display.call()
-  set = Commands.with_keys(app, wanted.keys).with(clipboard: wanted.clipboard, statusline: wanted.statusline)
+  set = Commands.with_keys(app, wanted.keys).with(
+    clipboard: wanted.clipboard,
+    clipboard_known: wanted.clipboard_known,
+    statusline: wanted.statusline,
+  )
+
   set = Status.tick(set)
   for warning in set.keys.warnings
     set = State.noted(set, warning)
@@ -238,6 +243,12 @@ end
 
 def update(model: State.Model, msg: State.Msg) -> TUI.Step[State.Model, State.Msg]
   app = Sides.fit(handled(model.with(now: Time.monotonic_ms, clock_s: Time.now_ms / 1000), msg))
+  if model.device_serial != app.device_serial or app.exit.some? or app.failure.some?
+    for pending in State.option_list(model.copying_code)
+      pending.close
+    end
+  end
+
   if app.serving != model.serving or app.opened != model.opened
     app = Status.tick(app.with(status_segments: [], reading_status: false, status_gone: false))
   end

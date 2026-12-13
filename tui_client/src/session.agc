@@ -167,6 +167,7 @@ def fresh(app: State.Model) -> State.Model
     custom_dir: app.custom_dir,
     host: app.host,
     clipboard: app.clipboard,
+    clipboard_known: app.clipboard_known,
     statusline: app.statusline,
     run: app.run,
   )

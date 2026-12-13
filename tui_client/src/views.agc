@@ -29,23 +29,28 @@ def device_dialog(app: State.Model, device: Protocol.DeviceLogin, behind: TUI.No
   width = [Side.popup_width(app.screen_width), 52].min.unwrap!
   inner = [width - 2, 1].max.unwrap!
   room = [app.height - 3, 0].max.unwrap!
-  head = "Code: #{Client.printable(device.user_code)}\n#{Client.printable(device.url)}"
-  keys = [Layout.Key(label: "c Copy code"), Layout.Key(label: "Esc cancel")]
-  note = app.device_copy.unwrap_or("Copying…")
+  code = Client.printable(device.user_code)
+  url = Client.printable(device.url)
+  keys = "c Copy code · Esc stop waiting"
+  note = app.device_copy
   if note == ""
     note = "Waiting for authorization (#{device.expires_in / 60} min limit)"
   end
 
-  rows = Layout.fit(
-    head,
-    keys,
-    ->(left: Int) { Transcript.wrap(note, inner).take(left).map { |line| Layout.Row(text: line) } },
-    inner,
-    room,
-  )
+  title = " #{app.device_for} login"
+  lines = ["Code: #{code}", url, note, keys]
+  if app.height < 7
+    title = " #{code} · #{keys}"
+    lines = [url, note]
+  end
 
-  body = rows.map { |row| Screen.panel_row(row, app.theme.panel) }
-  box = Components.modal(" #{app.device_for} login", body, width, app.theme)
+  rows = lines.flat_map { |line| Transcript.wrap(line, inner) }
+  if rows.size > room or Transcript.wrap(title, inner).size > 1
+    return TUI.line([TUI.span("Resize terminal for login · Esc stop waiting", app.theme.panel.head)])
+  end
+
+  body = rows.map { |line| TUI.line([TUI.span(line, app.theme.panel.text)]) }
+  box = Components.modal(title, body, width, app.theme)
   Screen.overlaid(behind, box, width, rows.size + 3, app.screen_width, app.height)
 end
 

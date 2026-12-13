@@ -48,6 +48,8 @@ end
 struct Display
   mouse: Bool
   clipboard: Protocol.ClipboardSetting
+  ## Sensitive copies must distinguish an explicit auto setting from the fallback.
+  clipboard_known: Bool = true
   keys: Optional[List[Protocol.KeySetting]] = none
   statusline: Optional[Protocol.StatusLine] = none
 end
@@ -76,6 +78,7 @@ def display(server: Server) -> Display
       Display(
         mouse: status.mouse.unwrap_or(true),
         clipboard: status.clipboard.unwrap_or(Protocol.ClipboardSetting()),
+        clipboard_known: status.clipboard.some?,
         keys: status.keys,
         statusline: status.statusline,
       )
@@ -84,7 +87,7 @@ def display(server: Server) -> Display
 end
 
 ## The display of a server that says nothing.
-def unset() -> Display = Display(mouse: true, clipboard: Protocol.ClipboardSetting())
+def unset() -> Display = Display(mouse: true, clipboard: Protocol.ClipboardSetting(), clipboard_known: false)
 
 ## The last `lines` lines of the server log, and the warnings it logged since it started.
 def server_log(server: Server, lines: Int) -> Result[Protocol.ServerLog]

@@ -11,7 +11,9 @@ import State from "state"
 
 ## `finn login`: the login picker on its own, until a login ends or it is closed.
 def login_only(model: State.Model, provider: Optional[String]) -> Result[State.Model]
-  app = State.effect(model.with(login_only: true), State.listen(model.signals))
+  display = model.backend.display.call()
+  only = model.with(login_only: true, clipboard: display.clipboard, clipboard_known: display.clipboard_known)
+  app = State.effect(only, State.listen(model.signals))
   list = try app.backend.list_logins.call()
   for name in State.option_list(provider)
     return ok(named_login(app, list.providers, name))
@@ -79,9 +81,12 @@ end
 def on_device_key(app: State.Model, event: TUI.Event) -> State.Model
   case event
     TUI.Event.Key(TUI.Key.Escape, _) ->
-      stopped = app.with(device: none, device_serial: app.device_serial + 1, device_copy: none)
-      login_cancelled(State.noted(stopped, "the login of #{app.device_for} is cancelled"))
-    TUI.Event.Char("c", mods) if not mods.ctrl and not mods.alt and app.device_copy.some? -> copy_code(app)
+      stopped = device_stopped(app)
+      note = "stopped waiting for #{app.device_for}; the server may still finish signing in"
+      return stopped.with(exit: some(0), line: some("finn: #{note}")) if app.login_only
+
+      login_closed(State.noted(stopped, note))
+    TUI.Event.Char("c", mods) if not mods.ctrl and not mods.alt and app.copying_code.none? -> copy_code(app)
     _ -> app
   end
 end
@@ -89,7 +94,7 @@ end
 def device_copied(app: State.Model, serial: Int, note: String) -> State.Model
   return app if app.device.none? or serial != app.device_serial
 
-  app.with(device_copy: some(note))
+  app.with(device_copy: note, copying_code: none)
 end
 
 ## The device login started: the user opens its URL and types its code, while the server waits; the app asks where
@@ -99,7 +104,7 @@ def device_started(app: State.Model, name: String, serial: Int, result: Result[P
 
   case result
     ok(device) ->
-      shown = app.with(device: some(device), device_for: name, device_copy: some(""))
+      shown = app.with(device: some(device), device_for: name, device_copy: "")
       State.effect(shown, poll(app, name, serial))
     error(e) -> ended(State.noted(app, "error: #{e.message}"), false)
   end
@@ -109,7 +114,7 @@ def device_polled(app: State.Model, name: String, serial: Int, result: Result[Pr
   return app if serial != app.device_serial or app.device.none?
 
   code = app.device.unwrap!.user_code
-  stopped = app.with(device: none, device_serial: serial + 1, device_copy: none)
+  stopped = device_stopped(app)
   case result
     ok(state) if state.state == Protocol.DEVICE_WAITING -> State.effect(app, poll(app, name, serial))
     ok(state) if state.state == Protocol.DEVICE_DONE ->
@@ -282,26 +287,36 @@ def named_login(app: State.Model, logins: List[Protocol.LoginStatus], name: Stri
   asking(app, name)
 end
 
+def device_stopped(app: State.Model) -> State.Model
+  app.with(device: none, device_serial: app.device_serial + 1, device_copy: "", copying_code: none)
+end
+
 # Neither the code nor a program's output belongs in the transcript or the reply.
 def copy_code(app: State.Model) -> State.Model
+  return app.with(device_copy: "Copy unavailable; enter the code manually") if not app.clipboard_known
+
   code = app.device.unwrap!.user_code
   serial = app.device_serial
   run = app.run
   case Clipboard.choose(app.clipboard, app.host)
     none ->
       app.write.call(Tty.osc52(code))
-      app.with(device_copy: some("Sent to terminal (OSC 52); copy unconfirmed"))
+      app.with(device_copy: "Sent to terminal (OSC 52); copy unconfirmed")
     some(method) ->
+      pending: Channel[Bool] = Channel.new(1)
       State.effect(
-        app.with(device_copy: none),
+        app.with(copying_code: some(pending), device_copy: "Copying…"),
         TUI.Cmd.Run(
           -> {
+            # Once the provider starts, the clipboard write cannot be recalled.
+            return State.Msg.DeviceCopied(serial, "") if pending.closed?
+
             result = run.call(method.argv, Clipboard.input(method, code))
             checked = Clipboard.checked(run, method, result)
             note = case result
               error(_) -> "Copy failed; enter the code manually"
-              ok(_) if Clipboard.buffer_only?(method, checked) -> "tmux buffer only; enter the code manually"
-              ok(_) if method.name == "tmux" and checked == Clipboard.UNKNOWN -> "tmux buffer set; copy unconfirmed"
+              ok(_) if Clipboard.buffer_only?(method, checked) -> "tmux buffer only; copy unconfirmed"
+              ok(_) if method.name == "tmux" -> "tmux buffer set; copy unconfirmed"
               ok(_) -> "Code copied"
             end
 

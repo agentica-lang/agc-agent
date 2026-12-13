@@ -135,7 +135,7 @@ def test_device_copy_over_osc52_is_unconfirmed() -> Result[Void]
   shown = App.update(rig.model, App.Msg.DeviceStarted("chatgpt", rig.model.device_serial, ok(device))).model
   sent = App.update(shown, App.Msg.Key(TUI.Event.Char("c", TUI.Mods()))).model
   try Test.eq(rig.written.recv(0), ok(Tty.osc52(device.user_code)))
-  try Test.eq(sent.device_copy, some("Sent to terminal (OSC 52); copy unconfirmed"))
+  try Test.eq(sent.device_copy, "Sent to terminal (OSC 52); copy unconfirmed")
   Test.eq(sent.entries, shown.entries)
 end
 
