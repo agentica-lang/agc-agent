@@ -506,6 +506,8 @@ struct TimingRig
   rig: Immediate
   stops: Channel[String]
   running: ATS[String, String]
+  ## The turn each steer queued into.
+  steers: Channel[String]
 end
 
 def child_session(seen: H.Seen) -> Optional[String]
@@ -691,7 +693,13 @@ def rig_on(
     wakes,
     names,
     locks,
-    Agents.Saving(port: none, wanted: ATS.new(), timers: ATS.new(), steered: some(ATS.new())),
+    Agents.Saving(
+      port: none,
+      wanted: ATS.new(),
+      timers: ATS.new(),
+      steered: some(ATS.new()),
+      claimed: some(ATS.new()),
+    ),
   )
 
   ctx = Spec.Context(
@@ -1129,17 +1137,40 @@ def test_a_later_turn_without_a_steer_takes_no_wake() -> Result[Void]
   Test.assert(setup.rig.turns.keys().empty?, "a turn is left behind")
 end
 
-# A steer into a turn whose wake is already claimed (a timeout or a stop is ending it) is refused, so that turn
-# wakes once, with the answer its claim delivers.
+# A steer into a turn whose wake this session already claimed (its timeout fired; here the stop failed, so the turn
+# still runs) is refused and sends nothing, so that turn wakes once, with the answer its claim delivered.
 def test_a_steer_into_a_claimed_turn_is_refused() -> Result[Void]
-  setup = timing_rig(0)
+  setup = timing_rig(100)
+  setup.running.put(FAIL_STOP, "yes")
   try Test.eq(try setup.rig.tools[0].run.call(setup.rig.ctx, try start_input()), "child-1")
-  setup.rig.turns.delete("child-1")
-  setup.rig.wakes.delete("child-1")
+  woke = try setup.rig.woken.recv(5000)
+  try Test.assert(woke.text.include?("the stop failed"), "no timeout wake: #{woke.text}")
   sent = setup.rig.tools[1].run.call(setup.rig.ctx, try send_input())
   try Test.assert(sent.message.include?("is ending"), "a steer into a claimed turn was taken: #{sent}")
+  try Test.assert(not setup.steers.recv(0).ok?, "the refused steer sent its text")
+  setup.running.delete(FAIL_STOP)
   fire_now(setup.rig.handlers, "child-1", "turn-1")
   try Test.assert(not setup.rig.woken.recv(0).ok?, "the claimed turn woke again")
+  Test.assert(setup.rig.wakes.keys().empty?, "a wake is left behind")
+end
+
+# A steer into a running turn that this session owes no wake for (a job's note started it after the last answer) is
+# taken: the turn is tracked as main tracked it, with its wake owed, and its finish wakes the parent once.
+def test_review_steer_into_an_unowed_running_turn() -> Result[Void]
+  setup = timing_rig(0)
+  setup.rig.names.put("child-1", "build")
+  try Test.eq(try setup.rig.tools[0].run.call(setup.rig.ctx, try start_input()), "child-1")
+  setup.running.put("child-1", "")
+  fire_now(setup.rig.handlers, "child-1", "turn-1")
+  _ = try setup.rig.woken.recv(5000)
+  setup.running.put("child-1", "turn-9")
+  try Test.eq(try setup.rig.tools[1].run.call(setup.rig.ctx, try send_input()), "child-1")
+  try Test.eq(try setup.steers.recv(0), "turn-9")
+  try Test.eq(setup.rig.turns.get("child-1").unwrap_or(""), "turn-9")
+  setup.running.put("child-1", "")
+  fire_now(setup.rig.handlers, "child-1", "turn-9")
+  woke = try setup.rig.woken.recv(5000)
+  try Test.assert(woke.text.include?("build (local/m): end_turn"), "turn-9 did not wake: #{woke.text}")
   try Test.assert(setup.rig.turns.keys().empty?, "a turn is left behind")
   Test.assert(setup.rig.wakes.keys().empty?, "a wake is left behind")
 end
@@ -1180,8 +1211,9 @@ def timing_rig(timeout_ms: Int) -> TimingRig
   woken: Channel[Woke] = Channel.new(4)
   stops: Channel[String] = Channel.new(4)
   running: ATS[String, String] = ATS.new()
-  rig = rig_on(handlers, woken, timing_host(handlers, woken, stops, running), timeout_ms)
-  TimingRig(rig: rig, stops: stops, running: running)
+  steers: Channel[String] = Channel.new(8)
+  rig = rig_on(handlers, woken, timing_host(handlers, woken, stops, running, steers), timeout_ms)
+  TimingRig(rig: rig, stops: stops, running: running, steers: steers)
 end
 
 # `child-0` always runs; `child-1` runs `turn-1` until the first look at it, which its turn ends right after. A send
@@ -1240,6 +1272,7 @@ def timing_host(
   woken: Channel[Woke],
   stops: Channel[String],
   running: ATS[String, String],
+  steers: Channel[String],
 ) -> Spec.Host
   sent: ATS[String, Int] = ATS.new()
   stop = ->(id: String, turn: String) {
@@ -1275,10 +1308,11 @@ def timing_host(
       ok(Protocol.MessageAccepted(turn_id: "wake-turn"))
     },
     steer: some(
-      ->(id: String, _text: String) {
+      ->(id: String, _text: String, expected: String) {
         busy = running.get(id).unwrap_or("")
-        return ok(Protocol.MessageAccepted(turn_id: "")) if busy.empty?
+        return ok(Protocol.MessageAccepted(turn_id: "")) if busy.empty? or busy != expected
 
+        _ = steers.send(busy, 0)
         ok(Protocol.MessageAccepted(turn_id: busy, message_id: some("#{busy}.1")))
       },
     ),

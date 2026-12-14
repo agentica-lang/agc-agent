@@ -1130,6 +1130,7 @@ def open_session(
   wanted: ATS[String, Bool] = ATS.new()
   timers: ATS[String, Address[Bool]] = ATS.new()
   steered: ATS[String, String] = ATS.new()
+  claimed: ATS[String, String] = ATS.new()
 
   header = Store.Header(
     id: new_id(registry.sessions.size),
@@ -1154,9 +1155,15 @@ def open_session(
   end
 
   file = try Store.create(port, folder(options), header)
-  saving = Agents.Saving(port: none, wanted: wanted, timers: timers, steered: some(steered))
+  saving = Agents.Saving(port: none, wanted: wanted, timers: timers, steered: some(steered), claimed: some(claimed))
   if parent.none?
-    saving = Agents.Saving(port: some(Store.artifacts(file)), wanted: wanted, timers: timers, steered: some(steered))
+    saving = Agents.Saving(
+      port: some(Store.artifacts(file)),
+      wanted: wanted,
+      timers: timers,
+      steered: some(steered),
+      claimed: some(claimed),
+    )
   end
 
   context = context.with(
@@ -1242,13 +1249,15 @@ def read(options: Config.Options, listed: Entry, at: Address[Msg]) -> Result[Loa
   wanted: ATS[String, Bool] = ATS.new()
   timers: ATS[String, Address[Bool]] = ATS.new()
   steered: ATS[String, String] = ATS.new()
-  saving = Agents.Saving(port: none, wanted: wanted, timers: timers, steered: some(steered))
+  claimed: ATS[String, String] = ATS.new()
+  saving = Agents.Saving(port: none, wanted: wanted, timers: timers, steered: some(steered), claimed: some(claimed))
   if saved.header.parent.none?
     saving = Agents.Saving(
       port: some(Store.artifacts(listed.file)),
       wanted: wanted,
       timers: timers,
       steered: some(steered),
+      claimed: some(claimed),
     )
   end
 
@@ -1998,7 +2007,9 @@ def host_of(at: Address[Msg], options: Config.Options, header: Store.Header) -> 
     create: ->(child: Extensions.NewChild) { child_created(at, options, header, child) },
     send: ->(id: String, text: String) { host_send(reach, id, text) },
     steer: some(
-      ->(id: String, text: String) { kept_by(reach, id, SessionActor.steer(try admitted_child(reach, id), text)) },
+      ->(id: String, text: String, expected: String) {
+        kept_by(reach, id, SessionActor.steer(try admitted_child(reach, id), text, expected))
+      },
     ),
     stop: ->(id: String) { host_stop(reach, id, none) },
     stop_turn: some(->(id: String, turn: String) { host_stop(reach, id, some(turn)) }),
@@ -2146,7 +2157,7 @@ def admitted_child(reach: Reach, id: String) -> Result[Address[SessionActor.Msg]
 end
 
 # What a send or steer to the child `id` answered; one that reached a turn of it keeps the child for the detached
-# work that sent it, so a refused or failed one, or a steer that found no turn, keeps nothing.
+# work that sent it, so a refused or failed one, or a steer the child refused, keeps nothing.
 def kept_by(reach: Reach, id: String, sent: Result[Protocol.MessageAccepted]) -> Result[Protocol.MessageAccepted]
   accepted = try sent
   if not accepted.turn_id.empty?

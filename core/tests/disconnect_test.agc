@@ -126,7 +126,18 @@ end
 # turn right after its call, so the wake finds it idle once the sweep stops the child's held turn.
 def test_a_completion_past_the_disconnect_grace_parks_instead_of_starting_a_turn() -> Result[Void]
   replies = ["agent_one.sse", "text.sse@hold", "text.sse"]
-  setup = H.Setup(replies: replies, approvals: false, disconnect_grace_ms: GRACE_MS, max_rounds: some(1))
+  queued: Channel[Core.Seen] = Channel.new(8)
+  registry = Core.registry()
+    |> Core.on(Core.Event.Seen(["message_queued"], ->(seen: Core.Seen) { _ = queued.send(seen, 0) }))
+
+  setup = H.Setup(
+    replies: replies,
+    registry: some(registry),
+    approvals: false,
+    disconnect_grace_ms: GRACE_MS,
+    max_rounds: some(1),
+  )
+
   H.using(setup) do |h|
     parent = try H.new_session(h)
     a = try H.subscribe(h, parent)
@@ -142,7 +153,7 @@ def test_a_completion_past_the_disconnect_grace_parks_instead_of_starting_a_turn
     c = try H.until(c, Protocol.EventKind.TurnFinished)
     H.close(c)
     try Test.eq(H.stop_reason(c), "cancelled")
-    _ = try parked(h, parent, "cancelled")
+    _ = try parked(queued, parent, "cancelled")
     try Test.eq((try H.session(h, parent)).turn_id, none)
     # The next user message takes the parked wake, so the answer is kept for whoever sends again.
     b = try H.subscribe(h, parent)
@@ -175,7 +186,7 @@ def test_an_extension_wake_past_the_grace_starts_a_turn() -> Result[Void]
     host = try host_of_after(h, parent, calls)
     _ = try H.next_request(h)
     child = try host.create.call(Core.NewChild())
-    steered = try (try host.steer.to_result("no steer")).call(child, "Steer.")
+    steered = try (try host.steer.to_result("no steer")).call(child, "Steer.", "turn-1")
     try Test.eq(steered.turn_id, "")
     try Test.eq((try H.session(h, child)).turn_id, none)
     Task.sleep(PAST_MS)
@@ -303,18 +314,16 @@ struct Tools
   send: Spec.Tool
 end
 
-# The parent's session file once it holds a `parked` record naming `needle`: a parked wake is saved there, never in
-# the history, so no event says that it arrived.
-def parked(h: H.Harness, parent: String, needle: String) -> Result[String]
-  text = ""
-  for _i in 1..100
-    text = try File.read_text(H.session_file(h, parent))
-    return ok(text) if text.include?("\"parked\"") and text.include?(needle)
-
-    Task.sleep(50)
+# The parked wake of `parent` that names `needle`: a parked wake is queued with no turn (an empty `turn_id`), which an
+# observer sees without attaching a client.
+def parked(queued: Channel[Core.Seen], parent: String, needle: String) -> Result[String]
+  while true
+    seen = try queued.recv(5000)
+    text = JSON.encode(seen.data)
+    return ok(text) if seen.session == parent and text.include?("\"turn_id\":\"\"") and text.include?(needle)
   end
 
-  error("no parked record names #{needle}: #{text}")
+  error("no parked wake names #{needle}")
 end
 
 def retained_tools() -> Tools

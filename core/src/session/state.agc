@@ -145,7 +145,7 @@ enum Msg
   Send(String, Bool, Actor.Reply[Result[Protocol.MessageAccepted]])
   ## A message for the running turn only: it queues as `Send` does while a turn runs, and is dropped with an empty
   ## `turn_id` when none does, so it never starts a turn.
-  Steer(String, Actor.Reply[Result[Protocol.MessageAccepted]])
+  Steer(String, String, Actor.Reply[Result[Protocol.MessageAccepted]])
   ## A wake: `text` from `source` (`child:ID` for a child's answer, `extension` otherwise). It starts a turn like a
   ## user's message does, unless the stop window is open or the cap is reached, when it parks for the next one.
   Wake(String, String, Actor.Reply[Result[Protocol.MessageAccepted]])

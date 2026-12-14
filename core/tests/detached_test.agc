@@ -139,6 +139,38 @@ def test_a_refused_send_of_detached_work_keeps_no_child() -> Result[Void]
   end
 end
 
+# A steer that the child refuses (its running turn is not the one the steer names) queues nothing and keeps no child
+# for the detached work that sent it, so the child's turn is stopped past the grace like any other.
+def test_a_refused_steer_keeps_no_child() -> Result[Void]
+  calls: Channel[Core.Call] = Channel.new(4)
+  gate: Channel[Bool] = Channel.new(2)
+  _ = gate.send(true, 0)
+  replies = ["spawn.sse", "spawn.sse", "text.sse@hold"]
+  H.using(setup_of(replies, Core.registry() |> Core.add_tool(spawn_tool(calls, some(gate))))) do |h|
+    parent = try H.new_session(h)
+    host = try host_of_after(h, parent, calls)
+    _ = try H.next_request(h)
+    # The detached turn waits in its `spawn` call while the child runs.
+    _ = try H.send_detached(h, parent, "Work.")
+    _ = try H.next_request(h)
+    _ = try calls.recv(5000)
+    child = try host.create.call(Core.NewChild())
+    _ = try H.send(h, child, "Go.")
+    _ = try H.next_request(h)
+    refused = try (try host.steer.to_result("no steer")).call(child, "Steer.", "an-earlier-turn")
+    try Test.eq(refused.turn_id, "")
+    _ = gate.send(true, 0)
+    _ = try H.idle(h, parent)
+    a = try H.subscribe(h, parent)
+    c = try H.subscribe(h, child)
+    H.close(a)
+    c = try H.until(c, Protocol.EventKind.TurnFinished)
+    H.close(c)
+    H.release(h)
+    Test.eq(H.stop_reason(c), "cancelled")
+  end
+end
+
 # A wake from a kept child's own extension is not its answer: the child stays kept past the grace, and only its
 # answer lets it go. The sleeps wait out the grace.
 def test_only_the_answer_of_a_kept_child_lets_it_go() -> Result[Void]

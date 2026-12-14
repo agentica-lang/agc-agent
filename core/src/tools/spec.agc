@@ -44,9 +44,10 @@ end
 struct Host
   create: Fn[NewChild, Result[String]]
   send: Fn[String, String, Result[Protocol.MessageAccepted]]
-  ## Queues a message into the running turn of a child, as `send` does, and never starts one: an empty `turn_id` when
-  ## no turn runs, and then nothing was sent. None takes every child as idle.
-  steer: Optional[Fn[String, String, Result[Protocol.MessageAccepted]]] = none
+  ## Queues a message into the running turn of a child (id, text, the turn expected), as `send` does, and never starts
+  ## one: an empty `turn_id` when the expected turn no longer runs, and then nothing was sent. None takes every child
+  ## as idle.
+  steer: Optional[Fn[String, String, String, Result[Protocol.MessageAccepted]]] = none
   stop: Fn[String, Result[Bool]]
   ## Stops a child's turn only while it is that turn: `false` when it is over. None stops through `stop`.
   stop_turn: Optional[Fn[String, String, Result[Bool]]] = none

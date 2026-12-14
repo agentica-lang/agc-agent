@@ -98,11 +98,11 @@ def send(address: Address[Session.Msg], text: String, detached: Bool = false) ->
   ok(try try sent)
 end
 
-## Queues the message into the running turn, as `send` does; an empty `turn_id` when no turn runs, and then nothing
-## was sent, so it never starts a turn.
-def steer(address: Address[Session.Msg], text: String) -> Result[Protocol.MessageAccepted]
+## Queues the message into the running turn while it is `expected`, as `send` does; otherwise an empty `turn_id`,
+## and then nothing was sent, so it never starts a turn.
+def steer(address: Address[Session.Msg], text: String, expected: String) -> Result[Protocol.MessageAccepted]
   sent: Result[Result[Protocol.MessageAccepted]] = Actor.call(address, Session.CALL_MS) do |reply|
-    Session.Msg.Steer(text, reply)
+    Session.Msg.Steer(text, expected, reply)
   end
 
   ok(try try sent)
@@ -348,10 +348,10 @@ def handle(state: Session.State, msg: Session.Msg) -> Actor.Step[Session.State]
     Session.Msg.Subscribe(last, reply) -> Actor.continue(Stream.attach(state, last, reply))
     Session.Msg.Send(text, detached, reply) ->
       Actor.continue(Turn.start_turn(state, text, some(reply), detached: detached))
-    Session.Msg.Steer(_, reply) if state.turn.none? ->
+    Session.Msg.Steer(_, expected, reply) if state.turn.map { |turn| turn.id } != some(expected) ->
       Actor.reply(reply, ok(Protocol.MessageAccepted(turn_id: "")))
       Actor.continue(state)
-    Session.Msg.Steer(text, reply) -> Actor.continue(Turn.start_turn(state, text, some(reply)))
+    Session.Msg.Steer(text, _, reply) -> Actor.continue(Turn.start_turn(state, text, some(reply)))
     Session.Msg.Wake(text, source, reply) -> Actor.continue(Turn.wake(state, text, source, reply))
     Session.Msg.ChildAnswer(child, text, reply) ->
       Actor.continue(Turn.wake(state, text, "child:#{child}", reply, answered: true))
