@@ -67,8 +67,8 @@ end
 def child_label(id: String) -> String = "child #{id}"
 
 ## Who sent a wake or a queued message with `source` (`child:ID` for a child's answer, `extension` otherwise), as
-## both clients name it. An async child's answer wakes with `extension`: the clients name the source they are given
-## and never guess a child from the wake's text.
+## both clients name it. An async child's answer wakes with its `child:ID`: the clients name the source they are
+## given and never guess a child from the wake's text.
 def wake_label(source: String) -> String
   return child_label(source.slice(6, source.length - 6)) if source.start_with?("child:")
 

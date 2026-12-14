@@ -49,12 +49,12 @@ def wake(
     return park(woken, text, source, reply)
   end
 
-  # Past the disconnect grace no client is there to read a new turn: the wake parks, durable, and the next user
+  # Past the disconnect grace no client is there to read a subagent's answer: it parks, durable, and the next user
   # message takes it. A wake that finds the turn running still joins it (the running turn is the one the rule lets
-  # continue), and the sweep's own `cancelled` wakes land here with the parent idle. Presence is pruned first, since
-  # no event may have come since the last client left.
+  # continue), and the sweep's own `cancelled` wakes land here with the parent idle. Job notes and extension wakes
+  # start their turn as ever. Presence is pruned first, since no event may have come since the last client left.
   pruned = Stream.prune(woken)
-  return park(pruned, text, source, reply) if not kept and Stream.beyond_grace(pruned)
+  return park(pruned, text, source, reply) if child.some? and not kept and Stream.beyond_grace(pruned)
 
   start_turn(pruned, text, some(reply), some(source), detached: kept)
 end

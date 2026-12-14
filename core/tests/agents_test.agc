@@ -90,8 +90,8 @@ def test_agent_answers_with_the_ids_and_the_answer_wakes_the_parent() -> Result[
     a = try H.until(a, Protocol.EventKind.TurnFinished)
     b = try H.until(a, Protocol.EventKind.TurnFinished)
     H.close(b)
-    try Test.eq(started_source(b), "extension")
     child = try child_from_file(h, parent)
+    try Test.eq(started_source(b), "child:#{child}")
     try Test.eq((try H.get(h, Protocol.session_path(child))).status, 200)
     texts = (try H.session(h, parent)).history.map { |m| m.text }
     try Test.assert(texts.any? { |t| t.include?(ANSWER) }, "the wake carried no answer")

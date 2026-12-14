@@ -1224,7 +1224,7 @@ def moved_on(
 end
 
 # The wake of an answer: the answer the child's snapshot holds now, under its headed line; a child gone since is no
-# wake. The wake comes from the extension, since only a child's own handle wakes as the child. A send that
+# wake. The wake names the child (`child:ID`), so the disconnect rule knows a subagent's answer. A send that
 # reconciles an already-ended turn wakes with `ended` for the reason the deferred finish carried. The deliverable
 # flag is consumed up front: `take_wake` claimed this turn, so no newer flag for this child can exist at this point.
 def wake_now(
@@ -1264,7 +1264,10 @@ def wake_now(
 
     text = "#{text}\n[#{tag} #{child}]"
 
-    _ = host.send.call(own, text)
+    _ = case host.wake
+      some(wake) -> wake.call(own, text, "child:#{child}")
+      none -> host.send.call(own, text)
+    end
   end
 end
 
