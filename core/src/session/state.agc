@@ -141,13 +141,17 @@ end
 enum Msg
   Snapshot(Actor.Reply[Protocol.Session])
   Subscribe(Optional[Int], Actor.Reply[Channel[Bytes]])
-  Send(String, Actor.Reply[Result[Protocol.MessageAccepted]])
+  ## A user's message: `Bool` marks it as detached work (`detach` of the request).
+  Send(String, Bool, Actor.Reply[Result[Protocol.MessageAccepted]])
   ## A message for the running turn only: it queues as `Send` does while a turn runs, and is dropped with an empty
   ## `turn_id` when none does, so it never starts a turn.
   Steer(String, Actor.Reply[Result[Protocol.MessageAccepted]])
   ## A wake: `text` from `source` (`child:ID` for a child's answer, `extension` otherwise). It starts a turn like a
   ## user's message does, unless the stop window is open or the cap is reached, when it parks for the next one.
   Wake(String, String, Actor.Reply[Result[Protocol.MessageAccepted]])
+  ## The answer of the child `String` (its id, then the text): a wake from `child:ID` that lets a child kept by
+  ## detached work go.
+  ChildAnswer(String, String, Actor.Reply[Result[Protocol.MessageAccepted]])
   ## Gives the events of `names` to `handler` until the session stops; watching the same names again keeps the first.
   Watch(List[String], Fn[Extensions.Seen, Void], Actor.Reply[Bool])
   Answer(String, Protocol.Decision, Actor.Reply[Result[Void]])
@@ -170,8 +174,11 @@ enum Msg
   ## Whether the session is past the disconnect grace: it had a client, lost the last one past
   ## `disconnect_grace_ms` ago, and no detached turn runs; for a child id, also that detached work did not start it.
   BeyondGrace(Optional[String], Actor.Reply[Bool])
-  ## A child that the running turn started or sent to: kept past the disconnect grace when that turn is detached work.
+  ## A child that the running turn's send or steer reached: kept past the disconnect grace when that turn is
+  ## detached work.
   DetachedChild(String, Actor.Reply[Bool])
+  ## A child deleted since: detached work keeps it no longer.
+  ChildGone(String)
   Ask(String, Agent.Ask, Channel[Protocol.Decision])
   Expire(String)
   Commit(String, List[LLM.Message], List[String], List[Agent.Queued])
@@ -243,8 +250,8 @@ struct Unread
   id: String
   text: String
   source: Optional[String] = none
-  ## Whether it arrived while no client was attached, so the turn it starts is detached work the disconnect rule
-  ## leaves alone.
+  ## Whether it is detached work (sent with `detach`, or a kept child's answer), so the turn it starts is one the
+  ## disconnect rule leaves alone.
   detached: Bool = false
 end
 
@@ -296,12 +303,12 @@ struct State
   ## Whether a client (an SSE subscriber, never an internal observer) attached at least once since the load: the
   ## disconnect rule never fires for a session that never had one.
   ever_attached: Bool = false
-  ## The turn a user message started or queued into while no client was attached (the shape of detached work:
-  ## `finn -p --detach` sends without reading events): its id, cleared when that turn ends. While it runs, the
-  ## disconnect rule leaves this session's subagent turns alone.
+  ## The turn a user message sent with `detach` (`finn -p --detach`, which reads no events) started or queued
+  ## into: its id, cleared when that turn ends. While it runs, the disconnect rule leaves this session's subagent
+  ## turns alone.
   detached_turn: Optional[String] = none
-  ## The children that detached work started or sent to, until their next answer wakes this session: the disconnect
-  ## rule leaves their turns and wakes alone, and that wake's turn is detached work too.
+  ## The children that detached work sent to, until their answer wakes this session: the disconnect rule leaves
+  ## their turns and wakes alone, and that answer's turn is detached work too.
   detached_children: List[String] = []
   ## Why the last write to the file failed; none once one works. The next write starts on a new line, since the failed
   ## one may have left part of its line.

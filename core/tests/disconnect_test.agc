@@ -1,7 +1,7 @@
 ## The disconnect grace (`disconnect_grace_ms`): a session that had a client and then has none past the grace has its
-## running subagent turns stopped, starts or sends to none, and parks its subagents' wakes, while detached work,
-## extension wakes and the children's own wakes are left alone. The grace is short here; a sleep that waits it out is the rule under
-## test, and each one says so.
+## running subagent turns stopped, starts or sends to none, and parks its subagents' wakes, while job notes,
+## extension wakes and the children's own wakes are left alone (detached work: `detached_test.agc`). The grace is
+## short here; a sleep that waits it out is the rule under test, and each one says so.
 
 import Protocol from "pkg/protocol/protocol"
 import Agents from "../src/ext/agents"
@@ -94,83 +94,6 @@ def test_a_reconnect_within_the_grace_counts_it_again() -> Result[Void]
   end
 end
 
-# Detached work is exempt: a turn queued while no client was attached (the shape of `finn -p --detach`) keeps its
-# subagents past the grace, even after a brief attach-and-send comes and goes. The sleeps wait out the grace.
-def test_detached_work_survives_the_disconnect_grace() -> Result[Void]
-  replies = ["agent_one.sse", "text.sse@hold", "text.sse@hold", "text.sse", "text.sse", "text.sse"]
-  setup = H.Setup(replies: replies, approvals: false, disconnect_grace_ms: GRACE_MS)
-  H.using(setup) do |h|
-    parent = try H.new_session(h)
-    _ = try H.send(h, parent, "Go.")
-    for _i in 1..3
-      _ = try H.next_request(h)
-    end
-
-    # No client ever attached: past the grace, the child's turn is untouched.
-    Task.sleep(PAST_MS)
-    a = try H.subscribe(h, parent, some(0))
-    a = try H.until(a, Protocol.EventKind.ToolFinished)
-    child = (try H.tool_output(a)).strip()
-    child_turn = (try H.session(h, child)).turn_id
-    try Test.assert(child_turn.some?, "the child's turn is not running")
-    _ = try H.send(h, parent, "Also.")
-    H.close(a)
-    # The brief attach came and went; the detached turn still runs, so past the grace the child survives.
-    Task.sleep(PAST_MS)
-    try Test.eq((try H.session(h, child)).turn_id, child_turn)
-    try Test.assert((try H.session(h, parent)).turn_id.some?, "the detached parent turn ended")
-    H.release(h)
-    H.release(h)
-    _ = try H.idle(h, child)
-    _ = try H.idle(h, parent)
-    ok()
-  end
-end
-
-# The subagents a detached turn starts outlive that turn: past the grace after it ended, the child still runs and
-# its answer starts a turn of the parent instead of parking. A send to it from outside the detached work is
-# refused, as any send past the grace is. The sleep waits out the grace.
-def test_the_subagents_of_detached_work_outlive_its_turn() -> Result[Void]
-  calls: Channel[Core.Call] = Channel.new(4)
-  replies = ["spawn.sse", "agent_retain.sse", "text.sse@hold", "text.sse"]
-  setup = H.Setup(
-    replies: replies,
-    registry: some(with_spawn(calls)),
-    approvals: false,
-    disconnect_grace_ms: GRACE_MS,
-    max_rounds: some(1),
-  )
-
-  H.using(setup) do |h|
-    parent = try H.new_session(h)
-    host = try host_of_after(h, parent, calls)
-    _ = try H.next_request(h)
-    # No client is attached now: this is detached work, and its turn ends right after the `agent` call.
-    _ = try H.send(h, parent, "Delegate.")
-    for _i in 1..2
-      _ = try H.next_request(h)
-    end
-
-    _ = try H.idle(h, parent)
-    child = (try host.retained.call())[0]
-    Task.sleep(PAST_MS)
-    try Test.assert((try H.session(h, child)).turn_id.some?, "the detached work's child was stopped")
-    tools = retained_tools()
-    sent = tools.send.run.call(
-      retained_ctx(host, parent, h.work),
-      try JSON.parse("{\"id\": \"#{child}\", \"text\": \"Steer.\"}"),
-    )
-
-    try Test.assert(message_of(sent).include?("disconnect grace"), "a send past the grace was taken: #{sent}")
-    H.release(h)
-    body = (try H.next_request(h)).body
-    try Test.assert(body.include?("[retained as #{child}]"), "the child's answer did not start a turn: #{body}")
-    try Test.assert(not body.include?("Steer."), "the refused send reached a model")
-    _ = try H.idle(h, parent)
-    ok()
-  end
-end
-
 # With the grace at 0 the disconnect rule is disabled: losing the last client stops nothing.
 def test_no_disconnect_rule_when_the_grace_is_zero() -> Result[Void]
   replies = ["agent_one.sse", "text.sse@hold", "text.sse@hold", "text.sse", "text.sse"]
@@ -233,11 +156,12 @@ def test_a_completion_past_the_disconnect_grace_parks_instead_of_starting_a_turn
   end
 end
 
-# Only subagent wakes park: an extension's wake past the grace starts a turn as before. The loaded child makes the
-# sweep look at the session, so its presence is up to date; the sleep waits out the grace.
+# Only subagent wakes park: an extension's wake and a job's note past the grace start a turn as before. The loaded
+# child makes the sweep look at the session, so its presence is up to date; the sleep waits out the grace. A steer of
+# the idle child before that sends nothing and starts no turn.
 def test_an_extension_wake_past_the_grace_starts_a_turn() -> Result[Void]
   calls: Channel[Core.Call] = Channel.new(4)
-  replies = ["spawn.sse", "text.sse"]
+  replies = ["spawn.sse", "text.sse", "text.sse"]
   setup = H.Setup(
     replies: replies,
     registry: some(with_spawn(calls)),
@@ -250,11 +174,18 @@ def test_an_extension_wake_past_the_grace_starts_a_turn() -> Result[Void]
     parent = try H.new_session(h)
     host = try host_of_after(h, parent, calls)
     _ = try H.next_request(h)
-    _ = try host.create.call(Core.NewChild())
+    child = try host.create.call(Core.NewChild())
+    steered = try (try host.steer.to_result("no steer")).call(child, "Steer.")
+    try Test.eq(steered.turn_id, "")
+    try Test.eq((try H.session(h, child)).turn_id, none)
     Task.sleep(PAST_MS)
     accepted = try host.send.call(parent, "A note.")
     try Test.assert(not accepted.turn_id.empty?, "the extension's wake parked")
     try Test.assert((try H.next_request(h)).body.include?("A note."), "the wake's turn did not read it")
+    _ = try H.idle(h, parent)
+    noted = try (try host.wake.to_result("no wake")).call(parent, "Job done.", "job:job-1")
+    try Test.assert(not noted.turn_id.empty?, "the job's note parked")
+    try Test.assert((try H.next_request(h)).body.include?("Job done."), "the note's turn did not read it")
     _ = try H.idle(h, parent)
     ok()
   end

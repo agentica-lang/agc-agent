@@ -267,6 +267,9 @@ def test_requests_round_trip() -> Result[Void]
 
   message = try decode_fixture("send_message", &Protocol.decode_send_message, &Protocol.encode_send_message)
   try Test.eq(Protocol.decode_send_message(Protocol.encode_send_message(message)), ok(message))
+  detached = try decode_fixture("send_message_detached", &Protocol.decode_send_message, &Protocol.encode_send_message)
+  try Test.eq(detached.detach, some(true))
+  try Test.eq((try Protocol.decode_send_message("{\"text\": \"hi\"}")).detach, none)
 
   approve = try decode_fixture("approve", &Protocol.decode_approve, &Protocol.encode_approve)
   try Test.eq(approve, Protocol.Approve(decision: Protocol.Decision.Allow))

@@ -691,7 +691,7 @@ def rig_on(
     wakes,
     names,
     locks,
-    Agents.Saving(port: none, wanted: ATS.new(), timers: ATS.new()),
+    Agents.Saving(port: none, wanted: ATS.new(), timers: ATS.new(), steered: some(ATS.new())),
   )
 
   ctx = Spec.Context(
@@ -1103,6 +1103,7 @@ def test_a_turn_started_by_a_late_steer_is_tracked() -> Result[Void]
   setup = timing_rig(0)
   setup.rig.names.put("child-1", "build")
   try Test.eq(try setup.rig.tools[0].run.call(setup.rig.ctx, try start_input()), "child-1")
+  try Test.eq(try setup.rig.tools[1].run.call(setup.rig.ctx, try send_input()), "child-1")
   setup.running.put("child-1", "turn-2")
   fire_now(setup.rig.handlers, "child-1", "turn-1")
   try Test.assert(not setup.rig.woken.recv(0).ok?, "the first turn woke while the steered one runs")
@@ -1111,6 +1112,34 @@ def test_a_turn_started_by_a_late_steer_is_tracked() -> Result[Void]
   fire_now(setup.rig.handlers, "child-1", "turn-2")
   woke = try setup.rig.woken.recv(5000)
   try Test.assert(woke.text.include?("build (local/m): end_turn"), "the steered turn did not wake: #{woke.text}")
+  try Test.assert(setup.rig.turns.keys().empty?, "a turn is left behind")
+  Test.assert(setup.rig.wakes.keys().empty?, "a wake is left behind")
+end
+
+# A later turn that no steer of this session started (a job's note, say) does not take the wake over: the first
+# turn's finish wakes with its answer.
+def test_a_later_turn_without_a_steer_takes_no_wake() -> Result[Void]
+  setup = timing_rig(0)
+  setup.rig.names.put("child-1", "build")
+  try Test.eq(try setup.rig.tools[0].run.call(setup.rig.ctx, try start_input()), "child-1")
+  setup.running.put("child-1", "turn-2")
+  fire_now(setup.rig.handlers, "child-1", "turn-1")
+  woke = try setup.rig.woken.recv(5000)
+  try Test.assert(woke.text.include?("build (local/m): end_turn"), "the first turn did not wake: #{woke.text}")
+  Test.assert(setup.rig.turns.keys().empty?, "a turn is left behind")
+end
+
+# A steer into a turn whose wake is already claimed (a timeout or a stop is ending it) is refused, so that turn
+# wakes once, with the answer its claim delivers.
+def test_a_steer_into_a_claimed_turn_is_refused() -> Result[Void]
+  setup = timing_rig(0)
+  try Test.eq(try setup.rig.tools[0].run.call(setup.rig.ctx, try start_input()), "child-1")
+  setup.rig.turns.delete("child-1")
+  setup.rig.wakes.delete("child-1")
+  sent = setup.rig.tools[1].run.call(setup.rig.ctx, try send_input())
+  try Test.assert(sent.message.include?("is ending"), "a steer into a claimed turn was taken: #{sent}")
+  fire_now(setup.rig.handlers, "child-1", "turn-1")
+  try Test.assert(not setup.rig.woken.recv(0).ok?, "the claimed turn woke again")
   try Test.assert(setup.rig.turns.keys().empty?, "a turn is left behind")
   Test.assert(setup.rig.wakes.keys().empty?, "a wake is left behind")
 end
@@ -1245,6 +1274,14 @@ def timing_host(
       _ = woken.send(Woke(id: id, text: text), 1000)
       ok(Protocol.MessageAccepted(turn_id: "wake-turn"))
     },
+    steer: some(
+      ->(id: String, _text: String) {
+        busy = running.get(id).unwrap_or("")
+        return ok(Protocol.MessageAccepted(turn_id: "")) if busy.empty?
+
+        ok(Protocol.MessageAccepted(turn_id: busy, message_id: some("#{busy}.1")))
+      },
+    ),
     stop: ->(id: String) { stop.call(id, "") },
     stop_turn: some(stop),
     delete: ->(_id: String) { ok() },

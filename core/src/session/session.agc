@@ -149,7 +149,7 @@ def sweep(at: Address[Msg], stopping: Channel[Bool], tick_ms: Int) -> Void
         for group in groups
           return if stopping.closed?
 
-          stop_unattended(group)
+          stop_unattended(group, stopping)
         end
 
       error(_) -> return
@@ -160,14 +160,26 @@ end
 # Prunes the group's session presence, which is how the grace learns when its last client left, and stops its
 # children while it stays past the disconnect grace, but for those that detached work started. The parent is asked
 # again before each stop, so a client that reconnects between two stops ends the group at once; one that reconnects
-# between that answer and the stop still loses that child's turn.
-def stop_unattended(group: Unattended) -> Void
+# between that answer and the stop still loses that child's turn. An idle child is left alone, and a close of
+# `stopping` ends the group between two children.
+def stop_unattended(group: Unattended, stopping: Channel[Bool]) -> Void
   return if not SessionActor.beyond_grace(group.parent)
 
   for child in group.children
+    return if stopping.closed?
+    next if not running?(child.address)
+
     if SessionActor.beyond_grace(group.parent, some(child.id))
       _ = SessionActor.stop(child.address, none)
     end
+  end
+end
+
+# Whether the session runs a turn or a shell command now; a session that does not answer is taken as idle.
+def running?(address: Address[SessionActor.Msg]) -> Bool
+  case SessionActor.load(address)
+    ok(load) -> load.running
+    error(_) -> false
   end
 end
 
@@ -410,8 +422,9 @@ def subscribe(sessions: Sessions, id: String, last: Optional[Int]) -> Result[Cha
   SessionActor.subscribe(try find(sessions, id), last)
 end
 
-def send(sessions: Sessions, id: String, text: String) -> Result[Protocol.MessageAccepted]
-  SessionActor.send(try find(sessions, id), text)
+## Starts a turn or queues the message into the running one; `detached` marks it as detached work (`detach`).
+def send(sessions: Sessions, id: String, text: String, detached: Bool = false) -> Result[Protocol.MessageAccepted]
+  SessionActor.send(try find(sessions, id), text, detached)
 end
 
 def update(sessions: Sessions, id: String, change: Protocol.UpdateSession) -> Result[Void]
@@ -1116,6 +1129,7 @@ def open_session(
   resuming: ATS[String, Bool] = ATS.new()
   wanted: ATS[String, Bool] = ATS.new()
   timers: ATS[String, Address[Bool]] = ATS.new()
+  steered: ATS[String, String] = ATS.new()
 
   header = Store.Header(
     id: new_id(registry.sessions.size),
@@ -1140,9 +1154,9 @@ def open_session(
   end
 
   file = try Store.create(port, folder(options), header)
-  saving = Agents.Saving(port: none, wanted: wanted, timers: timers)
+  saving = Agents.Saving(port: none, wanted: wanted, timers: timers, steered: some(steered))
   if parent.none?
-    saving = Agents.Saving(port: some(Store.artifacts(file)), wanted: wanted, timers: timers)
+    saving = Agents.Saving(port: some(Store.artifacts(file)), wanted: wanted, timers: timers, steered: some(steered))
   end
 
   context = context.with(
@@ -1227,9 +1241,15 @@ def read(options: Config.Options, listed: Entry, at: Address[Msg]) -> Result[Loa
   resuming: ATS[String, Bool] = ATS.new()
   wanted: ATS[String, Bool] = ATS.new()
   timers: ATS[String, Address[Bool]] = ATS.new()
-  saving = Agents.Saving(port: none, wanted: wanted, timers: timers)
+  steered: ATS[String, String] = ATS.new()
+  saving = Agents.Saving(port: none, wanted: wanted, timers: timers, steered: some(steered))
   if saved.header.parent.none?
-    saving = Agents.Saving(port: some(Store.artifacts(listed.file)), wanted: wanted, timers: timers)
+    saving = Agents.Saving(
+      port: some(Store.artifacts(listed.file)),
+      wanted: wanted,
+      timers: timers,
+      steered: some(steered),
+    )
   end
 
   context = base.with(
@@ -1977,7 +1997,9 @@ def host_of(at: Address[Msg], options: Config.Options, header: Store.Header) -> 
   Extensions.Host(
     create: ->(child: Extensions.NewChild) { child_created(at, options, header, child) },
     send: ->(id: String, text: String) { host_send(reach, id, text) },
-    steer: some(->(id: String, text: String) { SessionActor.steer(try admitted_child(reach, id), text) }),
+    steer: some(
+      ->(id: String, text: String) { kept_by(reach, id, SessionActor.steer(try admitted_child(reach, id), text)) },
+    ),
     stop: ->(id: String) { host_stop(reach, id, none) },
     stop_turn: some(->(id: String, turn: String) { host_stop(reach, id, some(turn)) }),
     delete: ->(id: String) { host_delete(reach, id) },
@@ -1987,6 +2009,7 @@ def host_of(at: Address[Msg], options: Config.Options, header: Store.Header) -> 
     },
     retained: -> { retained_of(reach) },
     wake: some(->(id: String, text: String, source: String) { host_wake(reach, id, text, source) }),
+    answer: some(->(id: String, child: String, text: String) { host_answer(reach, id, child, text) }),
   )
 end
 
@@ -2000,6 +2023,13 @@ def host_wake(reach: Reach, id: String, text: String, source: String) -> Result[
   end
 
   error("no session #{id}", kind: Protocol.KIND_SESSION_NOT_FOUND)
+end
+
+# The answer of a child of this session, which wakes the session itself; other ids are refused as not found.
+def host_answer(reach: Reach, id: String, child: String, text: String) -> Result[Protocol.MessageAccepted]
+  return error("no session #{id}", kind: Protocol.KIND_SESSION_NOT_FOUND) if id != reach.session
+
+  SessionActor.child_answer(try find_at(reach.at, id), child, text)
 end
 
 ## The ids of the session's retained subagents, oldest first: the persisted children that stay after a restart.
@@ -2055,7 +2085,6 @@ def child_created(
   parent_address = try find_at(at, header.id)
   retain = child.retain.unwrap_or(false)
   id = try created_at(at, options, request, some(header.id), true, ceiling, some(parent_address), retain)
-  try SessionActor.detached_child(parent_address, id)
   # The confinement of the file tools is a setting of the session, like the fork's: the child inherits the parent's
   # effective confinement now (a `PATCH` before this call counts), never the server's default, and a child that is
   # not as confined as its parent must not stay.
@@ -2099,23 +2128,32 @@ def host_send(reach: Reach, id: String, text: String) -> Result[Protocol.Message
     return SessionActor.wake(try find_at(reach.at, id), text, "child:#{reach.session}") if id == parent
   end
 
-  SessionActor.send(try admitted_child(reach, id), text)
+  kept_by(reach, id, SessionActor.send(try admitted_child(reach, id), text))
 end
 
 # The child `id` of this session, ready for a message: refused past the disconnect grace, running or idle (an idle
-# child would start a turn, and the next sweep would stop a running one with the text), confined as its parent is,
-# and kept by detached work that sends to it. The check runs first, so a refused send changes nothing.
+# child would start a turn, and the next sweep would stop a running one with the text), and confined as its parent
+# is. The check runs first, so a refused send changes nothing.
 def admitted_child(reach: Reach, id: String) -> Result[Address[SessionActor.Msg]]
   child = try child_at(reach, id)
   try disconnect_check(reach.at, reach.session)
-  parent_address = try find_at(reach.at, reach.session)
-  parent = try SessionActor.snapshot(parent_address)
+  parent = try SessionActor.snapshot(try find_at(reach.at, reach.session))
   if parent.confine and not (try SessionActor.snapshot(child)).confine
     try SessionActor.update(child, Protocol.UpdateSession(confine: some(true)))
   end
 
-  try SessionActor.detached_child(parent_address, id)
   ok(child)
+end
+
+# What a send or steer to the child `id` answered; one that reached a turn of it keeps the child for the detached
+# work that sent it, so a refused or failed one, or a steer that found no turn, keeps nothing.
+def kept_by(reach: Reach, id: String, sent: Result[Protocol.MessageAccepted]) -> Result[Protocol.MessageAccepted]
+  accepted = try sent
+  if not accepted.turn_id.empty?
+    try SessionActor.detached_child(try find_at(reach.at, reach.session), id)
+  end
+
+  ok(accepted)
 end
 
 ## The disconnect refusal of starting or resuming a subagent of `id`: past the disconnect grace
@@ -2151,6 +2189,11 @@ def host_delete(reach: Reach, id: String) -> Result[Void]
   end
 
   try try deleted
+  case find_at(reach.at, reach.session)
+    ok(parent) -> SessionActor.child_gone(parent, id)
+    error(_) -> nil
+  end
+
   ok()
 end
 

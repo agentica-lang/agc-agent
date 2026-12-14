@@ -36,6 +36,9 @@ end
 ## `POST /v1/sessions/ID/messages`.
 struct SendMessage
   text: String
+  ## Detached work (`finn -p --detach`): no client reads its turn, so the disconnect grace leaves that turn and the
+  ## subagents it reaches alone. Left out, the message is never detached work, whoever is attached.
+  detach: Optional[Bool] = none
 end
 
 ## `POST /v1/sessions/ID/approvals/AID`.

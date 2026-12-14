@@ -639,6 +639,15 @@ def send(h: Harness, id: String, text: String) -> Result[Answer]
   post(h, Protocol.messages_path(id), Protocol.encode_send_message(Protocol.SendMessage(text: text)))
 end
 
+## A send of detached work, as `finn -p --detach` makes it.
+def send_detached(h: Harness, id: String, text: String) -> Result[Answer]
+  post(
+    h,
+    Protocol.messages_path(id),
+    Protocol.encode_send_message(Protocol.SendMessage(text: text, detach: some(true))),
+  )
+end
+
 def approve(h: Harness, id: String, approval_id: String, decision: Protocol.Decision) -> Result[Answer]
   post(h, Protocol.approval_path(id, approval_id), Protocol.encode_approve(Protocol.Approve(decision: decision)))
 end

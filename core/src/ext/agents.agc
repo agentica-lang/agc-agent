@@ -70,6 +70,9 @@ struct Saving
   ## The timer of each background turn with a timeout, by `child\nturn`: the address its stop goes to, so a turn
   ## that ends first ends its timer. Every completion, timeout, delete or release clears it, as it does `wanted`.
   timers: ATS[String, Address[Bool]]
+  ## The turn each child's last steer queued into: only a turn that this steer may have started next takes the owed
+  ## wake over (`moved_on`). None tracks no steer, and then no wake moves.
+  steered: Optional[ATS[String, String]] = none
 end
 
 ## The subagent tools: a roster read fresh on every call (and naming the profiles in their description), the bounds,
@@ -190,6 +193,12 @@ DELETE = "agent_delete"
 MAX_ANSWER_CHARS = 8000
 ## Lock key serializing slot checks and reservations in `locks` (never matches a session id).
 CAP_LOCK = "$cap"
+
+# How `agent_send` reaches a child: a steer only queues into its running turn, a send starts one when it is idle.
+enum Way
+  Steer
+  Send
+end
 
 struct AgentTask
   agent: Optional[String] = none
@@ -384,8 +393,7 @@ def run_send(
   # so a turn that ends meanwhile never lets the send start an uncapped one: only an idle child claims a slot and
   # starts a turn.
   store = gated(ctx, saving)
-  steer = host.steer.unwrap_or(->(_id: String, _text: String) { ok(Protocol.MessageAccepted(turn_id: "")) })
-  steered = try send_async(host, own, args, limits, turns, wakes, names, locks, store, retained, resuming, steer)
+  steered = try send_async(host, own, args, limits, turns, wakes, names, locks, store, retained, resuming, Way.Steer)
   for id in option_list(steered)
     return ok(id)
   end
@@ -395,7 +403,7 @@ def run_send(
   end
 
   held = retained or try claim_followup_slot(host, args.id, limits, turns, wakes, locks, saving, resuming)
-  sent = try send_async(host, own, args, limits, turns, wakes, names, locks, store, held, resuming, host.send)
+  sent = try send_async(host, own, args, limits, turns, wakes, names, locks, store, held, resuming, Way.Send)
   ok(sent.unwrap_or(args.id))
 end
 
@@ -978,8 +986,9 @@ def capped(max: Int) -> String
   )
 end
 
-# Sends `args` through `sending` (`host.send`, or a steer that only reaches a running turn): the child's id once its
-# turn is tracked, or none when the steer found no turn and sent nothing, with nothing owed and `resuming` kept.
+# Sends `args` the `way` given (a steer only reaches a running turn): the child's id once its turn is tracked, or
+# none when the steer found no turn and sent nothing, with nothing owed and `resuming` kept. A steer into a turn
+# whose wake was already claimed (a timeout or a stop is ending it) is refused, so that turn never wakes twice.
 def send_async(
   host: Spec.Host,
   own: String,
@@ -992,7 +1001,7 @@ def send_async(
   saving: Saving,
   held: Bool,
   resuming: ATS[String, Bool],
-  sending: Fn[String, String, Result[Protocol.MessageAccepted]],
+  way: Way,
 ) -> Result[Optional[String]]
   id = args.id
   # The wake is owed before the send runs.
@@ -1009,6 +1018,11 @@ def send_async(
     ok(_) -> nil
   end
 
+  sending = case way
+    Way.Steer -> host.steer.unwrap_or(->(_id: String, _text: String) { ok(Protocol.MessageAccepted(turn_id: "")) })
+    Way.Send -> host.send
+  end
+
   sent = send_turn(sending, id, args.text)
   case sent
     error(e) ->
@@ -1022,6 +1036,13 @@ def send_async(
     ok(accepted) if accepted.empty? ->
       abandon_wake(wakes, id, prior)
       ok(none)
+    ok(accepted) if way == Way.Steer and not still_owed(locks, turns, saving, id, accepted) ->
+      if held
+        resuming.delete(id)
+      end
+
+      abandon_wake(wakes, id, prior)
+      error("subagent #{id}'s turn is ending (its answer is on its way); send again once it wakes this session")
     ok(accepted) ->
       want(saving, id, args.deliverable)
       reconciled = reconcile_async(host, id, own, accepted, prior, turns, wakes, names, locks, saving)
@@ -1036,6 +1057,27 @@ def send_async(
         error(e) -> error(e.message)
       end
   end
+end
+
+# Whether the steered `turn` is still the tracked one, its wake unclaimed; then it is noted as steered, so a turn the
+# steer starts next may take the wake over.
+def still_owed(
+  locks: ATS[String, Bool],
+  turns: ATS[String, String],
+  saving: Saving,
+  child: String,
+  turn: String,
+) -> Bool
+  claim_lock(locks, child)
+  owed = turns.get(child).unwrap_or("") == turn
+  release_lock(locks, child)
+  if owed
+    for steered in option_list(saving.steered)
+      steered.put(child, turn)
+    end
+  end
+
+  owed
 end
 
 def head(name: String, provider: String, model: String, reason: String) -> String
@@ -1190,7 +1232,10 @@ end
 
 # Whether the child already runs a turn after `turn`, which a message that landed as `turn` ended started (a steer
 # whose turn read no more messages): the owed wake moves to that turn, with a timer of its own, so its answer wakes
-# once and the cap counts it. Only while `turn` is still the expected one, under the claim lock.
+# once and the cap counts it. Only when this session steered into `turn` (a later turn that a job's note or a wake
+# started takes nothing), and only while `turn` is still the expected one, under the claim lock. The steer's own
+# message is not followed: when `turn` read it and something else started the next turn, that turn still takes the
+# wake.
 def moved_on(
   host: Spec.Host,
   child: String,
@@ -1209,6 +1254,9 @@ def moved_on(
 
   return false if later == turn
 
+  steered = saving.steered.map { |table| table.get(child).unwrap_or("") }.unwrap_or("")
+  return false if steered != turn
+
   claim_lock(locks, child)
   moved = turns.get(child).unwrap_or("") == turn and wakes.get(child).ok?
   if moved
@@ -1217,6 +1265,10 @@ def moved_on(
 
   release_lock(locks, child)
   return false if not moved
+
+  for table in option_list(saving.steered)
+    table.delete(child)
+  end
 
   end_timer(saving, child, turn)
   time_turn(host, child, limits, turns, wakes, names, locks, saving)
@@ -1264,10 +1316,19 @@ def wake_now(
 
     text = "#{text}\n[#{tag} #{child}]"
 
-    _ = case host.wake
-      some(wake) -> wake.call(own, text, "child:#{child}")
-      none -> host.send.call(own, text)
-    end
+    _ = answer_with(host, own, child, text)
+  end
+end
+
+# The parent's wake with a child's answer, through the most specific door the handle has.
+def answer_with(host: Spec.Host, own: String, child: String, text: String) -> Result[Protocol.MessageAccepted]
+  for answer in option_list(host.answer)
+    return answer.call(own, child, text)
+  end
+
+  case host.wake
+    some(wake) -> wake.call(own, text, "child:#{child}")
+    none -> host.send.call(own, text)
   end
 end
 
@@ -1301,6 +1362,10 @@ def forget(turns: ATS[String, String], wakes: ATS[String, String], saving: Savin
   turns.delete(child)
   wakes.delete(child)
   saving.wanted.delete(child)
+  for steered in option_list(saving.steered)
+    steered.delete(child)
+  end
+
   end_timer(saving, child, "")
 end
 

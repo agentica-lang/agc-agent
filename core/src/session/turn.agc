@@ -18,12 +18,13 @@ import Logger from "std/logger"
 
 ## A wake from `source` (`child:ID` for a child's answer, `extension` otherwise). One that finds a running turn queues
 ## into it, like a user's message, and does not count. An idle one parks in the stop window, or past the cap, and
-## starts a turn otherwise: only a wake that starts a turn counts.
+## starts a turn otherwise: only a wake that starts a turn counts. `answered` says that it is the child's answer.
 def wake(
   state: Session.State,
   text: String,
   source: String,
   reply: Actor.Reply[Result[Protocol.MessageAccepted]],
+  answered: Bool = false,
 ) -> Session.State
   # A job's note is received once: a retry of its wake (the first acceptance's reply lost) is answered as
   # received, with no turn and no queue entry, instead of delivering the note twice.
@@ -34,11 +35,15 @@ def wake(
     end
   end
 
-  # A child that detached work started is let go at its answer, and the turn that answer starts or joins is detached
-  # work too.
+  # A child that detached work keeps is let go at its answer only (a wake of its own extension keeps it), and the
+  # turn its wakes start or join is detached work too.
   child = child_id_of(source)
   kept = option_list(child).any? { |id| state.detached_children.include?(id) }
-  woken = state.with(detached_children: state.detached_children.select { |id| some(id) != child })
+  woken = state
+  if answered
+    woken = state.with(detached_children: state.detached_children.select { |id| some(id) != child })
+  end
+
   for _running in option_list(woken.turn)
     return park(woken, text, source, reply) if woken.stop_window
 
@@ -136,13 +141,10 @@ def start_turn(
     end
 
     answer(reply, ok(Protocol.MessageAccepted(turn_id: running.id, message_id: some(message_id))))
-    # A user message that arrives while no client is attached is detached work (the shape of `-p --detach`): the
-    # turn it joins is marked until it ends, and the message carries the mark to the next turn it starts, as the
-    # wake of a child that detached work started (`detached`) does.
-    arrived = source.none? and not attached?(state)
-    waiting = state.queued.push(
-      Session.Unread(id: message_id, text: typed, source: source, detached: arrived or detached),
-    )
+    # Detached work (a user message sent with `detach`, or the answer of a child it keeps): a user message marks
+    # the turn it joins until it ends, and either carries the mark to the next turn it starts.
+    arrived = source.none? and detached
+    waiting = state.queued.push(Session.Unread(id: message_id, text: typed, source: source, detached: detached))
 
     cleared = state
     if source.none?
@@ -258,8 +260,8 @@ def start_turn(
 
   task = Task.spawn(&run_turn, Job(turn: turn, address: address))
   # A user's turn takes the parked wakes and resets the count; a wake's turn counts and keeps them (none wait).
-  # The caller says whether the work is detached (a user message with no client attached, or the wake of a child
-  # that detached work started): `detached` marks the turn, and the disconnect rule leaves it alone while it runs.
+  # The caller says whether the work is detached (a user message sent with `detach`, or the answer of a child that
+  # detached work keeps): `detached` marks the turn, and the disconnect rule leaves it alone while it runs.
   wakes = state.wakes
   fresh_parked = state.parked
   window = state.stop_window
@@ -575,10 +577,6 @@ def cleared_detached(state: Session.State, turn_id: String) -> Optional[String]
     state.detached_turn
   end
 end
-
-# Whether a client (an SSE subscriber) is attached now, as `Stream.prune` sees presence (internal observers
-# never count).
-def attached?(state: Session.State) -> Bool = state.subscribers.any? { |out| not out.closed? }
 
 def start_fold(state: Session.State, reply: Actor.Reply[Result[Session.Fold]]) -> Session.State
   if Session.busy?(state)
