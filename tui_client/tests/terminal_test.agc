@@ -127,6 +127,20 @@ def test_the_terminal_cursor_sits_on_a_prompt_above_a_panel() -> Result[Void]
   Test.eq(Screen.hit(Views.framed(model), at.x, at.y), Screen.Hit.Prompt(at.x, 1))
 end
 
+def test_long_jobs_leave_the_cursor_on_the_prompt() -> Result[Void]
+  seeded = App.seed(Client.unreachable_backend(), options(), Channel.new(1), 32, 9).with(id: "s1")
+  job = Protocol.JobSummary(id: "j1", command: "界" * 30, state: "running", status: "")
+  listed = Protocol.JobList(jobs: [job, job.with(id: "j2")], total: 2)
+  model = seeded.with(jobs: State.Jobs(list: some(listed)))
+  frame = Views.framed(model)
+  try Test.eq(frame.activity, [" ◉ 2 jobs · j1 界界界… · +1 more"])
+  at = App.terminal_cursor(model).unwrap!
+  try Test.eq(Screen.hit(frame, at.x, at.y), Screen.Hit.Prompt(at.x, 0))
+  reply = Protocol.Message(role: Protocol.Role.Assistant, text: "done")
+  short = model.with(height: 6, entries: Transcript.from_history([reply]))
+  Test.eq(Views.framed(short).transcript.size, 1)
+end
+
 def approval() -> Protocol.ApprovalRequested
   Protocol.ApprovalRequested(approval_id: "a1", call_id: "c1", tool: "write_file", preview: "x.txt", detail: "")
 end
