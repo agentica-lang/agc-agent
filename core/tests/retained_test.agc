@@ -145,6 +145,83 @@ def competing_resumes_share_one_live_turn() -> Result[Void]
   end
 end
 
+# `agent_send` to a running retained child queues into its session like a user message mid-turn: the send
+# answers at once, the running turn is not cancelled, and the queued text reaches the child's next model
+# request exactly once, with one wake for the answer when the turn that carried it ends. The cap is one, taken by
+# the running child: a steer joins that turn, so it claims no slot and is admitted over the full cap.
+def test_agent_send_to_a_running_retained_child_queues_and_steers_it() -> Result[Void]
+  calls: Channel[Core.Call] = Channel.new(4)
+  replies = ["spawn.sse", "text.sse", "text.sse@hold", "text.sse", "text.sse"]
+  setup = H.Setup(replies: replies, registry: some(with_spawn(calls)), approvals: false)
+  H.using(setup) do |h|
+    parent = try H.new_session(h)
+    host = try host_of_after(h, parent, calls)
+    _ = try H.next_request(h)
+    _ = try H.next_request(h)
+    tools = retained_tools(some(Agents.Limits(max: 1, timeout_ms: 0)))
+    ctx = retained_ctx(host, parent, h.work)
+    started = try tools.agent.run.call(
+      ctx,
+      try JSON.parse("{\"tasks\": [{\"prompt\": \"Say hi.\", \"retain\": true}]}"),
+    )
+
+    child = started.split("\n")[0].split(" ")[0]
+    try Test.assert((try H.next_request(h)).body.include?("Say hi."), "the child's first request lost its prompt")
+    steered = tools.send.run.call(ctx, try JSON.parse("{\"id\": \"#{child}\", \"text\": \"Steer left.\"}"))
+    try Test.eq(steered, ok(child))
+    c = try H.subscribe(h, child)
+    p = try H.subscribe(h, parent)
+    H.release(h)
+    c = try H.until(c, Protocol.EventKind.TurnFinished)
+    H.close(c)
+    try Test.eq(H.stop_reason(c), "end_turn")
+    steered_body = (try H.next_request(h)).body
+    try Test.assert(steered_body.include?("Steer left."), "the steered request lost the queued text")
+    said = (try H.session(h, child)).history.map { |m| m.text }.join("\n")
+    try Test.eq(said.split("Steer left.").size - 1, 1)
+    try Test.assert(said.include?(ANSWER), "the child's turn gave no answer")
+    p = try H.until(p, Protocol.EventKind.TurnFinished)
+    H.close(p)
+    _ = try H.next_request(h)
+    parent_history = (try H.session(h, parent)).history.map { |m| m.text }.join("\n")
+    Test.eq(parent_history.split("[retained as #{child}]").size - 1, 1)
+  end
+end
+
+# `agent_stop` is the interrupt that reaches a running child: it stops its turn (which wakes as cancelled),
+# and stopping the idle child after answers `idle`.
+def test_agent_stop_stops_a_running_retained_child() -> Result[Void]
+  calls: Channel[Core.Call] = Channel.new(4)
+  replies = ["spawn.sse", "text.sse", "text.sse@hold", "text.sse"]
+  setup = H.Setup(replies: replies, registry: some(with_spawn(calls)), approvals: false)
+  H.using(setup) do |h|
+    parent = try H.new_session(h)
+    host = try host_of_after(h, parent, calls)
+    tools = retained_tools()
+    ctx = retained_ctx(host, parent, h.work)
+    started = try tools.agent.run.call(
+      ctx,
+      try JSON.parse("{\"tasks\": [{\"prompt\": \"Say hi.\", \"retain\": true}]}"),
+    )
+
+    child = started.split("\n")[0].split(" ")[0]
+    _ = try H.next_request(h)
+    c = try H.subscribe(h, child)
+    stopped = try tools.stop.run.call(ctx, try JSON.parse("{\"id\": \"#{child}\"}"))
+    try Test.eq(stopped, "stopped")
+    c = try H.until(c, Protocol.EventKind.TurnFinished)
+    H.close(c)
+    try Test.eq(H.stop_reason(c), "cancelled")
+    idle = try tools.stop.run.call(ctx, try JSON.parse("{\"id\": \"#{child}\"}"))
+    try Test.eq(idle, "idle")
+    # The held reply is let go before the parent's wake turn asks for one: the child's prompt may not have reached
+    # the fake before its turn was stopped, and the hold then lands on the parent's request.
+    H.release(h)
+    _ = try H.idle(h, parent)
+    ok()
+  end
+end
+
 # A live child without `retain` is not listed: `agent_list` names no child the parent did not retain, while
 # `agent_send` still reaches the live child. Dropping the retained filter lists it, so this test closes that mutant.
 def test_a_live_child_without_retain_is_not_listed() -> Result[Void]
@@ -333,8 +410,10 @@ def test_a_child_without_retain_is_not_named_retained() -> Result[Void]
   end
 end
 
-# A resume is refused before anything is sent when the child runs, when its folder is gone, or when it would escape
-# the parent's confinement or trust. A stranger's id and the session's own are refused as the handle refuses them.
+# A resume is refused before anything is sent when its folder is gone or when it would escape the parent's
+# confinement or trust. A running child is not refused: the send queues into its turn, so here it passes
+# admission and reaches the rig's send, which refuses it as no child session. A stranger's id and the session's
+# own are refused as the handle refuses them.
 def test_resume_refusals_are_explicit() -> Result[Void]
   running = retained_rig(
     ["kept"],
@@ -344,7 +423,7 @@ def test_resume_refusals_are_explicit() -> Result[Void]
   )
 
   busy = running.send.run.call(running.ctx, try JSON.parse("{\"id\": \"kept\", \"text\": \"Again.\"}"))
-  try Test.assert(message_of(busy).include?("is running"), "a running child resumes: #{busy}")
+  try Test.assert(message_of(busy).include?("no child session"), "a running child was refused at admission: #{busy}")
 
   gone = retained_rig(
     ["kept"],
@@ -517,8 +596,9 @@ def test_retained_child_tool_ceiling_survives_patch_reload_and_restart() -> Resu
   end
 end
 
-# Two concurrent `agent_send` calls on an idle retained child cannot both pass `resume_allowed`: one starts the
-# held turn and the other is refused with `"is running"`, before the held reply is released.
+# Two concurrent `agent_send` calls on an idle retained child cannot both be admitted for it: while the first one
+# is admitted and waits inside its send, the second is refused as another send in flight; the first then starts
+# the held turn.
 def test_concurrent_agent_send_on_idle_retained_child_refuses_second_immediately() -> Result[Void]
   calls: Channel[Core.Call] = Channel.new(4)
   replies = ["spawn.sse", "text.sse", "text.sse@hold", "text.sse"]
@@ -527,20 +607,30 @@ def test_concurrent_agent_send_on_idle_retained_child_refuses_second_immediately
     parent = try H.new_session(h)
     host = try host_of_after(h, parent, calls)
     tools = retained_tools()
-    ctx = retained_ctx(host, parent, h.work)
     child = try host.create.call(Core.NewChild(retain: some(true)))
-    results: Channel[Result[String]] = Channel.new(2)
+    entered: Channel[Bool] = Channel.new(1)
+    gate: Channel[Bool] = Channel.new(1)
+    gated = host.with(
+      send: ->(id: String, text: String) {
+        if id == child
+          _ = entered.send(true, 0)
+          _ = gate.recv(5000)
+        end
+
+        host.send.call(id, text)
+      },
+    )
+
+    ctx = retained_ctx(gated, parent, h.work)
     payload = try JSON.parse("{\"id\": \"#{child}\", \"text\": \"Go.\"}")
-    t1 = Task.spawn(-> { _ = results.send(tools.send.run.call(ctx, payload), 5000) })
-    t2 = Task.spawn(-> { _ = results.send(tools.send.run.call(ctx, payload), 5000) })
-    # Both answer while the winner's turn is still held on its model reply.
-    both = [try results.recv(3000), try results.recv(3000)]
-    Task.await(t1)
-    Task.await(t2)
-    refused = both.select { |r| not r.ok? }
-    try Test.eq(refused.size, 1)
-    try Test.assert(message_of(refused[0]).include?("is running"), "unexpected refusal: #{refused[0]}")
-    try Test.eq(both.select { |r| r.ok? }.map { |r| r.unwrap_or("") }, [child])
+    results: Channel[Result[String]] = Channel.new(1)
+    first = Task.spawn(-> { _ = results.send(tools.send.run.call(ctx, payload), 5000) })
+    _ = try entered.recv(5000)
+    second = tools.send.run.call(ctx, payload)
+    try Test.assert(message_of(second).include?("in flight"), "unexpected answer: #{second}")
+    _ = gate.send(true, 0)
+    try Test.eq(try results.recv(5000), ok(child))
+    Task.await(first)
     H.release(h)
     _ = try H.until_history(h, parent, ["[retained as #{child}]"])
     _ = try H.idle(h, parent)
@@ -788,6 +878,7 @@ private
 struct RetainedTools
   agent: Spec.Tool
   send: Spec.Tool
+  stop: Spec.Tool
   list: Spec.Tool
   delete: Spec.Tool
 end
@@ -809,7 +900,7 @@ def retained_tools(limits: Optional[Agents.Limits] = none) -> RetainedTools
     Agents.Saving(port: none, wanted: ATS.new(), timers: ATS.new()),
   )
 
-  RetainedTools(agent: tools[0], send: tools[1], list: tools[3], delete: tools[4])
+  RetainedTools(agent: tools[0], send: tools[1], stop: tools[2], list: tools[3], delete: tools[4])
 end
 
 def retained_ctx(host: Core.Host, session: String, root: String) -> Spec.Context

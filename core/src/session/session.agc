@@ -49,6 +49,24 @@ struct Sessions
   reloading: Channel[Bool]
   ## How long a reload waits for the one that runs.
   reload_wait_ms: Int
+  ## Closing it ends the disconnect sweep task (`start`); none when the rule is disabled.
+  sweep_stop: Optional[Channel[Bool]] = none
+  ## The disconnect sweep task, joined at `stop` so no sweep outlives the registry.
+  sweep_task: Optional[Task[Void]] = none
+end
+
+## A loaded top-level session with its loaded children, for the disconnect sweep: the sweep prunes each session's
+## presence and stops a past-the-grace one's children, all outside the registry actor, so a slow session never holds
+## it.
+struct Unattended
+  parent: Address[SessionActor.Msg]
+  children: List[LoadedChild]
+end
+
+## A loaded child: its id, which the parent's exemptions name, and its actor.
+struct LoadedChild
+  id: String
+  address: Address[SessionActor.Msg]
 end
 
 ## How many sessions the server has, how many of them work now (a turn or a shell command; only a loaded session can),
@@ -94,18 +112,88 @@ def start(given: Config.Options, store: Optional[Store.Port] = none) -> Sessions
 
   gate: Channel[Bool] = Channel.new(1)
   _ = gate.send(true, 0)
+  # The disconnect sweep: a task of the registry start asks for the sessions with loaded children every tick (a
+  # fraction of the grace), checks and stops them outside the registry actor, and closing `sweep_stop` ends it
+  # with the registry. No task when the rule is disabled (grace 0).
+  sweep_stop: Optional[Channel[Bool]] = none
+  sweep_task: Optional[Task[Void]] = none
+  if options.disconnect_grace_ms > 0
+    stop_sweep: Channel[Bool] = Channel.new(1)
+    tick = [[options.disconnect_grace_ms / 4, 25].max.unwrap!, 1000].min.unwrap!
+    sweep_task = some(Task.spawn(-> { sweep(registry.address, stop_sweep, tick) }))
+    sweep_stop = some(stop_sweep)
+  end
+
   Sessions(
     registry: registry,
     options: options,
     dir: folder(options),
     reloading: gate,
     reload_wait_ms: options.reload_wait_ms,
+    sweep_stop: sweep_stop,
+    sweep_task: sweep_task,
   )
+end
+
+# Sweeps every `tick_ms` until `stop` closes `stopping`, or the registry no longer answers. The registry only names
+# the sessions; the checks and stops run here, one after another, so neither the registry actor nor a passing tick
+# waits on them, and a close ends the sweep between two groups.
+def sweep(at: Address[Msg], stopping: Channel[Bool], tick_ms: Int) -> Void
+  while true
+    _ = stopping.recv(tick_ms)
+    return if stopping.closed?
+
+    replied: Result[List[Unattended]] = Actor.call(at, CALL_MS) do |reply| Msg.Unattended(reply) end
+    case replied
+      ok(groups) ->
+        for group in groups
+          return if stopping.closed?
+
+          stop_unattended(group, stopping)
+        end
+
+      error(_) -> return
+    end
+  end
+end
+
+# Prunes the group's session presence, which is how the grace learns when its last client left, and stops its
+# children while it stays past the disconnect grace, but for those that detached work started. The parent is asked
+# again before each stop, so a client that reconnects between two stops ends the group at once; one that reconnects
+# between that answer and the stop still loses that child's turn. An idle child is left alone, and a close of
+# `stopping` ends the group between two children.
+def stop_unattended(group: Unattended, stopping: Channel[Bool]) -> Void
+  return if not SessionActor.beyond_grace(group.parent)
+
+  for child in group.children
+    return if stopping.closed?
+    next if not running?(child.address)
+
+    if SessionActor.beyond_grace(group.parent, some(child.id))
+      _ = SessionActor.stop(child.address, none)
+    end
+  end
+end
+
+# Whether the session runs a turn or a shell command now; a session that does not answer is taken as idle.
+def running?(address: Address[SessionActor.Msg]) -> Bool
+  case SessionActor.load(address)
+    ok(load) -> load.running
+    error(_) -> false
+  end
 end
 
 ## Stops the registry and the sessions it runs.
 def stop(sessions: Sessions) -> Void
+  for stopping in option_list(sessions.sweep_stop)
+    stopping.close
+  end
+
   _ = Actor.stop(sessions.registry, CALL_MS)
+  for task in option_list(sessions.sweep_task)
+    Task.await(task)
+  end
+
   Extensions.stop_observers(sessions.options.observers)
   for holder in option_list(sessions.options.logins)
     Logins.stop(holder)
@@ -334,8 +422,9 @@ def subscribe(sessions: Sessions, id: String, last: Optional[Int]) -> Result[Cha
   SessionActor.subscribe(try find(sessions, id), last)
 end
 
-def send(sessions: Sessions, id: String, text: String) -> Result[Protocol.MessageAccepted]
-  SessionActor.send(try find(sessions, id), text)
+## Starts a turn or queues the message into the running one; `detached` marks it as detached work (`detach`).
+def send(sessions: Sessions, id: String, text: String, detached: Bool = false) -> Result[Protocol.MessageAccepted]
+  SessionActor.send(try find(sessions, id), text, detached)
 end
 
 def update(sessions: Sessions, id: String, change: Protocol.UpdateSession) -> Result[Void]
@@ -673,6 +762,9 @@ enum Msg
   Listed(List[Cached])
   ## A session file written outside the registry (a fork), to list.
   Adopt(Store.Header, Store.Ref, Actor.Reply[Bool])
+  ## The loaded top-level sessions, with their children's addresses: one tick of the disconnect sweep asks for them
+  ## and does its own per-session calls, so the registry actor never waits on a session.
+  Unattended(Actor.Reply[List[Unattended]])
 end
 
 ## What a list read of one session file, valid while its size and time of change stay.
@@ -817,6 +909,10 @@ def handle(registry: Registry, msg: Msg) -> Actor.Step[Registry]
       find_session(registry, id, reply)
 
     Msg.Load(id, read) -> Actor.continue(registered(registry, id, read))
+
+    Msg.Unattended(reply) ->
+      Actor.reply(reply, unattended(registry))
+      Actor.continue(registry)
 
     Msg.Delete(id, reply) ->
       found = registry.sessions.select { |entry| entry.summary.id == id }
@@ -1033,6 +1129,8 @@ def open_session(
   resuming: ATS[String, Bool] = ATS.new()
   wanted: ATS[String, Bool] = ATS.new()
   timers: ATS[String, Address[Bool]] = ATS.new()
+  steered: ATS[String, String] = ATS.new()
+  claimed: ATS[String, String] = ATS.new()
 
   header = Store.Header(
     id: new_id(registry.sessions.size),
@@ -1057,9 +1155,15 @@ def open_session(
   end
 
   file = try Store.create(port, folder(options), header)
-  saving = Agents.Saving(port: none, wanted: wanted, timers: timers)
+  saving = Agents.Saving(port: none, wanted: wanted, timers: timers, steered: some(steered), claimed: some(claimed))
   if parent.none?
-    saving = Agents.Saving(port: some(Store.artifacts(file)), wanted: wanted, timers: timers)
+    saving = Agents.Saving(
+      port: some(Store.artifacts(file)),
+      wanted: wanted,
+      timers: timers,
+      steered: some(steered),
+      claimed: some(claimed),
+    )
   end
 
   context = context.with(
@@ -1144,9 +1248,17 @@ def read(options: Config.Options, listed: Entry, at: Address[Msg]) -> Result[Loa
   resuming: ATS[String, Bool] = ATS.new()
   wanted: ATS[String, Bool] = ATS.new()
   timers: ATS[String, Address[Bool]] = ATS.new()
-  saving = Agents.Saving(port: none, wanted: wanted, timers: timers)
+  steered: ATS[String, String] = ATS.new()
+  claimed: ATS[String, String] = ATS.new()
+  saving = Agents.Saving(port: none, wanted: wanted, timers: timers, steered: some(steered), claimed: some(claimed))
   if saved.header.parent.none?
-    saving = Agents.Saving(port: some(Store.artifacts(listed.file)), wanted: wanted, timers: timers)
+    saving = Agents.Saving(
+      port: some(Store.artifacts(listed.file)),
+      wanted: wanted,
+      timers: timers,
+      steered: some(steered),
+      claimed: some(claimed),
+    )
   end
 
   context = base.with(
@@ -1297,6 +1409,7 @@ def entry(
     parent_at: parent_at,
     ceiling: ceiling,
     wakes_max: options.wakes_max,
+    disconnect_grace_ms: options.disconnect_grace_ms,
   )
 
   setup = SessionActor.switched(base, endpoint).with(model: header.model, refused: refusal(options, provider))
@@ -1797,6 +1910,32 @@ def loaded(all: List[Entry]) -> List[Address[SessionActor.Msg]]
   all.flat_map { |entry| option_list(entry.session).map { |session| session.address } }
 end
 
+# The loaded top-level sessions that have loaded children, with those children: the disconnect sweep asks for them
+# and then prunes and stops them itself, so the registry never calls a session. One pass over the sessions finds
+# the children of all.
+def unattended(registry: Registry) -> List[Unattended]
+  kids: Map[String, List[LoadedChild]] = {}
+  for entry in registry.sessions
+    for parent in option_list(entry.header.parent)
+      for session in option_list(entry.session)
+        found = LoadedChild(id: entry.summary.id, address: session.address)
+        kids = kids.put(parent, kids.get(parent).unwrap_or([]).push(found))
+      end
+    end
+  end
+
+  groups: List[Unattended] = []
+  for entry in registry.sessions
+    for session in option_list(entry.session)
+      for children in option_list(kids.get(entry.summary.id))
+        groups = groups.push(Unattended(parent: session.address, children: children))
+      end
+    end
+  end
+
+  groups
+end
+
 def find(sessions: Sessions, id: String) -> Result[Address[SessionActor.Msg]] = find_at(sessions.registry.address, id)
 
 def find_at(at: Address[Msg], id: String) -> Result[Address[SessionActor.Msg]]
@@ -1867,6 +2006,11 @@ def host_of(at: Address[Msg], options: Config.Options, header: Store.Header) -> 
   Extensions.Host(
     create: ->(child: Extensions.NewChild) { child_created(at, options, header, child) },
     send: ->(id: String, text: String) { host_send(reach, id, text) },
+    steer: some(
+      ->(id: String, text: String, expected: String) {
+        kept_by(reach, id, SessionActor.steer(try admitted_child(reach, id), text, expected))
+      },
+    ),
     stop: ->(id: String) { host_stop(reach, id, none) },
     stop_turn: some(->(id: String, turn: String) { host_stop(reach, id, some(turn)) }),
     delete: ->(id: String) { host_delete(reach, id) },
@@ -1876,6 +2020,9 @@ def host_of(at: Address[Msg], options: Config.Options, header: Store.Header) -> 
     },
     retained: -> { retained_of(reach) },
     wake: some(->(id: String, text: String, source: String) { host_wake(reach, id, text, source) }),
+    answer: some(
+      ->(id: String, child: String, turn: String, text: String) { host_answer(reach, id, child, turn, text) },
+    ),
   )
 end
 
@@ -1889,6 +2036,19 @@ def host_wake(reach: Reach, id: String, text: String, source: String) -> Result[
   end
 
   error("no session #{id}", kind: Protocol.KIND_SESSION_NOT_FOUND)
+end
+
+# The answer of a child of this session, which wakes the session itself; other ids are refused as not found.
+def host_answer(
+  reach: Reach,
+  id: String,
+  child: String,
+  turn: String,
+  text: String,
+) -> Result[Protocol.MessageAccepted]
+  return error("no session #{id}", kind: Protocol.KIND_SESSION_NOT_FOUND) if id != reach.session
+
+  SessionActor.child_answer(try find_at(reach.at, id), child, turn, text)
 end
 
 ## The ids of the session's retained subagents, oldest first: the persisted children that stay after a restart.
@@ -1916,6 +2076,7 @@ def child_created(
 ) -> Result[String]
   return error("a child session cannot start sessions", kind: Protocol.KIND_INVALID) if header.parent.some?
 
+  try disconnect_check(at, header.id)
   parent = try SessionActor.snapshot(try find_at(at, header.id))
   profile = child.profile
   if profile.none?
@@ -1940,9 +2101,9 @@ def child_created(
   end
 
   ceiling = some(parent.profile.map { |shown| shown.name }.unwrap_or(Profiles.DEFAULT))
-  parent_at = some(try find_at(at, header.id))
+  parent_address = try find_at(at, header.id)
   retain = child.retain.unwrap_or(false)
-  id = try created_at(at, options, request, some(header.id), true, ceiling, parent_at, retain)
+  id = try created_at(at, options, request, some(header.id), true, ceiling, some(parent_address), retain)
   # The confinement of the file tools is a setting of the session, like the fork's: the child inherits the parent's
   # effective confinement now (a `PATCH` before this call counts), never the server's default, and a child that is
   # not as confined as its parent must not stay.
@@ -1986,16 +2147,53 @@ def host_send(reach: Reach, id: String, text: String) -> Result[Protocol.Message
     return SessionActor.wake(try find_at(reach.at, id), text, "child:#{reach.session}") if id == parent
   end
 
+  kept_by(reach, id, SessionActor.send(try admitted_child(reach, id), text))
+end
+
+# The child `id` of this session, ready for a message: refused past the disconnect grace, running or idle (an idle
+# child would start a turn, and the next sweep would stop a running one with the text), and confined as its parent
+# is. The check runs first, so a refused send changes nothing.
+def admitted_child(reach: Reach, id: String) -> Result[Address[SessionActor.Msg]]
   child = try child_at(reach, id)
+  try disconnect_check(reach.at, reach.session)
   parent = try SessionActor.snapshot(try find_at(reach.at, reach.session))
-  if parent.confine
-    seen = try SessionActor.snapshot(child)
-    if not seen.confine
-      try SessionActor.update(child, Protocol.UpdateSession(confine: some(true)))
-    end
+  if parent.confine and not (try SessionActor.snapshot(child)).confine
+    try SessionActor.update(child, Protocol.UpdateSession(confine: some(true)))
   end
 
-  SessionActor.send(child, text)
+  ok(child)
+end
+
+# What a send or steer to the child `id` answered; one that reached a turn of it keeps the child for the detached
+# work that sent it, so a refused or failed one, or a steer the child refused, keeps nothing.
+def kept_by(reach: Reach, id: String, sent: Result[Protocol.MessageAccepted]) -> Result[Protocol.MessageAccepted]
+  accepted = try sent
+  if not accepted.turn_id.empty?
+    try SessionActor.detached_child(try find_at(reach.at, reach.session), id, accepted.turn_id)
+  end
+
+  ok(accepted)
+end
+
+## The disconnect refusal of starting or resuming a subagent of `id`: past the disconnect grace
+## (`FINN_DISCONNECT_GRACE_MS`) no client has been attached to it, so no new subagent turn starts until one
+## reconnects. A session that cannot be found is left to the caller's own refusal. The kind is the closest the
+## protocol has (a client retrying now still finds no client attached); the message names the disconnect.
+def disconnect_check(at: Address[Msg], id: String) -> Result[Void]
+  case find_at(at, id)
+    ok(address) ->
+      if SessionActor.beyond_grace(address)
+        error(
+          "no client has been attached to this session past the disconnect grace " +
+          "(FINN_DISCONNECT_GRACE_MS); reconnect to start a subagent or send to one",
+          kind: Protocol.KIND_SESSION_BUSY,
+        )
+      else
+        ok()
+      end
+
+    error(_) -> ok()
+  end
 end
 
 def host_stop(reach: Reach, id: String, turn: Optional[String]) -> Result[Bool]
@@ -2010,6 +2208,11 @@ def host_delete(reach: Reach, id: String) -> Result[Void]
   end
 
   try try deleted
+  case find_at(reach.at, reach.session)
+    ok(parent) -> SessionActor.child_gone(parent, id)
+    error(_) -> nil
+  end
+
   ok()
 end
 

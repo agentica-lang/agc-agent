@@ -1,7 +1,8 @@
 {
   "new_session": {"cwd": "/home/ana/project", "model": "qwen2.5-0.5b", "api": "openai_responses", "provider": "fireworks", "profile": "plan", "remember": true},
   "new_session_default_model": {"cwd": "/home/ana/project", "model": null, "api": null, "provider": null, "profile": null, "remember": null},
-  "send_message": {"text": "Write hello.txt, then run it."},
+  "send_message": {"text": "Write hello.txt, then run it.", "detach": null},
+  "send_message_detached": {"text": "Write hello.txt, then run it.", "detach": true},
   "approve": {"decision": "allow"},
   "health": {"version": "0.0.1", "wire": "5d41402abc4b2a76b9719d911017c592"},
   "server_info": {"port": 41234, "token": "3f9a0c", "pid": 4242},

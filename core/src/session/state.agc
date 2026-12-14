@@ -115,6 +115,9 @@ struct Setup
   skills: List[String] = []
   ## How often a wake may start a turn per user message (`FINN_WAKES_MAX`); 0 is no cap.
   wakes_max: Int = 100
+  ## How long a session may go with no client attached (after having had one) before its running subagent turns
+  ## stop (`FINN_DISCONNECT_GRACE_MS`); 0 disables the rule.
+  disconnect_grace_ms: Int = 30_000
 end
 
 ## What a reload gives a session: its system prompt with the project's `AGENTS.md` and the skills catalog read again,
@@ -138,10 +141,17 @@ end
 enum Msg
   Snapshot(Actor.Reply[Protocol.Session])
   Subscribe(Optional[Int], Actor.Reply[Channel[Bytes]])
-  Send(String, Actor.Reply[Result[Protocol.MessageAccepted]])
+  ## A user's message: `Bool` marks it as detached work (`detach` of the request).
+  Send(String, Bool, Actor.Reply[Result[Protocol.MessageAccepted]])
+  ## A message for the running turn only: it queues as `Send` does while a turn runs, and is dropped with an empty
+  ## `turn_id` when none does, so it never starts a turn.
+  Steer(String, String, Actor.Reply[Result[Protocol.MessageAccepted]])
   ## A wake: `text` from `source` (`child:ID` for a child's answer, `extension` otherwise). It starts a turn like a
   ## user's message does, unless the stop window is open or the cap is reached, when it parks for the next one.
   Wake(String, String, Actor.Reply[Result[Protocol.MessageAccepted]])
+  ## The answer of a child (its id, the answered turn, then the text): a wake from `child:ID` that lets a child kept
+  ## by detached work go.
+  ChildAnswer(String, String, String, Actor.Reply[Result[Protocol.MessageAccepted]])
   ## Gives the events of `names` to `handler` until the session stops; watching the same names again keeps the first.
   Watch(List[String], Fn[Extensions.Seen, Void], Actor.Reply[Bool])
   Answer(String, Protocol.Decision, Actor.Reply[Result[Void]])
@@ -161,6 +171,14 @@ enum Msg
   AllowsChild(String, String, Actor.Reply[Bool])
   ## Since when no client is attached, after the subscribers that left are dropped; none while one is attached.
   AloneSince(Actor.Reply[Optional[Int]])
+  ## Whether the session is past the disconnect grace: it had a client, lost the last one past
+  ## `disconnect_grace_ms` ago, and no detached turn runs; for a child id, also that detached work did not start it.
+  BeyondGrace(Optional[String], Actor.Reply[Bool])
+  ## A child that the running turn's send or steer reached (its id, then the turn it reached): kept past the
+  ## disconnect grace when that turn is detached work, unless that turn's answer already came.
+  DetachedChild(String, String, Actor.Reply[Bool])
+  ## A child deleted since: detached work keeps it no longer.
+  ChildGone(String)
   Ask(String, Agent.Ask, Channel[Protocol.Decision])
   Expire(String)
   Commit(String, List[LLM.Message], List[String], List[Agent.Queued])
@@ -232,6 +250,9 @@ struct Unread
   id: String
   text: String
   source: Optional[String] = none
+  ## Whether it is detached work (sent with `detach`, or a kept child's answer), so the turn it starts is one the
+  ## disconnect rule leaves alone.
+  detached: Bool = false
 end
 
 ## A wake that waits for the next user message: its text, and who sent it (`child:ID` or `extension`).
@@ -279,6 +300,18 @@ struct State
   resolved: List[String] = []
   ## Since when no client is attached.
   alone_since: Optional[Int] = none
+  ## Whether a client (an SSE subscriber, never an internal observer) attached at least once since the load: the
+  ## disconnect rule never fires for a session that never had one.
+  ever_attached: Bool = false
+  ## The turn a user message sent with `detach` (`finn -p --detach`, which reads no events) started or queued
+  ## into: its id, cleared when that turn ends. While it runs, the disconnect rule leaves this session's subagent
+  ## turns alone.
+  detached_turn: Optional[String] = none
+  ## The children that detached work sent to, until their answer wakes this session: the disconnect rule leaves
+  ## their turns and wakes alone, and that answer's turn is detached work too.
+  detached_children: List[String] = []
+  ## The last answered turn of each child: a send or steer noted after that turn's answer keeps nothing.
+  answered_turns: Map[String, String] = {}
   ## Why the last write to the file failed; none once one works. The next write starts on a new line, since the failed
   ## one may have left part of its line.
   broken: Optional[String] = none

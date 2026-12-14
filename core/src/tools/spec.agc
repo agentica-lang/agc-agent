@@ -44,6 +44,10 @@ end
 struct Host
   create: Fn[NewChild, Result[String]]
   send: Fn[String, String, Result[Protocol.MessageAccepted]]
+  ## Queues a message into the running turn of a child (id, text, the turn expected), as `send` does, and never starts
+  ## one: an empty `turn_id` when the expected turn no longer runs, and then nothing was sent. None takes every child
+  ## as idle.
+  steer: Optional[Fn[String, String, String, Result[Protocol.MessageAccepted]]] = none
   stop: Fn[String, Result[Bool]]
   ## Stops a child's turn only while it is that turn: `false` when it is over. None stops through `stop`.
   stop_turn: Optional[Fn[String, String, Result[Bool]]] = none
@@ -55,6 +59,9 @@ struct Host
   ## Wakes the session itself (or its parent) with `source` kept, as `send` to those ids does; none falls back to
   ## `send`, which wakes with `extension` or `child:ID`.
   wake: Optional[Fn[String, String, String, Result[Protocol.MessageAccepted]]] = none
+  ## Wakes the session itself with the answer of its child (own id, child id, the answered turn, text): as `wake`
+  ## with `child:ID`, and it lets a child that detached work keeps go. None falls back to `wake`.
+  answer: Optional[Fn[String, String, String, String, Result[Protocol.MessageAccepted]]] = none
 end
 
 ## A background job to start: the session it belongs to, the command (already as the words `env -i` runs it), the

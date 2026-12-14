@@ -779,7 +779,7 @@ end
 
 # Sends the task and leaves the turn to the server: queued into the running one (`message_id`), or a new one.
 def detach(chat: Chat, text: String) -> Result[Int]
-  case Client.send_message(chat.server, chat.id, text)
+  case Client.send_message(chat.server, chat.id, text, detach: true)
     ok(accepted) ->
       _ = note(chat, accepted_note(accepted))
       if chat.options.json

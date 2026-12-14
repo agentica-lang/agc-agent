@@ -4,9 +4,11 @@
 ## removes one. They run over the session's own handle (`Spec.Context.host`), so a stranger's id, a deleted child
 ## and the session itself are refused exactly as the handle refuses them. Each answer wakes the session as a message
 ## of its own, cut at `MAX_ANSWER_CHARS` characters, under the child's name and provider and model;
-## `Limits.timeout_ms` stops a turn that runs too long, and its wake keeps the part of the answer there is. A child
-## stays open for `agent_send` follow-up and dies with its parent. One watcher per child dispatches each
-## `turn_finished` by turn id to the parent's wake, whose entry holds the real id of the session to wake. A turn
+## `Limits.timeout_ms` stops a turn that runs too long, and its wake keeps the part of the answer there is. A send
+## to a running child queues into its session like a user message mid-turn and steers its turn at the next step
+## boundary, without cancelling it. A child stays open for `agent_send` follow-up and dies with its parent. One
+## watcher per child dispatches each `turn_finished` by turn id to the parent's wake, whose entry holds the real id
+## of the session to wake. A turn
 ## nobody is owed a wake for is stale and never wakes. A wake is owed before its send runs. The send's accepted turn
 ## is recorded at once; a finish that lands before that finds no expectation and wakes nothing, and the send
 ## reconciles it from its own snapshot, waking exactly once for a turn that already ended. The expected turn is
@@ -30,8 +32,9 @@
 ## A task with `retain: true` keeps its child as a retained subagent instead: its conversation is kept on disk under
 ## the parent's id, so it stays discoverable after a server restart (`agent_list`) without appearing in the session
 ## list, and resumes with its prior context (`agent_send` with its id). A resumed child re-attaches to the same
-## parent identity and authority, and is refused while it runs, when its folder is gone, or when it would escape the
-## parent's confinement or trust. A retained child is removed by `agent_delete` or with its parent; its worktree or
+## parent identity and authority, and is refused when its folder is gone or when it would escape the
+## parent's confinement or trust; a send while it runs queues into its turn instead. A retained child is removed
+## by `agent_delete` or with its parent; its worktree or
 ## folder, when it has one of its own, is always left in place for explicit cleanup by hand. A restart never restarts
 ## a child: its cut turn ends as `cancelled` in its file, with no tool call replayed and no new turn started. Without
 ## `retain` a child stays open for follow-up until it is deleted or its parent is.
@@ -67,6 +70,12 @@ struct Saving
   ## The timer of each background turn with a timeout, by `child\nturn`: the address its stop goes to, so a turn
   ## that ends first ends its timer. Every completion, timeout, delete or release clears it, as it does `wanted`.
   timers: ATS[String, Address[Bool]]
+  ## The turn each child's last steer queued into: only a turn that this steer may have started next takes the owed
+  ## wake over (`moved_on`). None tracks no steer, and then no wake moves.
+  steered: Optional[ATS[String, String]] = none
+  ## The last turn of each child whose wake this session claimed (its finish, timeout or stop): a steer into it, while
+  ## it still runs, is refused. None tracks no claim.
+  claimed: Optional[ATS[String, String]] = none
 end
 
 ## The subagent tools: a roster read fresh on every call (and naming the profiles in their description), the bounds,
@@ -100,7 +109,8 @@ def tools(
       name: SEND,
       description: (
         "Send a follow-up message to one of the session's subagents, or resume a retained one with its prior " +
-        "context: `agent_list` lists them. It answers at once with the id, and the child's next answer wakes this " +
+        "context: `agent_list` lists them. Sent while the child runs, it queues into its running turn and steers " +
+        "it at its next step boundary. It answers at once with the id, and the child's next answer wakes this " +
         "session later as a message of its own (the part of it there is when `FINN_SUBAGENT_TIMEOUT_MS` stops its " +
         "turn); do not wait or poll for it. With `deliverable: true` it also saves the answer as a Markdown " +
         "deliverable in this session: the wake carries the reference, read back with `read_tool_output`."
@@ -362,9 +372,10 @@ def run_send(
 
   retained = (try host.retained.call()).include?(args.id)
   if retained
-    # `false` blocks a second concurrent resume of this child without claiming a cap slot before `resume_allowed`.
+    # `false` blocks a second send to the same child while this one is admitted, without claiming a cap slot
+    # before `resume_allowed`.
     if not resuming.put_new(args.id, false)
-      return error("subagent #{args.id} is running; wait for its answer or stop it with agent_stop first")
+      return error("another agent_send to subagent #{args.id} is in flight; wait for its answer or stop it")
     end
 
     case resume_allowed(host, own, args.id, trusted)
@@ -373,12 +384,22 @@ def run_send(
         resuming.delete(args.id)
         return error(e)
     end
+  end
 
+  # A running child takes the text into its turn and needs no cap slot. The steer itself says whether a turn ran,
+  # so a turn that ends meanwhile never lets the send start an uncapped one: only an idle child claims a slot and
+  # starts a turn.
+  store = gated(ctx, saving)
+  steered = try steer_async(host, own, args, limits, turns, wakes, names, locks, store, retained, resuming)
+  for id in option_list(steered)
+    return ok(id)
+  end
+
+  if retained
     try claim_resume_slot(host, args.id, limits, turns, wakes, locks, saving, resuming)
   end
 
   held = retained or try claim_followup_slot(host, args.id, limits, turns, wakes, locks, saving, resuming)
-  store = gated(ctx, saving)
   send_async(host, own, args, limits, turns, wakes, names, locks, store, held, resuming)
 end
 
@@ -541,16 +562,14 @@ def delete_leftover(child: Protocol.Session, parent: Protocol.Session, env: Fn[S
   end
 end
 
-## Whether `agent_send` may resume the retained child `id`: it must be idle (one live writer per child), its folder
-## must still exist, and it must not escape the parent's current confinement or trust. Anything else is refused
-## before any message is sent: no folder is recreated, no turn is restarted, and no unfinished tool call is replayed.
-## A child gone since, a stranger's id and the session itself are refused exactly as the handle refuses them.
+## Whether `agent_send` may send to the retained child `id`: its folder must still exist, and it must not escape the
+## parent's current confinement or trust. Anything else is refused before any message is sent: no folder is
+## recreated, no turn is restarted, and no unfinished tool call is replayed. A running child is admitted: the send
+## queues into its turn like a user message mid-turn, delivered at its next step boundary without cancelling it;
+## one live admission at a time (the caller's `resuming` claim) keeps two concurrent sends from racing one child. A
+## child gone since, a stranger's id and the session itself are refused exactly as the handle refuses them.
 def resume_allowed(host: Spec.Host, own: String, id: String, trusted: List[String]) -> Result[Void]
   child = try retained_child(host, id)
-
-  for _ in option_list(child.turn_id)
-    return error("subagent #{id} is running; wait for its answer or stop it with agent_stop first")
-  end
 
   opened_child = case Sandbox.open(child.cwd)
     ok(real) -> ok(real)
@@ -661,9 +680,16 @@ def take_wake(
   turn: String,
   turns: ATS[String, String],
   wakes: ATS[String, String],
+  saving: Saving,
 ) -> Optional[String]
   claim_lock(locks, child)
   claimed = claim_wake_held(child, turn, turns, wakes)
+  if claimed.some?
+    for table in option_list(saving.claimed)
+      table.put(child, turn)
+    end
+  end
+
   release_lock(locks, child)
   claimed
 end
@@ -687,8 +713,12 @@ def claim_wake_held(
 end
 
 # The turn a send to `child` started or queued into, so its finish can be reconciled.
-def send_turn(host: Spec.Host, child: String, text: String) -> Result[String]
-  case host.send.call(child, text)
+def send_turn(
+  sending: Fn[String, String, Result[Protocol.MessageAccepted]],
+  child: String,
+  text: String,
+) -> Result[String]
+  case sending.call(child, text)
     ok(sent) -> ok(sent.turn_id)
     error(e) -> error(e.message)
   end
@@ -728,10 +758,10 @@ def reconcile_async(
         none ->
           # Idle: the accepted turn already ended. Whoever of this call and the racing watcher claims the
           # still-owed wake delivers it; the wake itself runs past the claim, never under the lock.
-          case take_wake(locks, child, accepted, turns, wakes)
+          case take_wake(locks, child, accepted, turns, wakes, saving)
             some(_) ->
               end_timer(saving, child, accepted)
-              wake_now(host, own, child, names, saving, "ended")
+              wake_now(host, own, child, accepted, names, saving, "ended")
               ok()
             none -> ok()
           end
@@ -788,7 +818,7 @@ def run_async(
     shown = shown.put(child, suffixed(place))
     # The wake is owed before the send runs.
     prior = claim_wake(child, own, wakes)
-    case ensure_watch(host, child, turns, wakes, names, locks, saving)
+    case ensure_watch(host, child, limits, turns, wakes, names, locks, saving)
       error(e) ->
         release_slots(resuming, slots)
         unstarted(host, child, place, turns, wakes, names, saving, env)
@@ -797,7 +827,7 @@ def run_async(
       ok(_) -> nil
     end
 
-    case send_turn(host, child, task.prompt)
+    case send_turn(host.send, child, task.prompt)
       error(e) ->
         release_slots(resuming, slots)
         unstarted(host, child, place, turns, wakes, names, saving, env)
@@ -915,13 +945,13 @@ def timed_out(
   for now in option_list(running)
     return if not now.empty? and now != turn
 
-    for own in option_list(take_wake(locks, child, turn, turns, wakes))
+    for own in option_list(take_wake(locks, child, turn, turns, wakes, saving))
       reason = "ended"
       if now == turn
         reason = stopped_reason(host, child, turn, limits, turns)
       end
 
-      wake_now(host, own, child, names, saving, reason)
+      wake_now(host, own, child, turn, names, saving, reason)
     end
   end
 end
@@ -959,6 +989,161 @@ def capped(max: Int) -> String
   )
 end
 
+# Steers `args` into the child's running turn, decided under the claim lock before the text goes: the turn this
+# session owes a wake for, or one it does not track (a job's note or a message started it), which it adopts as a send
+# would, with the wake owed, a timer and no cap slot. A turn whose wake this session claimed, or a tracked turn that
+# ended for a later one, is ending: refused, with nothing sent. The child queues the text only while it still runs
+# that turn; otherwise nothing was sent or owed, `resuming` is kept, and the answer is none.
+def steer_async(
+  host: Spec.Host,
+  own: String,
+  args: SendArgs,
+  limits: Limits,
+  turns: ATS[String, String],
+  wakes: ATS[String, String],
+  names: ATS[String, String],
+  locks: ATS[String, Bool],
+  saving: Saving,
+  held: Bool,
+  resuming: ATS[String, Bool],
+) -> Result[Optional[String]]
+  id = args.id
+  return ok(none) if host.steer.none?
+
+  running = case host.snapshot.call(id)
+    ok(session) -> session.turn_id.unwrap_or("")
+    error(_) -> ""
+  end
+
+  return ok(none) if running.empty?
+
+  case ensure_watch(host, id, limits, turns, wakes, names, locks, saving)
+    error(e) ->
+      if held
+        resuming.delete(id)
+      end
+
+      return error(e.message)
+    ok(_) -> nil
+  end
+
+  claim_lock(locks, id)
+  tracked = turns.get(id).unwrap_or("")
+  owed = wakes.get(id).ok?
+  ending = claimed_turn(saving, id) == running or (owed and not tracked.empty? and tracked != running)
+  busy = owed and tracked.empty?
+  prior: Optional[String] = none
+  if not ending and not busy
+    # A tracked turn that owes no wake is stale: the running turn is adopted in its place.
+    if not owed
+      forget_turn_if(turns, id, tracked)
+    end
+
+    prior = claim_wake(id, own, wakes)
+    for table in option_list(saving.steered)
+      table.put(id, running)
+    end
+  end
+
+  release_lock(locks, id)
+  if ending or busy
+    if held
+      resuming.delete(id)
+    end
+
+    if ending
+      return error("subagent #{id}'s turn is ending (its answer is on its way); send again once it wakes this session")
+    end
+
+    return error("another send to subagent #{id} is in flight; send again in a moment")
+  end
+
+  idle = ->(_id: String, _text: String, _turn: String) { ok(Protocol.MessageAccepted(turn_id: "")) }
+  case host.steer.unwrap_or(idle).call(id, args.text, running)
+    ok(accepted) if not accepted.turn_id.empty? ->
+      # A timeout or stop that claimed the turn's wake meanwhile ends it: the text may never be read.
+      if not still_owed(locks, wakes, saving, id, own, accepted.turn_id)
+        unmark(locks, saving, id, running)
+        if held
+          resuming.delete(id)
+        end
+
+        return error("subagent #{id}'s turn is ending; the message may not be read")
+      end
+
+      want(saving, id, args.deliverable)
+      reconciled = reconcile_async(host, id, own, accepted.turn_id, prior, turns, wakes, names, locks, saving)
+      if held
+        resuming.delete(id)
+      end
+
+      try reconciled
+      time_turn(host, id, limits, turns, wakes, names, locks, saving)
+      ok(some(id))
+    ok(_) ->
+      unsteer(locks, wakes, saving, id, running, prior)
+      ok(none)
+    error(e) ->
+      unsteer(locks, wakes, saving, id, running, prior)
+      if held
+        resuming.delete(id)
+      end
+
+      error(e.message)
+  end
+end
+
+# Whether this session still owes the wake of the child's steered `turn`: no claim took it since the steer decided.
+def still_owed(
+  locks: ATS[String, Bool],
+  wakes: ATS[String, String],
+  saving: Saving,
+  child: String,
+  own: String,
+  turn: String,
+) -> Bool
+  claim_lock(locks, child)
+  owed = wakes.get(child).unwrap_or("") == own and claimed_turn(saving, child) != turn
+  release_lock(locks, child)
+  owed
+end
+
+def claimed_turn(saving: Saving, child: String) -> String
+  saving.claimed.map { |table| table.get(child).unwrap_or("") }.unwrap_or("")
+end
+
+# Takes back a steer that queued nothing: the wake it owed (unless the turn's own finish already claimed it) and its
+# steered mark.
+def unsteer(
+  locks: ATS[String, Bool],
+  wakes: ATS[String, String],
+  saving: Saving,
+  child: String,
+  turn: String,
+  prior: Optional[String],
+) -> Void
+  claim_lock(locks, child)
+  if wakes.get(child).ok?
+    abandon_wake(wakes, child, prior)
+  end
+
+  release_lock(locks, child)
+  unmark(locks, saving, child, turn)
+end
+
+# Drops the child's steered mark while it is still `turn`, under the claim lock.
+def unmark(locks: ATS[String, Bool], saving: Saving, child: String, turn: String) -> Void
+  claim_lock(locks, child)
+  for table in option_list(saving.steered)
+    if table.get(child).unwrap_or("") == turn
+      table.delete(child)
+    end
+  end
+
+  release_lock(locks, child)
+end
+
+# Sends `args`, starting a turn of the idle child: the child's id once its turn is tracked.
 def send_async(
   host: Spec.Host,
   own: String,
@@ -975,7 +1160,7 @@ def send_async(
   id = args.id
   # The wake is owed before the send runs.
   prior = claim_wake(id, own, wakes)
-  case ensure_watch(host, id, turns, wakes, names, locks, saving)
+  case ensure_watch(host, id, limits, turns, wakes, names, locks, saving)
     error(e) ->
       if held
         resuming.delete(id)
@@ -987,7 +1172,7 @@ def send_async(
     ok(_) -> nil
   end
 
-  sent = send_turn(host, id, args.text)
+  sent = send_turn(host.send, id, args.text)
   case sent
     error(e) ->
       if held
@@ -997,6 +1182,13 @@ def send_async(
       abandon_wake(wakes, id, prior)
 
       error(e.message)
+    ok(accepted) if accepted.empty? ->
+      if held
+        resuming.delete(id)
+      end
+
+      abandon_wake(wakes, id, prior)
+      error("subagent #{id} took the message into no turn; send it again")
     ok(accepted) ->
       want(saving, id, args.deliverable)
       reconciled = reconcile_async(host, id, own, accepted, prior, turns, wakes, names, locks, saving)
@@ -1105,6 +1297,7 @@ end
 def ensure_watch(
   host: Spec.Host,
   child: String,
+  limits: Limits,
   turns: ATS[String, String],
   wakes: ATS[String, String],
   names: ATS[String, String],
@@ -1114,13 +1307,14 @@ def ensure_watch(
   host.watch.call(
     child,
     ["turn_finished"],
-    ->(seen: Spec.Seen) { dispatch(host, child, turns, wakes, names, locks, saving, seen) },
+    ->(seen: Spec.Seen) { dispatch(host, child, limits, turns, wakes, names, locks, saving, seen) },
   )
 end
 
 def dispatch(
   host: Spec.Host,
   child: String,
+  limits: Limits,
   turns: ATS[String, String],
   wakes: ATS[String, String],
   names: ATS[String, String],
@@ -1145,9 +1339,11 @@ def dispatch(
   # turn's entry goes, so a newer turn stays tracked. The wake itself runs past the claim, never under the lock.
   case wakes.get(child)
     ok(_) ->
-      for own in option_list(take_wake(locks, child, turn, turns, wakes))
+      return if moved_on(host, child, limits, turn, turns, wakes, names, locks, saving)
+
+      for own in option_list(take_wake(locks, child, turn, turns, wakes, saving))
         end_timer(saving, child, turn)
-        wake_now(host, own, child, names, saving, reason)
+        wake_now(host, own, child, turn, names, saving, reason)
       end
 
     error(_) ->
@@ -1159,14 +1355,61 @@ def dispatch(
   end
 end
 
+# Whether the child already runs a turn after `turn`, which a message that landed as `turn` ended started (a steer
+# whose turn read no more messages): the owed wake moves to that turn, with a timer of its own, so its answer wakes
+# once and the cap counts it. Only when this session steered into `turn` (a later turn that a job's note or a wake
+# started takes nothing), and only while `turn` is still the expected one, under the claim lock. The steer's own
+# message is not followed: when `turn` read it and something else started the next turn, that turn still takes the
+# wake.
+def moved_on(
+  host: Spec.Host,
+  child: String,
+  limits: Limits,
+  turn: String,
+  turns: ATS[String, String],
+  wakes: ATS[String, String],
+  names: ATS[String, String],
+  locks: ATS[String, Bool],
+  saving: Saving,
+) -> Bool
+  later = case host.snapshot.call(child)
+    ok(session) -> session.turn_id.unwrap_or(turn)
+    error(_) -> turn
+  end
+
+  return false if later == turn
+
+  steered = saving.steered.map { |table| table.get(child).unwrap_or("") }.unwrap_or("")
+  return false if steered != turn
+
+  claim_lock(locks, child)
+  moved = turns.get(child).unwrap_or("") == turn and wakes.get(child).ok?
+  if moved
+    turns.put(child, later)
+    for table in option_list(saving.steered)
+      if table.get(child).unwrap_or("") == turn
+        table.delete(child)
+      end
+    end
+  end
+
+  release_lock(locks, child)
+  return false if not moved
+
+  end_timer(saving, child, turn)
+  time_turn(host, child, limits, turns, wakes, names, locks, saving)
+  true
+end
+
 # The wake of an answer: the answer the child's snapshot holds now, under its headed line; a child gone since is no
-# wake. The wake comes from the extension, since only a child's own handle wakes as the child. A send that
+# wake. The wake names the child (`child:ID`), so the disconnect rule knows a subagent's answer. A send that
 # reconciles an already-ended turn wakes with `ended` for the reason the deferred finish carried. The deliverable
 # flag is consumed up front: `take_wake` claimed this turn, so no newer flag for this child can exist at this point.
 def wake_now(
   host: Spec.Host,
   own: String,
   child: String,
+  turn: String,
   names: ATS[String, String],
   saving: Saving,
   reason: String,
@@ -1200,7 +1443,25 @@ def wake_now(
 
     text = "#{text}\n[#{tag} #{child}]"
 
-    _ = host.send.call(own, text)
+    _ = answer_with(host, own, child, turn, text)
+  end
+end
+
+# The parent's wake with a child's answer, through the most specific door the handle has.
+def answer_with(
+  host: Spec.Host,
+  own: String,
+  child: String,
+  turn: String,
+  text: String,
+) -> Result[Protocol.MessageAccepted]
+  for answer in option_list(host.answer)
+    return answer.call(own, child, turn, text)
+  end
+
+  case host.wake
+    some(wake) -> wake.call(own, text, "child:#{child}")
+    none -> host.send.call(own, text)
   end
 end
 
@@ -1234,6 +1495,14 @@ def forget(turns: ATS[String, String], wakes: ATS[String, String], saving: Savin
   turns.delete(child)
   wakes.delete(child)
   saving.wanted.delete(child)
+  for steered in option_list(saving.steered)
+    steered.delete(child)
+  end
+
+  for claimed in option_list(saving.claimed)
+    claimed.delete(child)
+  end
+
   end_timer(saving, child, "")
 end
 
@@ -1267,8 +1536,8 @@ def claim_resume_slot(
   error(capped(limits.max))
 end
 
-# The cap slot of a follow-up that starts a turn on an open child that is not retained, as a resume takes one: a
-# child whose turn runs takes the text into that turn and needs none, and a child that is not this session's fails
+# The cap slot of a follow-up that starts a turn on an open child that is not retained, as a resume takes one: the
+# caller found the child idle (a steer into a running turn needs none), and a child that is not this session's fails
 # at the send. `true` when the slot is held in `resuming`, which the send gives back once its turn is tracked.
 def claim_followup_slot(
   host: Spec.Host,
@@ -1281,13 +1550,6 @@ def claim_followup_slot(
   resuming: ATS[String, Bool],
 ) -> Result[Bool]
   return ok(false) if limits.max == 0
-
-  idle = case host.snapshot.call(id)
-    ok(child) -> child.turn_id.none?
-    error(_) -> false
-  end
-
-  return ok(false) if not idle
   if not resuming.put_new(id, false)
     return error("subagent #{id} is starting a turn; wait for its answer or stop it with agent_stop")
   end

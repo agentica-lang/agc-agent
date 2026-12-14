@@ -1306,6 +1306,26 @@ def test_the_history_shows_the_thinking_tools_and_stop_of_a_turn() -> Result[Voi
   end
 end
 
+# `stop` closes the disconnect sweep and joins it: no sweep outlives the registry.
+def test_stop_ends_the_disconnect_sweep() -> Result[Void]
+  options = Config.Options(
+    state_dir: "/memory/state",
+    data_dir: "/memory",
+    providers: {},
+    provider: "local",
+    model: "m",
+    env: ->(_name: String) { error("unset") },
+    disconnect_grace_ms: 40,
+  )
+
+  sessions = Sessions.start(options, some(Store.memory([Sessions.folder(options)])))
+  Sessions.stop(sessions)
+  case Task.await(try sessions.sweep_task.to_result("no sweep task"), 1)
+    Await.Done(_) -> ok()
+    _ -> error("the sweep outlived the registry")
+  end
+end
+
 private
 
 WAIT_MS = 20_000

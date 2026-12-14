@@ -715,7 +715,8 @@ def test_one_shot_json_writes_the_session_and_the_result() -> Result[Void]
 end
 
 # `--detach` exits once the server took the task, without reading the session or waiting for the turn: queued into the
-# running turn of a resumed session, or the first turn of a new one. A send that fails ends with the result line.
+# running turn of a resumed session, or the first turn of a new one, with `detach` set. A send that fails ends with the
+# result line.
 def test_one_shot_detach_leaves_the_turn_to_the_server() -> Result[Void]
   queued = Fake.Reply(status: 202, body: "{\"turn_id\": \"t1\", \"message_id\": \"t1.1\"}")
   missing = Protocol.Failure(kind: "session.not_found", message: "no session s1")
@@ -743,6 +744,9 @@ def test_one_shot_detach_leaves_the_turn_to_the_server() -> Result[Void]
     try Test.eq(done.lines, [])
     try Test.assert(done.errors.include?("[turn t1 started]"), "stderr: #{done.errors}")
     try Test.assert(not done.errors.include?("[turn finished]"), "stderr: #{done.errors}")
+    # The send marks itself as detached work, so the server never takes it for a client that reads the turn.
+    sent = try Fake.request(rig.fake, "POST", Protocol.messages_path("s1"))
+    try Test.eq(Protocol.decode_send_message(sent.body), ok(Protocol.SendMessage(text: "hello", detach: some(true))))
     Test.eq(done.code, 0)
   end
 end

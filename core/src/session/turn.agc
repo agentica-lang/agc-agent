@@ -18,12 +18,13 @@ import Logger from "std/logger"
 
 ## A wake from `source` (`child:ID` for a child's answer, `extension` otherwise). One that finds a running turn queues
 ## into it, like a user's message, and does not count. An idle one parks in the stop window, or past the cap, and
-## starts a turn otherwise: only a wake that starts a turn counts.
+## starts a turn otherwise: only a wake that starts a turn counts. `answered` says that it is the child's answer.
 def wake(
   state: Session.State,
   text: String,
   source: String,
   reply: Actor.Reply[Result[Protocol.MessageAccepted]],
+  answered: Optional[String] = none,
 ) -> Session.State
   # A job's note is received once: a retry of its wake (the first acceptance's reply lost) is answered as
   # received, with no turn and no queue entry, instead of delivering the note twice.
@@ -34,17 +35,38 @@ def wake(
     end
   end
 
-  for _running in option_list(state.turn)
-    return park(state, text, source, reply) if state.stop_window
-
-    return start_turn(state, text, some(reply), some(source))
+  # A child that detached work keeps is let go at its answer only (a wake of its own extension keeps it), and the
+  # turn its wakes start or join is detached work too.
+  child = child_id_of(source)
+  kept = option_list(child).any? { |id| state.detached_children.include?(id) }
+  woken = state
+  for turn in option_list(answered)
+    for id in option_list(child)
+      woken = state.with(
+        detached_children: state.detached_children.select { |other| other != id },
+        answered_turns: state.answered_turns.put(id, turn),
+      )
+    end
   end
 
-  if state.stop_window or (state.setup.wakes_max > 0 and state.wakes >= state.setup.wakes_max)
-    return park(state, text, source, reply)
+  for _running in option_list(woken.turn)
+    return park(woken, text, source, reply) if woken.stop_window
+
+    return start_turn(woken, text, some(reply), some(source), detached: kept)
   end
 
-  start_turn(state, text, some(reply), some(source))
+  if woken.stop_window or (woken.setup.wakes_max > 0 and woken.wakes >= woken.setup.wakes_max)
+    return park(woken, text, source, reply)
+  end
+
+  # Past the disconnect grace no client is there to read a subagent's answer: it parks, durable, and the next user
+  # message takes it. A wake that finds the turn running still joins it (the running turn is the one the rule lets
+  # continue), and the sweep's own `cancelled` wakes land here with the parent idle. Job notes and extension wakes
+  # start their turn as ever. Presence is pruned first, since no event may have come since the last client left.
+  pruned = Stream.prune(woken)
+  return park(pruned, text, source, reply) if child.some? and not kept and Stream.beyond_grace(pruned)
+
+  start_turn(pruned, text, some(reply), some(source), detached: kept)
 end
 
 ## A wake that waits for the next user message: accepted and kept, with an empty `turn_id` for the clients. The
@@ -82,6 +104,7 @@ def start_turn(
   reply: Optional[Actor.Reply[Result[Protocol.MessageAccepted]]],
   source: Optional[String] = none,
   pending_taken: List[Session.Parked] = [],
+  detached: Bool = false,
 ) -> Session.State
   if state.compacting or state.shell.some?
     answer(reply, error(Session.busy_reason(state), kind: Protocol.KIND_SESSION_BUSY))
@@ -123,13 +146,21 @@ def start_turn(
     end
 
     answer(reply, ok(Protocol.MessageAccepted(turn_id: running.id, message_id: some(message_id))))
-    waiting = state.queued.push(Session.Unread(id: message_id, text: typed, source: source))
+    # Detached work (a user message sent with `detach`, or the answer of a child it keeps): a user message marks
+    # the turn it joins until it ends, and either carries the mark to the next turn it starts.
+    arrived = source.none? and detached
+    waiting = state.queued.push(Session.Unread(id: message_id, text: typed, source: source, detached: detached))
+
     cleared = state
     if source.none?
       cleared = state.with(wakes: 0, stop_window: false)
     end
 
     queued = cleared.with(turn: some(running.with(queued: running.queued + 1)), queued: waiting)
+    if arrived
+      queued = queued.with(detached_turn: some(running.id))
+    end
+
     event = Protocol.MessageQueued(turn_id: running.id, text: typed, message_id: some(message_id), source: source)
     return Stream.emit(noted(queued, source), Protocol.Event.MessageQueued(event))
   end
@@ -234,13 +265,20 @@ def start_turn(
 
   task = Task.spawn(&run_turn, Job(turn: turn, address: address))
   # A user's turn takes the parked wakes and resets the count; a wake's turn counts and keeps them (none wait).
+  # The caller says whether the work is detached (a user message sent with `detach`, or the answer of a child that
+  # detached work keeps): `detached` marks the turn, and the disconnect rule leaves it alone while it runs.
   wakes = state.wakes
   fresh_parked = state.parked
   window = state.stop_window
+  marked = state.detached_turn
   if source.none?
     wakes = 0
     fresh_parked = []
     window = false
+  end
+
+  if detached
+    marked = some(turn_id)
   end
 
   for _source in option_list(source)
@@ -254,6 +292,7 @@ def start_turn(
     turn_cost: 0.0,
     wakes: wakes,
     parked: fresh_parked,
+    detached_turn: marked,
     stop_window: window,
     history: state.history.push(LLM.Message(role: LLM.Role.User, content: [Agent.text_block(text)])),
     display: state.display.push(Protocol.Message(role: Protocol.Role.User, text: typed)),
@@ -508,9 +547,41 @@ end
 def finish(state: Session.State, reason: Protocol.StopReason, limit: Optional[Int]) -> Session.State
   case state.turn
     some(turn) if reason == Protocol.StopReason.Cancelled ->
-      ended(dropped(state), turn.id, turn.texts, reason).with(turn: none)
-    some(turn) -> next_turn(ended(state, turn.id, turn.texts, reason, limit).with(turn: none))
+      ended(dropped(state), turn.id, turn.texts, reason).with(
+        turn: none,
+        detached_turn: cleared_detached(state, turn.id),
+      )
+    some(turn) ->
+      next_turn(
+        ended(state, turn.id, turn.texts, reason, limit).with(
+          turn: none,
+          detached_turn: cleared_detached(state, turn.id),
+        ),
+      )
     none -> state
+  end
+end
+
+## Keeps the child `id` that the running turn started or sent to past the disconnect grace, when that turn is
+## detached work and the child's `reached` turn has not answered yet.
+def detached_child(state: Session.State, id: String, reached: String) -> Session.State
+  return state if state.answered_turns.get(id) == some(reached)
+
+  for turn in option_list(state.turn)
+    if state.detached_turn == some(turn.id) and not state.detached_children.include?(id)
+      return state.with(detached_children: state.detached_children.push(id))
+    end
+  end
+
+  state
+end
+
+# The detached marker once `turn_id` ends: gone when it was that turn's, kept otherwise.
+def cleared_detached(state: Session.State, turn_id: String) -> Optional[String]
+  if state.detached_turn == some(turn_id)
+    none
+  else
+    state.detached_turn
   end
 end
 
@@ -673,6 +744,15 @@ def new_turn_id(number: Int) -> String = "turn-#{number}-#{OpenSSL.Random.hex(4)
 def job_id_of(source: String) -> Optional[String]
   if source.start_with?("job:")
     some(source.slice(4, source.length - 4))
+  else
+    none
+  end
+end
+
+## The child id a wake source names (`child:<id>`), none for any other source.
+def child_id_of(source: String) -> Optional[String]
+  if source.start_with?("child:")
+    some(source.slice(6, source.length - 6))
   else
     none
   end
@@ -943,7 +1023,15 @@ def next_turn(state: Session.State) -> Session.State
     end
   end
 
-  started = start_turn(state.with(queued: []), texts(state.queued).join("\n\n"), none, first, consumed)
+  started = start_turn(
+    state.with(queued: []),
+    texts(state.queued).join("\n\n"),
+    none,
+    first,
+    consumed,
+    state.queued.any? { |waiting| waiting.detached },
+  )
+
   return Stream.unsent(started.with(queued: state.queued)) if started.turn.none?
 
   # The turn starts with all of them, as one message: each is delivered now. A client that attaches meanwhile gets the

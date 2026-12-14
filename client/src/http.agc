@@ -132,13 +132,14 @@ def session(server: Server, id: String) -> Result[Protocol.Session]
   Protocol.decode_session(try call_with(server, "GET", Protocol.session_path(id), "", options))
 end
 
-def send_message(server: Server, id: String, text: String) -> Result[Protocol.MessageAccepted]
-  body = try call(
-    server,
-    "POST",
-    Protocol.messages_path(id),
-    Protocol.encode_send_message(Protocol.SendMessage(text: text)),
-  )
+## Sends a message to the session; `detach` marks it as detached work that no client reads (`finn -p --detach`).
+def send_message(server: Server, id: String, text: String, detach: Bool = false) -> Result[Protocol.MessageAccepted]
+  message = Protocol.SendMessage(text: text)
+  if detach
+    message = message.with(detach: some(true))
+  end
+
+  body = try call(server, "POST", Protocol.messages_path(id), Protocol.encode_send_message(message))
 
   Protocol.decode_message_accepted(body)
 end

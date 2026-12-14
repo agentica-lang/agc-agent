@@ -58,6 +58,27 @@ def snapshot(address: Address[Session.Msg]) -> Result[Protocol.Session]
   Actor.call(address, Session.CALL_MS) do |reply| Session.Msg.Snapshot(reply) end
 end
 
+## Whether the session had a client, lost the last one past the disconnect grace, and no detached turn runs:
+## the registry's sweep stops the session's subagent turns on it (and starting or sending to one is refused). With
+## `child`, false also for a child that detached work started, whose turn the sweep leaves alone.
+def beyond_grace(address: Address[Session.Msg], child: Optional[String] = none) -> Bool
+  replied: Result[Bool] = Actor.call(address, Session.CALL_MS) do |reply| Session.Msg.BeyondGrace(child, reply) end
+  replied.unwrap_or(false)
+end
+
+## Notes that the running turn started or sent to the child `id`, reaching its `turn`: when the running turn is
+## detached work, the disconnect rule leaves the child alone until its next answer wakes the session.
+def detached_child(address: Address[Session.Msg], id: String, turn: String) -> Result[Void]
+  noted: Result[Bool] = Actor.call(address, Session.CALL_MS) do |reply| Session.Msg.DetachedChild(id, turn, reply) end
+  _ = try noted
+  ok()
+end
+
+## Forgets the deleted child `id`: detached work keeps it no longer. A cast, so a delete never waits on the parent.
+def child_gone(address: Address[Session.Msg], id: String) -> Void
+  _ = Actor.cast(address, Session.Msg.ChildGone(id), Session.CALL_MS)
+end
+
 def load(address: Address[Session.Msg]) -> Result[Session.Load]
   Actor.call(address, Session.CALL_MS) do |reply| Session.Msg.Load(reply) end
 end
@@ -67,10 +88,21 @@ def subscribe(address: Address[Session.Msg], last_event_id: Optional[Int]) -> Re
   Actor.call(address, Session.CALL_MS) do |reply| Session.Msg.Subscribe(last_event_id, reply) end
 end
 
-## Starts a turn or queues the message into the running one; `session.busy` when it cannot.
-def send(address: Address[Session.Msg], text: String) -> Result[Protocol.MessageAccepted]
+## Starts a turn or queues the message into the running one; `session.busy` when it cannot. `detached` marks it as
+## detached work, which the disconnect grace leaves alone.
+def send(address: Address[Session.Msg], text: String, detached: Bool = false) -> Result[Protocol.MessageAccepted]
   sent: Result[Result[Protocol.MessageAccepted]] = Actor.call(address, Session.CALL_MS) do |reply|
-    Session.Msg.Send(text, reply)
+    Session.Msg.Send(text, detached, reply)
+  end
+
+  ok(try try sent)
+end
+
+## Queues the message into the running turn while it is `expected`, as `send` does; otherwise an empty `turn_id`,
+## and then nothing was sent, so it never starts a turn.
+def steer(address: Address[Session.Msg], text: String, expected: String) -> Result[Protocol.MessageAccepted]
+  sent: Result[Result[Protocol.MessageAccepted]] = Actor.call(address, Session.CALL_MS) do |reply|
+    Session.Msg.Steer(text, expected, reply)
   end
 
   ok(try try sent)
@@ -81,6 +113,21 @@ end
 def wake(address: Address[Session.Msg], text: String, source: String) -> Result[Protocol.MessageAccepted]
   sent: Result[Result[Protocol.MessageAccepted]] = Actor.call(address, Session.CALL_MS) do |reply|
     Session.Msg.Wake(text, source, reply)
+  end
+
+  ok(try try sent)
+end
+
+## Wakes the session with the answer `text` of the `turn` of its child `child`: a wake from `child:ID` that also lets a child kept by
+## detached work go.
+def child_answer(
+  address: Address[Session.Msg],
+  child: String,
+  turn: String,
+  text: String,
+) -> Result[Protocol.MessageAccepted]
+  sent: Result[Result[Protocol.MessageAccepted]] = Actor.call(address, Session.CALL_MS) do |reply|
+    Session.Msg.ChildAnswer(child, turn, text, reply)
   end
 
   ok(try try sent)
@@ -304,8 +351,15 @@ def handle(state: Session.State, msg: Session.Msg) -> Actor.Step[Session.State]
       Actor.reply(reply, Session.Load(running: running, asking: running and not state.pending.empty?))
       Actor.continue(state)
     Session.Msg.Subscribe(last, reply) -> Actor.continue(Stream.attach(state, last, reply))
-    Session.Msg.Send(text, reply) -> Actor.continue(Turn.start_turn(state, text, some(reply)))
+    Session.Msg.Send(text, detached, reply) ->
+      Actor.continue(Turn.start_turn(state, text, some(reply), detached: detached))
+    Session.Msg.Steer(_, expected, reply) if state.turn.map { |turn| turn.id } != some(expected) ->
+      Actor.reply(reply, ok(Protocol.MessageAccepted(turn_id: "")))
+      Actor.continue(state)
+    Session.Msg.Steer(text, _, reply) -> Actor.continue(Turn.start_turn(state, text, some(reply)))
     Session.Msg.Wake(text, source, reply) -> Actor.continue(Turn.wake(state, text, source, reply))
+    Session.Msg.ChildAnswer(child, turn, text, reply) ->
+      Actor.continue(Turn.wake(state, text, "child:#{child}", reply, answered: some(turn)))
     Session.Msg.Watch(names, handler, reply) ->
       Actor.reply(reply, true)
       watchers = state.watchers
@@ -353,6 +407,15 @@ def handle(state: Session.State, msg: Session.Msg) -> Actor.Step[Session.State]
       pruned = Stream.prune(state)
       Actor.reply(reply, pruned.alone_since)
       Actor.continue(pruned)
+    Session.Msg.BeyondGrace(child, reply) ->
+      pruned = Stream.prune(state)
+      Actor.reply(reply, Stream.beyond_grace(pruned, child))
+      Actor.continue(pruned)
+    Session.Msg.DetachedChild(id, turn, reply) ->
+      Actor.reply(reply, true)
+      Actor.continue(Turn.detached_child(state, id, turn))
+    Session.Msg.ChildGone(id) ->
+      Actor.continue(state.with(detached_children: state.detached_children.select { |kept| kept != id }))
     Session.Msg.Ask(turn_id, call, reply) ->
       Actor.continue(if_current(state, turn_id, ->(s) { Turn.ask(s, call, reply) }))
     Session.Msg.Expire(turn_id) -> Actor.continue(if_current(state, turn_id, ->(s) { Turn.expire(s) }))

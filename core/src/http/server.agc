@@ -489,7 +489,7 @@ end
 
 def send(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[String]
   message = try Protocol.decode_send_message(try String.from_bytes(conn.body))
-  accepted = try Sessions.send(sessions, try Bond.param(conn, "id"), message.text)
+  accepted = try Sessions.send(sessions, try Bond.param(conn, "id"), message.text, message.detach.unwrap_or(false))
   ok(Protocol.encode_message_accepted(accepted))
 end
 
