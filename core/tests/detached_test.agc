@@ -171,6 +171,39 @@ def test_a_refused_steer_keeps_no_child() -> Result[Void]
   end
 end
 
+# A steer that reaches a turn whose answer already woke the parent (its timeout claimed it first) keeps no child for
+# the detached work that sent it, so the child's turn is stopped past the grace like any other.
+def test_a_steer_into_an_answered_turn_keeps_no_child() -> Result[Void]
+  calls: Channel[Core.Call] = Channel.new(4)
+  gate: Channel[Bool] = Channel.new(2)
+  _ = gate.send(true, 0)
+  replies = ["spawn.sse", "spawn.sse", "text.sse@hold", "text.sse"]
+  H.using(setup_of(replies, Core.registry() |> Core.add_tool(spawn_tool(calls, some(gate))))) do |h|
+    parent = try H.new_session(h)
+    host = try host_of_after(h, parent, calls)
+    _ = try H.next_request(h)
+    _ = try H.send_detached(h, parent, "Work.")
+    _ = try H.next_request(h)
+    _ = try calls.recv(5000)
+    child = try host.create.call(Core.NewChild())
+    _ = try H.send(h, child, "Go.")
+    _ = try H.next_request(h)
+    turn = (try H.session(h, child)).turn_id.unwrap_or("")
+    _ = try (try host.answer.to_result("no answer")).call(parent, child, turn, "Timed out.")
+    steered = try (try host.steer.to_result("no steer")).call(child, "Steer.", turn)
+    try Test.eq(steered.turn_id, turn)
+    _ = gate.send(true, 0)
+    c = try H.subscribe(h, child)
+    c = try H.until(c, Protocol.EventKind.TurnFinished)
+    H.close(c)
+    H.release(h)
+    try Test.eq(H.stop_reason(c), "cancelled")
+    _ = try H.until_history(h, parent, ["Timed out."])
+    _ = try H.idle(h, parent)
+    ok()
+  end
+end
+
 # A wake from a kept child's own extension is not its answer: the child stays kept past the grace, and only its
 # answer lets it go. The sleeps wait out the grace.
 def test_only_the_answer_of_a_kept_child_lets_it_go() -> Result[Void]

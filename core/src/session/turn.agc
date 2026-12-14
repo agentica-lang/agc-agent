@@ -24,7 +24,7 @@ def wake(
   text: String,
   source: String,
   reply: Actor.Reply[Result[Protocol.MessageAccepted]],
-  answered: Bool = false,
+  answered: Optional[String] = none,
 ) -> Session.State
   # A job's note is received once: a retry of its wake (the first acceptance's reply lost) is answered as
   # received, with no turn and no queue entry, instead of delivering the note twice.
@@ -40,8 +40,13 @@ def wake(
   child = child_id_of(source)
   kept = option_list(child).any? { |id| state.detached_children.include?(id) }
   woken = state
-  if answered
-    woken = state.with(detached_children: state.detached_children.select { |id| some(id) != child })
+  for turn in option_list(answered)
+    for id in option_list(child)
+      woken = state.with(
+        detached_children: state.detached_children.select { |other| other != id },
+        answered_turns: state.answered_turns.put(id, turn),
+      )
+    end
   end
 
   for _running in option_list(woken.turn)
@@ -558,8 +563,10 @@ def finish(state: Session.State, reason: Protocol.StopReason, limit: Optional[In
 end
 
 ## Keeps the child `id` that the running turn started or sent to past the disconnect grace, when that turn is
-## detached work.
-def detached_child(state: Session.State, id: String) -> Session.State
+## detached work and the child's `reached` turn has not answered yet.
+def detached_child(state: Session.State, id: String, reached: String) -> Session.State
+  return state if state.answered_turns.get(id) == some(reached)
+
   for turn in option_list(state.turn)
     if state.detached_turn == some(turn.id) and not state.detached_children.include?(id)
       return state.with(detached_children: state.detached_children.push(id))

@@ -2020,7 +2020,9 @@ def host_of(at: Address[Msg], options: Config.Options, header: Store.Header) -> 
     },
     retained: -> { retained_of(reach) },
     wake: some(->(id: String, text: String, source: String) { host_wake(reach, id, text, source) }),
-    answer: some(->(id: String, child: String, text: String) { host_answer(reach, id, child, text) }),
+    answer: some(
+      ->(id: String, child: String, turn: String, text: String) { host_answer(reach, id, child, turn, text) },
+    ),
   )
 end
 
@@ -2037,10 +2039,16 @@ def host_wake(reach: Reach, id: String, text: String, source: String) -> Result[
 end
 
 # The answer of a child of this session, which wakes the session itself; other ids are refused as not found.
-def host_answer(reach: Reach, id: String, child: String, text: String) -> Result[Protocol.MessageAccepted]
+def host_answer(
+  reach: Reach,
+  id: String,
+  child: String,
+  turn: String,
+  text: String,
+) -> Result[Protocol.MessageAccepted]
   return error("no session #{id}", kind: Protocol.KIND_SESSION_NOT_FOUND) if id != reach.session
 
-  SessionActor.child_answer(try find_at(reach.at, id), child, text)
+  SessionActor.child_answer(try find_at(reach.at, id), child, turn, text)
 end
 
 ## The ids of the session's retained subagents, oldest first: the persisted children that stay after a restart.
@@ -2161,7 +2169,7 @@ end
 def kept_by(reach: Reach, id: String, sent: Result[Protocol.MessageAccepted]) -> Result[Protocol.MessageAccepted]
   accepted = try sent
   if not accepted.turn_id.empty?
-    try SessionActor.detached_child(try find_at(reach.at, reach.session), id)
+    try SessionActor.detached_child(try find_at(reach.at, reach.session), id, accepted.turn_id)
   end
 
   ok(accepted)

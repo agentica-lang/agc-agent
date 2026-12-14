@@ -59,9 +59,9 @@ struct Host
   ## Wakes the session itself (or its parent) with `source` kept, as `send` to those ids does; none falls back to
   ## `send`, which wakes with `extension` or `child:ID`.
   wake: Optional[Fn[String, String, String, Result[Protocol.MessageAccepted]]] = none
-  ## Wakes the session itself with the answer of its child (own id, child id, text): as `wake` with `child:ID`, and
-  ## it lets a child that detached work keeps go. None falls back to `wake`.
-  answer: Optional[Fn[String, String, String, Result[Protocol.MessageAccepted]]] = none
+  ## Wakes the session itself with the answer of its child (own id, child id, the answered turn, text): as `wake`
+  ## with `child:ID`, and it lets a child that detached work keeps go. None falls back to `wake`.
+  answer: Optional[Fn[String, String, String, String, Result[Protocol.MessageAccepted]]] = none
 end
 
 ## A background job to start: the session it belongs to, the command (already as the words `env -i` runs it), the

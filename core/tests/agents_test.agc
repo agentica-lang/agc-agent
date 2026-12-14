@@ -12,6 +12,10 @@ ANSWER = "Hello! It's a pleasure to meet you."
 
 FAIL_STOP = "fail-stop"
 
+HOLD_STOP = "hold-stop"
+
+HOLD_STEER = "hold-steer"
+
 # `agent` with two tasks answers at once with both ids, and each child's answer wakes the parent, under its name and
 # with its id, so two children of one profile stay apart.
 def test_agent_with_two_tasks_wakes_the_parent_with_both_answers() -> Result[Void]
@@ -1140,7 +1144,7 @@ end
 # A steer into a turn whose wake this session already claimed (its timeout fired; here the stop failed, so the turn
 # still runs) is refused and sends nothing, so that turn wakes once, with the answer its claim delivered.
 def test_a_steer_into_a_claimed_turn_is_refused() -> Result[Void]
-  setup = timing_rig(100)
+  setup = timing_rig(50)
   setup.running.put(FAIL_STOP, "yes")
   try Test.eq(try setup.rig.tools[0].run.call(setup.rig.ctx, try start_input()), "child-1")
   woke = try setup.rig.woken.recv(5000)
@@ -1278,6 +1282,10 @@ def timing_host(
   stop = ->(id: String, turn: String) {
     return error("the stop failed") if running.get(FAIL_STOP).ok?
 
+    while running.get(HOLD_STOP).ok?
+      Task.sleep(1)
+    end
+
     now = running.get(id).unwrap_or("")
     return ok(false) if now.empty? or (not turn.empty? and now != turn)
 
@@ -1309,6 +1317,10 @@ def timing_host(
     },
     steer: some(
       ->(id: String, _text: String, expected: String) {
+        while running.get(HOLD_STEER).ok?
+          Task.sleep(1)
+        end
+
         busy = running.get(id).unwrap_or("")
         return ok(Protocol.MessageAccepted(turn_id: "")) if busy.empty? or busy != expected
 
@@ -1466,4 +1478,49 @@ def test_async_send_with_observer_finish_mid_reconcile_wakes_once() -> Result[Vo
   try Test.assert(setup.turns.keys().empty?, "a turn is left behind")
   try Test.assert(setup.wakes.keys().empty?, "a wake is left behind")
   Test.assert(setup.locks.keys().empty?, "a claim lock is left behind")
+end
+
+# Review repro: a timeout claimed the wake of `turn-1` and its stop has not landed yet (the turn still runs). A steer
+# into it must be refused, else the turn is adopted again and wakes twice (the timeout, then its cancelled finish).
+def test_review_a_steer_while_the_timeout_stop_is_in_flight_wakes_once() -> Result[Void]
+  setup = timing_rig(50)
+  setup.running.put(HOLD_STOP, "yes")
+  try Test.eq(try setup.rig.tools[0].run.call(setup.rig.ctx, try start_input()), "child-1")
+  waited = 0
+  while not setup.rig.wakes.keys().empty? and waited < 5000
+    Task.sleep(5)
+    waited = waited + 5
+  end
+
+  try Test.assert(setup.rig.wakes.keys().empty?, "the timeout never claimed the wake")
+  sent = setup.rig.tools[1].run.call(setup.rig.ctx, try send_input())
+  setup.running.delete(HOLD_STOP)
+  first = try setup.rig.woken.recv(5000)
+  try Test.assert(first.text.include?("timed out"), "no timeout wake: #{first.text}")
+  fire_now(setup.rig.handlers, "child-1", "turn-1")
+  try Test.assert(not setup.rig.woken.recv(50).ok?, "turn-1 woke twice; the steer answered #{sent}")
+  Test.assert(sent.message.include?("is ending"), "the steer was taken: #{sent}")
+end
+
+# Review repro: the steer decided (wake owed, turn-1 tracked), then the timeout claimed turn-1's wake before the text
+# reached the child, whose stop has not landed yet. The child queues the text into a turn that is being stopped (a
+# cancel drops it) and agent_send answers as sent; the docs say a send into a turn ending after its timeout is refused.
+def test_review_a_steer_decided_before_the_timeout_claim() -> Result[Void]
+  setup = timing_rig(50)
+  setup.running.put(HOLD_STOP, "yes")
+  setup.running.put(HOLD_STEER, "yes")
+  try Test.eq(try setup.rig.tools[0].run.call(setup.rig.ctx, try start_input()), "child-1")
+  rig = setup.rig
+  sending = Task.spawn(-> { rig.tools[1].run.call(rig.ctx, send_input().unwrap!) })
+  waited = 0
+  while not setup.rig.wakes.keys().empty? and waited < 5000
+    Task.sleep(5)
+    waited = waited + 5
+  end
+
+  setup.running.delete(HOLD_STEER)
+  sent = Task.await(sending)
+  setup.running.delete(HOLD_STOP)
+  _ = try setup.rig.woken.recv(5000)
+  Test.assert(sent.message.include?("is ending"), "a steer into a turn its timeout is stopping was taken: #{sent}")
 end

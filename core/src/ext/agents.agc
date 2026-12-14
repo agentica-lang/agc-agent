@@ -400,8 +400,7 @@ def run_send(
   end
 
   held = retained or try claim_followup_slot(host, args.id, limits, turns, wakes, locks, saving, resuming)
-  sent = try send_async(host, own, args, limits, turns, wakes, names, locks, store, held, resuming)
-  ok(sent.unwrap_or(args.id))
+  send_async(host, own, args, limits, turns, wakes, names, locks, store, held, resuming)
 end
 
 # `wait` is gone: every subagent runs in the background, so a call that still sends it is refused before any child
@@ -762,7 +761,7 @@ def reconcile_async(
           case take_wake(locks, child, accepted, turns, wakes, saving)
             some(_) ->
               end_timer(saving, child, accepted)
-              wake_now(host, own, child, names, saving, "ended")
+              wake_now(host, own, child, accepted, names, saving, "ended")
               ok()
             none -> ok()
           end
@@ -952,7 +951,7 @@ def timed_out(
         reason = stopped_reason(host, child, turn, limits, turns)
       end
 
-      wake_now(host, own, child, names, saving, reason)
+      wake_now(host, own, child, turn, names, saving, reason)
     end
   end
 end
@@ -1031,10 +1030,15 @@ def steer_async(
   claim_lock(locks, id)
   tracked = turns.get(id).unwrap_or("")
   owed = wakes.get(id).ok?
-  claimed = saving.claimed.map { |table| table.get(id).unwrap_or("") }.unwrap_or("")
-  taken = claimed != running and ((tracked == running and owed) or (tracked.empty? and not owed))
+  ending = claimed_turn(saving, id) == running or (owed and not tracked.empty? and tracked != running)
+  busy = owed and tracked.empty?
   prior: Optional[String] = none
-  if taken
+  if not ending and not busy
+    # A tracked turn that owes no wake is stale: the running turn is adopted in its place.
+    if not owed
+      forget_turn_if(turns, id, tracked)
+    end
+
     prior = claim_wake(id, own, wakes)
     for table in option_list(saving.steered)
       table.put(id, running)
@@ -1042,17 +1046,31 @@ def steer_async(
   end
 
   release_lock(locks, id)
-  if not taken
+  if ending or busy
     if held
       resuming.delete(id)
     end
 
-    return error("subagent #{id}'s turn is ending (its answer is on its way); send again once it wakes this session")
+    if ending
+      return error("subagent #{id}'s turn is ending (its answer is on its way); send again once it wakes this session")
+    end
+
+    return error("another send to subagent #{id} is in flight; send again in a moment")
   end
 
   idle = ->(_id: String, _text: String, _turn: String) { ok(Protocol.MessageAccepted(turn_id: "")) }
   case host.steer.unwrap_or(idle).call(id, args.text, running)
     ok(accepted) if not accepted.turn_id.empty? ->
+      # A timeout or stop that claimed the turn's wake meanwhile ends it: the text may never be read.
+      if not still_owed(locks, wakes, saving, id, own, accepted.turn_id)
+        unmark(locks, saving, id, running)
+        if held
+          resuming.delete(id)
+        end
+
+        return error("subagent #{id}'s turn is ending; the message may not be read")
+      end
+
       want(saving, id, args.deliverable)
       reconciled = reconcile_async(host, id, own, accepted.turn_id, prior, turns, wakes, names, locks, saving)
       if held
@@ -1075,6 +1093,25 @@ def steer_async(
   end
 end
 
+# Whether this session still owes the wake of the child's steered `turn`: no claim took it since the steer decided.
+def still_owed(
+  locks: ATS[String, Bool],
+  wakes: ATS[String, String],
+  saving: Saving,
+  child: String,
+  own: String,
+  turn: String,
+) -> Bool
+  claim_lock(locks, child)
+  owed = wakes.get(child).unwrap_or("") == own and claimed_turn(saving, child) != turn
+  release_lock(locks, child)
+  owed
+end
+
+def claimed_turn(saving: Saving, child: String) -> String
+  saving.claimed.map { |table| table.get(child).unwrap_or("") }.unwrap_or("")
+end
+
 # Takes back a steer that queued nothing: the wake it owed (unless the turn's own finish already claimed it) and its
 # steered mark.
 def unsteer(
@@ -1090,6 +1127,13 @@ def unsteer(
     abandon_wake(wakes, child, prior)
   end
 
+  release_lock(locks, child)
+  unmark(locks, saving, child, turn)
+end
+
+# Drops the child's steered mark while it is still `turn`, under the claim lock.
+def unmark(locks: ATS[String, Bool], saving: Saving, child: String, turn: String) -> Void
+  claim_lock(locks, child)
   for table in option_list(saving.steered)
     if table.get(child).unwrap_or("") == turn
       table.delete(child)
@@ -1112,7 +1156,7 @@ def send_async(
   saving: Saving,
   held: Bool,
   resuming: ATS[String, Bool],
-) -> Result[Optional[String]]
+) -> Result[String]
   id = args.id
   # The wake is owed before the send runs.
   prior = claim_wake(id, own, wakes)
@@ -1139,8 +1183,12 @@ def send_async(
 
       error(e.message)
     ok(accepted) if accepted.empty? ->
+      if held
+        resuming.delete(id)
+      end
+
       abandon_wake(wakes, id, prior)
-      ok(none)
+      error("subagent #{id} took the message into no turn; send it again")
     ok(accepted) ->
       want(saving, id, args.deliverable)
       reconciled = reconcile_async(host, id, own, accepted, prior, turns, wakes, names, locks, saving)
@@ -1151,7 +1199,7 @@ def send_async(
       case reconciled
         ok(_) ->
           time_turn(host, id, limits, turns, wakes, names, locks, saving)
-          ok(some(id))
+          ok(id)
         error(e) -> error(e.message)
       end
   end
@@ -1295,7 +1343,7 @@ def dispatch(
 
       for own in option_list(take_wake(locks, child, turn, turns, wakes, saving))
         end_timer(saving, child, turn)
-        wake_now(host, own, child, names, saving, reason)
+        wake_now(host, own, child, turn, names, saving, reason)
       end
 
     error(_) ->
@@ -1338,14 +1386,15 @@ def moved_on(
   moved = turns.get(child).unwrap_or("") == turn and wakes.get(child).ok?
   if moved
     turns.put(child, later)
+    for table in option_list(saving.steered)
+      if table.get(child).unwrap_or("") == turn
+        table.delete(child)
+      end
+    end
   end
 
   release_lock(locks, child)
   return false if not moved
-
-  for table in option_list(saving.steered)
-    table.delete(child)
-  end
 
   end_timer(saving, child, turn)
   time_turn(host, child, limits, turns, wakes, names, locks, saving)
@@ -1360,6 +1409,7 @@ def wake_now(
   host: Spec.Host,
   own: String,
   child: String,
+  turn: String,
   names: ATS[String, String],
   saving: Saving,
   reason: String,
@@ -1393,14 +1443,20 @@ def wake_now(
 
     text = "#{text}\n[#{tag} #{child}]"
 
-    _ = answer_with(host, own, child, text)
+    _ = answer_with(host, own, child, turn, text)
   end
 end
 
 # The parent's wake with a child's answer, through the most specific door the handle has.
-def answer_with(host: Spec.Host, own: String, child: String, text: String) -> Result[Protocol.MessageAccepted]
+def answer_with(
+  host: Spec.Host,
+  own: String,
+  child: String,
+  turn: String,
+  text: String,
+) -> Result[Protocol.MessageAccepted]
   for answer in option_list(host.answer)
-    return answer.call(own, child, text)
+    return answer.call(own, child, turn, text)
   end
 
   case host.wake
