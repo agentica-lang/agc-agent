@@ -34,22 +34,29 @@ def wake(
     end
   end
 
-  for _running in option_list(state.turn)
-    return park(state, text, source, reply) if state.stop_window
+  # A child that detached work started is let go at its answer, and the turn that answer starts or joins is detached
+  # work too.
+  child = child_id_of(source)
+  kept = option_list(child).any? { |id| state.detached_children.include?(id) }
+  woken = state.with(detached_children: state.detached_children.select { |id| some(id) != child })
+  for _running in option_list(woken.turn)
+    return park(woken, text, source, reply) if woken.stop_window
 
-    return start_turn(state, text, some(reply), some(source))
+    return start_turn(woken, text, some(reply), some(source), detached: kept)
   end
 
-  if state.stop_window or (state.setup.wakes_max > 0 and state.wakes >= state.setup.wakes_max)
-    return park(state, text, source, reply)
+  if woken.stop_window or (woken.setup.wakes_max > 0 and woken.wakes >= woken.setup.wakes_max)
+    return park(woken, text, source, reply)
   end
 
   # Past the disconnect grace no client is there to read a new turn: the wake parks, durable, and the next user
   # message takes it. A wake that finds the turn running still joins it (the running turn is the one the rule lets
-  # continue), and the sweep's own `cancelled` wakes land here with the parent idle.
-  return park(state, text, source, reply) if Stream.beyond_grace(state)
+  # continue), and the sweep's own `cancelled` wakes land here with the parent idle. Presence is pruned first, since
+  # no event may have come since the last client left.
+  pruned = Stream.prune(woken)
+  return park(pruned, text, source, reply) if not kept and Stream.beyond_grace(pruned)
 
-  start_turn(state, text, some(reply), some(source))
+  start_turn(pruned, text, some(reply), some(source), detached: kept)
 end
 
 ## A wake that waits for the next user message: accepted and kept, with an empty `turn_id` for the clients. The
@@ -130,9 +137,13 @@ def start_turn(
 
     answer(reply, ok(Protocol.MessageAccepted(turn_id: running.id, message_id: some(message_id))))
     # A user message that arrives while no client is attached is detached work (the shape of `-p --detach`): the
-    # turn it joins is marked until it ends, and the message carries the mark to the next turn it starts.
+    # turn it joins is marked until it ends, and the message carries the mark to the next turn it starts, as the
+    # wake of a child that detached work started (`detached`) does.
     arrived = source.none? and not attached?(state)
-    waiting = state.queued.push(Session.Unread(id: message_id, text: typed, source: source, detached: arrived))
+    waiting = state.queued.push(
+      Session.Unread(id: message_id, text: typed, source: source, detached: arrived or detached),
+    )
+
     cleared = state
     if source.none?
       cleared = state.with(wakes: 0, stop_window: false)
@@ -247,8 +258,8 @@ def start_turn(
 
   task = Task.spawn(&run_turn, Job(turn: turn, address: address))
   # A user's turn takes the parked wakes and resets the count; a wake's turn counts and keeps them (none wait).
-  # The caller says whether the work arrived with no client attached: `detached` marks the turn, and the disconnect
-  # rule leaves it alone while it runs.
+  # The caller says whether the work is detached (a user message with no client attached, or the wake of a child
+  # that detached work started): `detached` marks the turn, and the disconnect rule leaves it alone while it runs.
   wakes = state.wakes
   fresh_parked = state.parked
   window = state.stop_window
@@ -257,9 +268,10 @@ def start_turn(
     wakes = 0
     fresh_parked = []
     window = false
-    if detached
-      marked = some(turn_id)
-    end
+  end
+
+  if detached
+    marked = some(turn_id)
   end
 
   for _source in option_list(source)
@@ -543,6 +555,18 @@ def finish(state: Session.State, reason: Protocol.StopReason, limit: Optional[In
   end
 end
 
+## Keeps the child `id` that the running turn started or sent to past the disconnect grace, when that turn is
+## detached work.
+def detached_child(state: Session.State, id: String) -> Session.State
+  for turn in option_list(state.turn)
+    if state.detached_turn == some(turn.id) and not state.detached_children.include?(id)
+      return state.with(detached_children: state.detached_children.push(id))
+    end
+  end
+
+  state
+end
+
 # The detached marker once `turn_id` ends: gone when it was that turn's, kept otherwise.
 def cleared_detached(state: Session.State, turn_id: String) -> Optional[String]
   if state.detached_turn == some(turn_id)
@@ -715,6 +739,15 @@ def new_turn_id(number: Int) -> String = "turn-#{number}-#{OpenSSL.Random.hex(4)
 def job_id_of(source: String) -> Optional[String]
   if source.start_with?("job:")
     some(source.slice(4, source.length - 4))
+  else
+    none
+  end
+end
+
+## The child id a wake source names (`child:<id>`), none for any other source.
+def child_id_of(source: String) -> Optional[String]
+  if source.start_with?("child:")
+    some(source.slice(6, source.length - 6))
   else
     none
   end

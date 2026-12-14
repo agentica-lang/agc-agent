@@ -59,10 +59,19 @@ def snapshot(address: Address[Session.Msg]) -> Result[Protocol.Session]
 end
 
 ## Whether the session had a client, lost the last one past the disconnect grace, and no detached turn runs:
-## the registry's sweep stops the session's subagent turns on it (and starting or resuming one is refused).
-def beyond_grace(address: Address[Session.Msg]) -> Bool
-  replied: Result[Bool] = Actor.call(address, Session.CALL_MS) do |reply| Session.Msg.BeyondGrace(reply) end
+## the registry's sweep stops the session's subagent turns on it (and starting or sending to one is refused). With
+## `child`, false also for a child that detached work started, whose turn the sweep leaves alone.
+def beyond_grace(address: Address[Session.Msg], child: Optional[String] = none) -> Bool
+  replied: Result[Bool] = Actor.call(address, Session.CALL_MS) do |reply| Session.Msg.BeyondGrace(child, reply) end
   replied.unwrap_or(false)
+end
+
+## Notes that the running turn started or sent to the child `id`: when that turn is detached work, the disconnect
+## rule leaves the child alone until its next answer wakes the session.
+def detached_child(address: Address[Session.Msg], id: String) -> Result[Void]
+  noted: Result[Bool] = Actor.call(address, Session.CALL_MS) do |reply| Session.Msg.DetachedChild(id, reply) end
+  _ = try noted
+  ok()
 end
 
 def load(address: Address[Session.Msg]) -> Result[Session.Load]
@@ -78,6 +87,16 @@ end
 def send(address: Address[Session.Msg], text: String) -> Result[Protocol.MessageAccepted]
   sent: Result[Result[Protocol.MessageAccepted]] = Actor.call(address, Session.CALL_MS) do |reply|
     Session.Msg.Send(text, reply)
+  end
+
+  ok(try try sent)
+end
+
+## Queues the message into the running turn, as `send` does; an empty `turn_id` when no turn runs, and then nothing
+## was sent, so it never starts a turn.
+def steer(address: Address[Session.Msg], text: String) -> Result[Protocol.MessageAccepted]
+  sent: Result[Result[Protocol.MessageAccepted]] = Actor.call(address, Session.CALL_MS) do |reply|
+    Session.Msg.Steer(text, reply)
   end
 
   ok(try try sent)
@@ -314,6 +333,12 @@ def handle(state: Session.State, msg: Session.Msg) -> Actor.Step[Session.State]
     Session.Msg.Send(text, reply) ->
       detached = not Turn.attached?(state)
       Actor.continue(Turn.start_turn(state, text, some(reply), detached: detached))
+    Session.Msg.Steer(_, reply) if state.turn.none? ->
+      Actor.reply(reply, ok(Protocol.MessageAccepted(turn_id: "")))
+      Actor.continue(state)
+    Session.Msg.Steer(text, reply) ->
+      detached = not Turn.attached?(state)
+      Actor.continue(Turn.start_turn(state, text, some(reply), detached: detached))
     Session.Msg.Wake(text, source, reply) -> Actor.continue(Turn.wake(state, text, source, reply))
     Session.Msg.Watch(names, handler, reply) ->
       Actor.reply(reply, true)
@@ -362,10 +387,13 @@ def handle(state: Session.State, msg: Session.Msg) -> Actor.Step[Session.State]
       pruned = Stream.prune(state)
       Actor.reply(reply, pruned.alone_since)
       Actor.continue(pruned)
-    Session.Msg.BeyondGrace(reply) ->
+    Session.Msg.BeyondGrace(child, reply) ->
       pruned = Stream.prune(state)
-      Actor.reply(reply, Stream.beyond_grace(pruned))
+      Actor.reply(reply, Stream.beyond_grace(pruned, child))
       Actor.continue(pruned)
+    Session.Msg.DetachedChild(id, reply) ->
+      Actor.reply(reply, true)
+      Actor.continue(Turn.detached_child(state, id))
     Session.Msg.Ask(turn_id, call, reply) ->
       Actor.continue(if_current(state, turn_id, ->(s) { Turn.ask(s, call, reply) }))
     Session.Msg.Expire(turn_id) -> Actor.continue(if_current(state, turn_id, ->(s) { Turn.expire(s) }))

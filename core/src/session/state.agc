@@ -142,6 +142,9 @@ enum Msg
   Snapshot(Actor.Reply[Protocol.Session])
   Subscribe(Optional[Int], Actor.Reply[Channel[Bytes]])
   Send(String, Actor.Reply[Result[Protocol.MessageAccepted]])
+  ## A message for the running turn only: it queues as `Send` does while a turn runs, and is dropped with an empty
+  ## `turn_id` when none does, so it never starts a turn.
+  Steer(String, Actor.Reply[Result[Protocol.MessageAccepted]])
   ## A wake: `text` from `source` (`child:ID` for a child's answer, `extension` otherwise). It starts a turn like a
   ## user's message does, unless the stop window is open or the cap is reached, when it parks for the next one.
   Wake(String, String, Actor.Reply[Result[Protocol.MessageAccepted]])
@@ -165,8 +168,10 @@ enum Msg
   ## Since when no client is attached, after the subscribers that left are dropped; none while one is attached.
   AloneSince(Actor.Reply[Optional[Int]])
   ## Whether the session is past the disconnect grace: it had a client, lost the last one past
-  ## `disconnect_grace_ms` ago, and no detached turn runs.
-  BeyondGrace(Actor.Reply[Bool])
+  ## `disconnect_grace_ms` ago, and no detached turn runs; for a child id, also that detached work did not start it.
+  BeyondGrace(Optional[String], Actor.Reply[Bool])
+  ## A child that the running turn started or sent to: kept past the disconnect grace when that turn is detached work.
+  DetachedChild(String, Actor.Reply[Bool])
   Ask(String, Agent.Ask, Channel[Protocol.Decision])
   Expire(String)
   Commit(String, List[LLM.Message], List[String], List[Agent.Queued])
@@ -295,6 +300,9 @@ struct State
   ## `finn -p --detach` sends without reading events): its id, cleared when that turn ends. While it runs, the
   ## disconnect rule leaves this session's subagent turns alone.
   detached_turn: Optional[String] = none
+  ## The children that detached work started or sent to, until their next answer wakes this session: the disconnect
+  ## rule leaves their turns and wakes alone, and that wake's turn is detached work too.
+  detached_children: List[String] = []
   ## Why the last write to the file failed; none once one works. The next write starts on a new line, since the failed
   ## one may have left part of its line.
   broken: Optional[String] = none

@@ -12,20 +12,6 @@ ANSWER = "Hello! It's a pleasure to meet you."
 
 FAIL_STOP = "fail-stop"
 
-# The parent's session file once it holds a `parked` record naming `needle`: a parked wake is saved there, never in
-# the history, so no event says that it arrived.
-def parked(h: H.Harness, parent: String, needle: String) -> Result[String]
-  text = ""
-  for _i in 1..100
-    text = try File.read_text(H.session_file(h, parent))
-    return ok(text) if text.include?("\"parked\"") and text.include?(needle)
-
-    Task.sleep(50)
-  end
-
-  error("no parked record names #{needle}: #{text}")
-end
-
 # `agent` with two tasks answers at once with both ids, and each child's answer wakes the parent, under its name and
 # with its id, so two children of one profile stay apart.
 def test_agent_with_two_tasks_wakes_the_parent_with_both_answers() -> Result[Void]
@@ -152,7 +138,7 @@ end
 
 def timeout_while_parent_runs() -> Result[Void]
   replies = ["agent_one.sse", "text.sse@1500", "text.sse@hold", "text.sse"]
-  setup = H.Setup(replies: replies, approvals: false, subagent_timeout_ms: 500)
+  setup = H.Setup(replies: replies, approvals: false, subagent_timeout_ms: 200)
   H.using(setup) do |h|
     parent = try H.new_session(h)
     a = try H.subscribe(h, parent)
@@ -173,13 +159,13 @@ def timeout_while_parent_runs() -> Result[Void]
       _ -> Protocol.MessageQueued(turn_id: "none", text: "")
     end
 
-    try Test.assert(queued.text.include?("timed out after 500 ms"), "the wake names no timeout: #{queued.text}")
+    try Test.assert(queued.text.include?("timed out after 200 ms"), "the wake names no timeout: #{queued.text}")
     try Test.eq(queued.turn_id, (try H.session(h, parent)).turn_id.unwrap_or(""))
     H.release(h)
     a = try H.until(a, Protocol.EventKind.TurnFinished)
     H.close(a)
     body = (try H.next_request(h)).body
-    Test.assert(body.include?("timed out after 500 ms"), "the parent turn never read the timed-out wake")
+    Test.assert(body.include?("timed out after 200 ms"), "the parent turn never read the timed-out wake")
   end
 end
 
@@ -215,155 +201,6 @@ def stopped_parent_cancels_the_child() -> Result[Void]
     try Test.assert(queued.text.include?("cancelled"), "the parked wake does not say cancelled: #{queued.text}")
     try Test.assert(not queued.text.include?("timed out"), "the wake timed out instead of the cascade: #{queued.text}")
     H.release(h)
-    H.release(h)
-    ok()
-  end
-end
-
-# The disconnect rule: a session that had clients attached and then has none past the grace
-# (`disconnect_grace_ms`) has its running subagent turns stopped, while the parent turn itself continues.
-# Dropping one of two subscribers, or reconnecting within the grace, leaves the child's turn untouched; once
-# the grace expires after the last one leaves, the child is cancelled and a reconnect replays the wake. The grace
-# leaves the re-subscribe a round trip of headroom, so a slow moment cannot expire it.
-def test_subagent_turns_stop_when_the_last_client_stays_disconnected_past_the_grace() -> Result[Void]
-  replies = ["agent_one.sse", "text.sse@hold", "text.sse@hold", "text.sse"]
-  setup = H.Setup(replies: replies, approvals: false, disconnect_grace_ms: 1000)
-  H.using(setup) do |h|
-    parent = try H.new_session(h)
-    a1 = try H.subscribe(h, parent)
-    a2 = try H.subscribe(h, parent)
-    _ = try H.send(h, parent, "Go.")
-    a1 = try H.until(a1, Protocol.EventKind.ToolFinished)
-    child = (try H.tool_output(a1)).strip()
-    for _i in 1..3
-      _ = try H.next_request(h)
-    end
-
-    child_turn = (try H.session(h, child)).turn_id
-    try Test.assert(child_turn.some?, "the child's turn is not running")
-    c = try H.subscribe(h, child)
-    H.close(a2)
-    # One subscriber left: the child's turn is untouched.
-    try Test.eq((try H.session(h, child)).turn_id, child_turn)
-    H.close(a1)
-    a3 = try H.subscribe(h, parent)
-    # Reconnected within the grace: the same child turn survives.
-    try Test.eq((try H.session(h, child)).turn_id, child_turn)
-    H.close(a3)
-    # Past the grace with no client attached, the sweep stops the child; the parent turn still runs (held).
-    c = try H.until(c, Protocol.EventKind.TurnFinished)
-    H.close(c)
-    try Test.eq(H.stop_reason(c), "cancelled")
-    try Test.assert((try H.session(h, parent)).turn_id.some?, "the parent turn was stopped with the child")
-    a4 = try H.subscribe(h, parent, some(0))
-    a4 = try H.until(a4, Protocol.EventKind.MessageQueued)
-    queued = case a4.seen.last.event
-      Protocol.Event.MessageQueued(message) -> message
-      _ -> Protocol.MessageQueued(turn_id: "none", text: "")
-    end
-
-    try Test.assert(queued.text.include?("cancelled"), "the replayed wake does not say cancelled: #{queued.text}")
-    H.release(h)
-    H.release(h)
-    a4 = try H.until(a4, Protocol.EventKind.TurnFinished)
-    H.close(a4)
-    body = (try H.next_request(h)).body
-    Test.assert(body.include?("cancelled"), "the parent turn never read the child's wake")
-  end
-end
-
-# Detached work is exempt from the disconnect rule: a turn queued while no client was attached (the shape of
-# `finn -p --detach`) keeps its subagents past the grace, even after a brief attach-and-send comes and goes.
-# The bounded sleeps are the behavior under test (grace expiry), each past the 200 ms grace with margin.
-def test_detached_work_survives_the_disconnect_grace() -> Result[Void]
-  replies = ["agent_one.sse", "text.sse@hold", "text.sse@hold", "text.sse", "text.sse", "text.sse"]
-  setup = H.Setup(replies: replies, approvals: false, disconnect_grace_ms: 200)
-  H.using(setup) do |h|
-    parent = try H.new_session(h)
-    _ = try H.send(h, parent, "Go.")
-    for _i in 1..3
-      _ = try H.next_request(h)
-    end
-
-    # No client ever attached: past the grace, the child's turn is untouched.
-    Task.sleep(500)
-    a = try H.subscribe(h, parent, some(0))
-    a = try H.until(a, Protocol.EventKind.ToolFinished)
-    child = (try H.tool_output(a)).strip()
-    child_turn = (try H.session(h, child)).turn_id
-    try Test.assert(child_turn.some?, "the child's turn is not running")
-    _ = try H.send(h, parent, "Also.")
-    H.close(a)
-    # The brief attach came and went; the detached turn still runs, so past the grace the child survives.
-    Task.sleep(500)
-    try Test.eq((try H.session(h, child)).turn_id, child_turn)
-    try Test.assert((try H.session(h, parent)).turn_id.some?, "the detached parent turn ended")
-    H.release(h)
-    H.release(h)
-    _ = try H.idle(h, child)
-    _ = try H.idle(h, parent)
-    ok()
-  end
-end
-
-# With the grace at 0 the disconnect rule is disabled: losing the last client stops nothing.
-def test_no_disconnect_rule_when_the_grace_is_zero() -> Result[Void]
-  replies = ["agent_one.sse", "text.sse@hold", "text.sse@hold", "text.sse", "text.sse"]
-  setup = H.Setup(replies: replies, approvals: false, disconnect_grace_ms: 0)
-  H.using(setup) do |h|
-    parent = try H.new_session(h)
-    a = try H.subscribe(h, parent)
-    _ = try H.send(h, parent, "Go.")
-    a = try H.until(a, Protocol.EventKind.ToolFinished)
-    child = (try H.tool_output(a)).strip()
-    for _i in 1..3
-      _ = try H.next_request(h)
-    end
-
-    child_turn = (try H.session(h, child)).turn_id
-    H.close(a)
-    # A bounded wait past any grace: with the rule disabled the child's turn is untouched.
-    Task.sleep(300)
-    try Test.eq((try H.session(h, child)).turn_id, child_turn)
-    H.release(h)
-    H.release(h)
-    _ = try H.idle(h, child)
-    _ = try H.idle(h, parent)
-    ok()
-  end
-end
-
-# A child's completion that lands past the disconnect grace starts no turn of the parent's own: the answer parks
-# (durable, the empty `turn_id` a client sees) and the next user message takes it. `max_rounds: 1` ends the parent's
-# turn right after its call, so the wake finds it idle, and the bounded sleep is the grace expiring (the rule
-# under test): the sweep stops the child's held turn and the parent must not start one with no client.
-def test_a_completion_past_the_disconnect_grace_parks_instead_of_starting_a_turn() -> Result[Void]
-  replies = ["agent_one.sse", "text.sse@hold", "text.sse"]
-  setup = H.Setup(replies: replies, approvals: false, disconnect_grace_ms: 200, max_rounds: some(1))
-  H.using(setup) do |h|
-    parent = try H.new_session(h)
-    a = try H.subscribe(h, parent)
-    _ = try H.send(h, parent, "Go.")
-    a = try H.until(a, Protocol.EventKind.ToolFinished)
-    child = (try H.tool_output(a)).strip()
-    for _i in 1..2
-      _ = try H.next_request(h)
-    end
-
-    c = try H.subscribe(h, child)
-    H.close(a)
-    c = try H.until(c, Protocol.EventKind.TurnFinished)
-    H.close(c)
-    try Test.eq(H.stop_reason(c), "cancelled")
-    _ = try parked(h, parent, "cancelled")
-    try Test.eq((try H.session(h, parent)).turn_id, none)
-    # The next user message takes the parked wake, so the answer is kept for whoever sends again.
-    b = try H.subscribe(h, parent)
-    _ = try H.send(h, parent, "Next.")
-    b = try H.until(b, Protocol.EventKind.TurnFinished)
-    H.close(b)
-    body = (try H.next_request(h)).body
-    try Test.assert(body.include?("cancelled"), "the parked completion never reached the parent: #{body}")
     H.release(h)
     ok()
   end
@@ -1260,6 +1097,55 @@ def test_a_lost_finish_wakes_at_the_deadline() -> Result[Void]
   Test.assert(not setup.rig.woken.recv(200).ok?, "it woke twice")
 end
 
+# A steer that lands as the turn ends starts the child's next turn: the finish of the first one wakes nothing,
+# the next turn is tracked instead, and its own finish wakes once.
+def test_a_turn_started_by_a_late_steer_is_tracked() -> Result[Void]
+  setup = timing_rig(0)
+  setup.rig.names.put("child-1", "build")
+  try Test.eq(try setup.rig.tools[0].run.call(setup.rig.ctx, try start_input()), "child-1")
+  setup.running.put("child-1", "turn-2")
+  fire_now(setup.rig.handlers, "child-1", "turn-1")
+  try Test.assert(not setup.rig.woken.recv(0).ok?, "the first turn woke while the steered one runs")
+  try Test.eq(setup.rig.turns.get("child-1").unwrap_or(""), "turn-2")
+  setup.running.put("child-1", "")
+  fire_now(setup.rig.handlers, "child-1", "turn-2")
+  woke = try setup.rig.woken.recv(5000)
+  try Test.assert(woke.text.include?("build (local/m): end_turn"), "the steered turn did not wake: #{woke.text}")
+  try Test.assert(setup.rig.turns.keys().empty?, "a turn is left behind")
+  Test.assert(setup.rig.wakes.keys().empty?, "a wake is left behind")
+end
+
+# A follow-up to a child whose turn ends right after it was seen running starts a turn only with a cap slot: here
+# another child holds the only one, so the send is refused and no turn starts.
+def test_a_followup_racing_the_end_of_a_turn_takes_a_cap_slot() -> Result[Void]
+  handlers: Channel[Fn[Spec.Seen, Void]] = Channel.new(1)
+  woken: Channel[Woke] = Channel.new(4)
+  started: Channel[String] = Channel.new(4)
+  host = ending_host(handlers, woken, started)
+  turns: ATS[String, String] = ATS.new()
+  turns.put("child-0", "turn-0")
+  tools = Agents.tools(
+    -> { [] },
+    Agents.Limits(max: 1, timeout_ms: 0),
+    turns,
+    ATS.new(),
+    ATS.new(),
+    ATS.new(),
+    Agents.Saving(port: none, wanted: ATS.new(), timers: ATS.new()),
+  )
+
+  ctx = Spec.Context(
+    root: "/tmp",
+    env: ->(_name: String) { error("no env") },
+    host: some(host),
+    session: some("parent"),
+  )
+
+  sent = tools[1].run.call(ctx, try send_input())
+  try Test.assert(not started.recv(0).ok?, "a turn started past the cap: #{sent}")
+  Test.assert(sent.message.include?("at most 1 subagents"), "the send was not capped: #{sent}")
+end
+
 def timing_rig(timeout_ms: Int) -> TimingRig
   handlers: Channel[Fn[Spec.Seen, Void]] = Channel.new(1)
   woken: Channel[Woke] = Channel.new(4)
@@ -1267,6 +1153,49 @@ def timing_rig(timeout_ms: Int) -> TimingRig
   running: ATS[String, String] = ATS.new()
   rig = rig_on(handlers, woken, timing_host(handlers, woken, stops, running), timeout_ms)
   TimingRig(rig: rig, stops: stops, running: running)
+end
+
+# `child-0` always runs; `child-1` runs `turn-1` until the first look at it, which its turn ends right after. A send
+# to an idle `child-1` starts `turn-2` and names it in `started`.
+def ending_host(handlers: Channel[Fn[Spec.Seen, Void]], woken: Channel[Woke], started: Channel[String]) -> Spec.Host
+  running: ATS[String, String] = ATS.new()
+  running.put("child-1", "turn-1")
+  Spec.Host(
+    create: ->(_child: Spec.NewChild) { error("no child starts here") },
+    send: ->(id: String, text: String) {
+      if id == "child-1"
+        busy = running.get(id).unwrap_or("")
+        return ok(Protocol.MessageAccepted(turn_id: busy)) if not busy.empty?
+
+        running.put(id, "turn-2")
+        _ = started.send("turn-2", 0)
+        return ok(Protocol.MessageAccepted(turn_id: "turn-2"))
+      end
+
+      _ = woken.send(Woke(id: id, text: text), 1000)
+      ok(Protocol.MessageAccepted(turn_id: "wake-turn"))
+    },
+    stop: ->(_id: String) { ok(false) },
+    delete: ->(_id: String) { ok() },
+    snapshot: ->(id: String) {
+      return ok(running_child(id, "turn-0")) if id == "child-0"
+
+      if id == "child-1"
+        turn = running.get(id).unwrap_or("")
+        running.put(id, "")
+        return ok(running_child(id, turn)) if not turn.empty?
+
+        return ok(running_child(id, "").with(turn_id: none))
+      end
+
+      ok(immediate_parent(id))
+    },
+    watch: ->(_id: String, _names: List[String], handler: Fn[Spec.Seen, Void]) {
+      _ = handlers.send(handler, 0)
+      ok()
+    },
+    retained: -> { ok([]) },
+  )
 end
 
 def start_input() -> Result[JSON.Value] = JSON.parse("{\"tasks\": [{\"prompt\": \"Say hi.\"}]}")

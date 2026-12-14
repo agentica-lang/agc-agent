@@ -54,10 +54,12 @@ end
 
 ## Whether the session is past the disconnect grace (`setup.disconnect_grace_ms`, 0 disabled): a client
 ## attached at least once, the last one left past the grace ago, and the running turn is not a detached one
-## (queued while no client was attached, which the rule must leave alone). Internal observers never count:
-## presence is the SSE subscribers `prune` tracks.
-def beyond_grace(state: Session.State) -> Bool
-  return false if state.setup.disconnect_grace_ms <= 0 or not state.ever_attached
+## (queued while no client was attached, which the rule must leave alone). For `child`, also that detached work did
+## not start it. Internal observers never count: presence is the SSE subscribers `prune` tracks.
+def beyond_grace(state: Session.State, child: Optional[String] = none) -> Bool
+  # A child never applies the rule itself: its parent's presence governs it, through the sweep.
+  return false if state.setup.disconnect_grace_ms <= 0 or not state.ever_attached or state.setup.parent.some?
+  return false if option_list(child).any? { |id| state.detached_children.include?(id) }
 
   case state.alone_since
     some(since) ->

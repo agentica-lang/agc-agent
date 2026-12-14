@@ -49,18 +49,24 @@ struct Sessions
   reloading: Channel[Bool]
   ## How long a reload waits for the one that runs.
   reload_wait_ms: Int
-  ## A value ends the disconnect sweep task (`start`); none when the rule is disabled.
+  ## Closing it ends the disconnect sweep task (`start`); none when the rule is disabled.
   sweep_stop: Optional[Channel[Bool]] = none
   ## The disconnect sweep task, joined at `stop` so no sweep outlives the registry.
   sweep_task: Optional[Task[Void]] = none
 end
 
-## A loaded top-level session with its children's addresses, for the disconnect sweep: the sweep prunes each
-## session's presence and stops a past-the-grace one's children, all outside the registry actor, so a slow session
-## never holds it.
+## A loaded top-level session with its loaded children, for the disconnect sweep: the sweep prunes each session's
+## presence and stops a past-the-grace one's children, all outside the registry actor, so a slow session never holds
+## it.
 struct Unattended
   parent: Address[SessionActor.Msg]
-  children: List[Address[SessionActor.Msg]]
+  children: List[LoadedChild]
+end
+
+## A loaded child: its id, which the parent's exemptions name, and its actor.
+struct LoadedChild
+  id: String
+  address: Address[SessionActor.Msg]
 end
 
 ## How many sessions the server has, how many of them work now (a turn or a shell command; only a loaded session can),
@@ -107,7 +113,7 @@ def start(given: Config.Options, store: Optional[Store.Port] = none) -> Sessions
   gate: Channel[Bool] = Channel.new(1)
   _ = gate.send(true, 0)
   # The disconnect sweep: a task of the registry start asks for the sessions with loaded children every tick (a
-  # fraction of the grace), checks and stops them outside the registry actor, and a value on `sweep_stop` ends it
+  # fraction of the grace), checks and stops them outside the registry actor, and closing `sweep_stop` ends it
   # with the registry. No task when the rule is disabled (grace 0).
   sweep_stop: Optional[Channel[Bool]] = none
   sweep_task: Optional[Task[Void]] = none
@@ -129,46 +135,46 @@ def start(given: Config.Options, store: Optional[Store.Port] = none) -> Sessions
   )
 end
 
-# Sweeps every `tick_ms` until `stopping` gets its value (at `stop`). The registry only names the sessions; the
-# checks and stops run here, one after another, so neither the registry actor nor a passing tick waits on them.
+# Sweeps every `tick_ms` until `stop` closes `stopping`, or the registry no longer answers. The registry only names
+# the sessions; the checks and stops run here, one after another, so neither the registry actor nor a passing tick
+# waits on them, and a close ends the sweep between two groups.
 def sweep(at: Address[Msg], stopping: Channel[Bool], tick_ms: Int) -> Void
   while true
-    case stopping.recv(tick_ms)
-      ok(_) -> return
-      error(_) -> nil
-    end
-
-    for group in unattended_at(at)
-      stop_unattended(group)
-      return if stopping.closed?
-    end
-
+    _ = stopping.recv(tick_ms)
     return if stopping.closed?
+
+    replied: Result[List[Unattended]] = Actor.call(at, CALL_MS) do |reply| Msg.Unattended(reply) end
+    case replied
+      ok(groups) ->
+        for group in groups
+          return if stopping.closed?
+
+          stop_unattended(group)
+        end
+
+      error(_) -> return
+    end
   end
 end
 
-# The loaded top-level sessions, with their children, or none when the registry is already stopping (a sweep
-# still in flight is joined by `stop`).
-def unattended_at(at: Address[Msg]) -> List[Unattended]
-  replied: Result[List[Unattended]] = Actor.call(at, CALL_MS) do |reply| Msg.Unattended(reply) end
-  replied.unwrap_or([])
-end
-
 # Prunes the group's session presence, which is how the grace learns when its last client left, and stops its
-# children while it stays past the disconnect grace. The parent is asked again before each stop, so a client that
-# reconnects between two stops ends the group at once.
+# children while it stays past the disconnect grace, but for those that detached work started. The parent is asked
+# again before each stop, so a client that reconnects between two stops ends the group at once; one that reconnects
+# between that answer and the stop still loses that child's turn.
 def stop_unattended(group: Unattended) -> Void
-  for child in group.children
-    return if not SessionActor.beyond_grace(group.parent)
+  return if not SessionActor.beyond_grace(group.parent)
 
-    _ = SessionActor.stop(child, none)
+  for child in group.children
+    if SessionActor.beyond_grace(group.parent, some(child.id))
+      _ = SessionActor.stop(child.address, none)
+    end
   end
 end
 
 ## Stops the registry and the sessions it runs.
 def stop(sessions: Sessions) -> Void
   for stopping in option_list(sessions.sweep_stop)
-    _ = stopping.send(true, 0)
+    stopping.close
   end
 
   _ = Actor.stop(sessions.registry, CALL_MS)
@@ -1875,14 +1881,24 @@ def loaded(all: List[Entry]) -> List[Address[SessionActor.Msg]]
   all.flat_map { |entry| option_list(entry.session).map { |session| session.address } }
 end
 
-# The loaded top-level sessions, each with its children's addresses: the disconnect sweep asks for them and then
-# prunes and stops them itself, so the registry never calls a session.
+# The loaded top-level sessions that have loaded children, with those children: the disconnect sweep asks for them
+# and then prunes and stops them itself, so the registry never calls a session. One pass over the sessions finds
+# the children of all.
 def unattended(registry: Registry) -> List[Unattended]
+  kids: Map[String, List[LoadedChild]] = {}
+  for entry in registry.sessions
+    for parent in option_list(entry.header.parent)
+      for session in option_list(entry.session)
+        found = LoadedChild(id: entry.summary.id, address: session.address)
+        kids = kids.put(parent, kids.get(parent).unwrap_or([]).push(found))
+      end
+    end
+  end
+
   groups: List[Unattended] = []
   for entry in registry.sessions
-    if entry.header.parent.none?
-      for session in option_list(entry.session)
-        children = loaded(children(registry.sessions, entry.summary.id))
+    for session in option_list(entry.session)
+      for children in option_list(kids.get(entry.summary.id))
         groups = groups.push(Unattended(parent: session.address, children: children))
       end
     end
@@ -1961,6 +1977,7 @@ def host_of(at: Address[Msg], options: Config.Options, header: Store.Header) -> 
   Extensions.Host(
     create: ->(child: Extensions.NewChild) { child_created(at, options, header, child) },
     send: ->(id: String, text: String) { host_send(reach, id, text) },
+    steer: some(->(id: String, text: String) { SessionActor.steer(try admitted_child(reach, id), text) }),
     stop: ->(id: String) { host_stop(reach, id, none) },
     stop_turn: some(->(id: String, turn: String) { host_stop(reach, id, some(turn)) }),
     delete: ->(id: String) { host_delete(reach, id) },
@@ -2035,9 +2052,10 @@ def child_created(
   end
 
   ceiling = some(parent.profile.map { |shown| shown.name }.unwrap_or(Profiles.DEFAULT))
-  parent_at = some(try find_at(at, header.id))
+  parent_address = try find_at(at, header.id)
   retain = child.retain.unwrap_or(false)
-  id = try created_at(at, options, request, some(header.id), true, ceiling, parent_at, retain)
+  id = try created_at(at, options, request, some(header.id), true, ceiling, some(parent_address), retain)
+  try SessionActor.detached_child(parent_address, id)
   # The confinement of the file tools is a setting of the session, like the fork's: the child inherits the parent's
   # effective confinement now (a `PATCH` before this call counts), never the server's default, and a child that is
   # not as confined as its parent must not stay.
@@ -2081,21 +2099,23 @@ def host_send(reach: Reach, id: String, text: String) -> Result[Protocol.Message
     return SessionActor.wake(try find_at(reach.at, id), text, "child:#{reach.session}") if id == parent
   end
 
-  child = try child_at(reach, id)
-  seen = try SessionActor.snapshot(child)
-  # No subagent turn starts past the disconnect grace, retained or not: an idle child would start one, while a
-  # running child only takes the text into its turn, which was admitted. The check runs before the confinement
-  # below, so a refused send changes nothing.
-  if seen.turn_id.none?
-    try disconnect_check(reach.at, reach.session)
-  end
+  SessionActor.send(try admitted_child(reach, id), text)
+end
 
-  parent = try SessionActor.snapshot(try find_at(reach.at, reach.session))
-  if parent.confine and not seen.confine
+# The child `id` of this session, ready for a message: refused past the disconnect grace, running or idle (an idle
+# child would start a turn, and the next sweep would stop a running one with the text), confined as its parent is,
+# and kept by detached work that sends to it. The check runs first, so a refused send changes nothing.
+def admitted_child(reach: Reach, id: String) -> Result[Address[SessionActor.Msg]]
+  child = try child_at(reach, id)
+  try disconnect_check(reach.at, reach.session)
+  parent_address = try find_at(reach.at, reach.session)
+  parent = try SessionActor.snapshot(parent_address)
+  if parent.confine and not (try SessionActor.snapshot(child)).confine
     try SessionActor.update(child, Protocol.UpdateSession(confine: some(true)))
   end
 
-  SessionActor.send(child, text)
+  try SessionActor.detached_child(parent_address, id)
+  ok(child)
 end
 
 ## The disconnect refusal of starting or resuming a subagent of `id`: past the disconnect grace
@@ -2108,7 +2128,7 @@ def disconnect_check(at: Address[Msg], id: String) -> Result[Void]
       if SessionActor.beyond_grace(address)
         error(
           "no client has been attached to this session past the disconnect grace " +
-          "(FINN_DISCONNECT_GRACE_MS); reconnect to start or resume a subagent",
+          "(FINN_DISCONNECT_GRACE_MS); reconnect to start a subagent or send to one",
           kind: Protocol.KIND_SESSION_BUSY,
         )
       else

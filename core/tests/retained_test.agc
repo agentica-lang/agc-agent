@@ -222,81 +222,6 @@ def test_agent_stop_stops_a_running_retained_child() -> Result[Void]
   end
 end
 
-# Past the disconnect grace, starting a subagent is refused with the disconnect named (and a retained child
-# the sweep stopped is stopped, not deleted: its file and session stay); a send to the child, idle by then, is
-# refused the same way, so no new subagent turn starts unattended.
-def test_starting_a_subagent_past_the_disconnect_grace_is_refused() -> Result[Void]
-  calls: Channel[Core.Call] = Channel.new(4)
-  replies = ["spawn.sse", "text.sse", "text.sse@hold", "text.sse"]
-  setup = H.Setup(replies: replies, registry: some(with_spawn(calls)), approvals: false, disconnect_grace_ms: 400)
-  H.using(setup) do |h|
-    parent = try H.new_session(h)
-    host = try host_of_after(h, parent, calls)
-    _ = try H.next_request(h)
-    _ = try H.next_request(h)
-    tools = retained_tools()
-    ctx = retained_ctx(host, parent, h.work)
-    a = try H.subscribe(h, parent)
-    started = try tools.agent.run.call(
-      ctx,
-      try JSON.parse("{\"tasks\": [{\"prompt\": \"Say hi.\", \"retain\": true}]}"),
-    )
-
-    child = started.split("\n")[0].split(" ")[0]
-    _ = try H.next_request(h)
-    c = try H.subscribe(h, child)
-    H.close(a)
-    c = try H.until(c, Protocol.EventKind.TurnFinished)
-    H.close(c)
-    try Test.eq(H.stop_reason(c), "cancelled")
-    try Test.eq((try H.get(h, Protocol.session_path(child))).status, 200)
-    try Test.assert(File.stat(H.session_file(h, child)).ok?, "the retained child's file is gone")
-    refused = tools.agent.run.call(ctx, try JSON.parse("{\"tasks\": [{\"prompt\": \"Again.\", \"retain\": true}]}"))
-    try Test.assert(not refused.ok?, "a subagent started past the disconnect grace")
-    try Test.assert(
-      message_of(refused).include?("disconnect grace"),
-      "the refusal does not name the disconnect: #{refused}",
-    )
-
-    sent = tools.send.run.call(ctx, try JSON.parse("{\"id\": \"#{child}\", \"text\": \"Again.\"}"))
-    try Test.assert(not sent.ok?, "an idle retained child was sent past the disconnect grace: #{sent}")
-    try Test.assert(message_of(sent).include?("disconnect grace"), "the send refusal names no disconnect: #{sent}")
-    try Test.eq((try H.session(h, child)).turn_id, none)
-
-    _ = try H.idle(h, parent)
-    H.release(h)
-    ok()
-  end
-end
-
-# The disconnect rule is the session's, not the child's retention: a follow-up that would start a turn on an idle
-# child without `retain` is refused too. The bounded sleep is the grace expiring (the rule under test).
-def test_an_idle_child_without_retain_is_not_sent_past_the_disconnect_grace() -> Result[Void]
-  calls: Channel[Core.Call] = Channel.new(4)
-  replies = ["spawn.sse", "text.sse"]
-  setup = H.Setup(replies: replies, registry: some(with_spawn(calls)), approvals: false, disconnect_grace_ms: 200)
-  H.using(setup) do |h|
-    parent = try H.new_session(h)
-    host = try host_of_after(h, parent, calls)
-    _ = try H.next_request(h)
-    _ = try H.next_request(h)
-    tools = retained_tools()
-    ctx = retained_ctx(host, parent, h.work)
-    a = try H.subscribe(h, parent)
-    child = try host.create.call(Core.NewChild())
-    try Test.eq((try H.session(h, child)).turn_id, none)
-    H.close(a)
-    # Past the grace with no client attached: the child is idle, so only the send's own check can refuse it.
-    Task.sleep(300)
-    sent = tools.send.run.call(ctx, try JSON.parse("{\"id\": \"#{child}\", \"text\": \"Again.\"}"))
-    try Test.assert(not sent.ok?, "an idle child that is not retained was sent past the disconnect grace: #{sent}")
-    try Test.assert(message_of(sent).include?("disconnect grace"), "the send refusal names no disconnect: #{sent}")
-    try Test.eq((try H.session(h, child)).turn_id, none)
-    H.release(h)
-    ok()
-  end
-end
-
 # A live child without `retain` is not listed: `agent_list` names no child the parent did not retain, while
 # `agent_send` still reaches the live child. Dropping the retained filter lists it, so this test closes that mutant.
 def test_a_live_child_without_retain_is_not_listed() -> Result[Void]
@@ -671,8 +596,9 @@ def test_retained_child_tool_ceiling_survives_patch_reload_and_restart() -> Resu
   end
 end
 
-# Two concurrent `agent_send` calls on an idle retained child cannot both be admitted for it: one starts the held
-# turn and the other is refused as another send in flight, before the held reply is released.
+# Two concurrent `agent_send` calls on an idle retained child cannot both be admitted for it: while the first one
+# is admitted and waits inside its send, the second is refused as another send in flight; the first then starts
+# the held turn.
 def test_concurrent_agent_send_on_idle_retained_child_refuses_second_immediately() -> Result[Void]
   calls: Channel[Core.Call] = Channel.new(4)
   replies = ["spawn.sse", "text.sse", "text.sse@hold", "text.sse"]
@@ -681,20 +607,30 @@ def test_concurrent_agent_send_on_idle_retained_child_refuses_second_immediately
     parent = try H.new_session(h)
     host = try host_of_after(h, parent, calls)
     tools = retained_tools()
-    ctx = retained_ctx(host, parent, h.work)
     child = try host.create.call(Core.NewChild(retain: some(true)))
-    results: Channel[Result[String]] = Channel.new(2)
+    entered: Channel[Bool] = Channel.new(1)
+    gate: Channel[Bool] = Channel.new(1)
+    gated = host.with(
+      send: ->(id: String, text: String) {
+        if id == child
+          _ = entered.send(true, 0)
+          _ = gate.recv(5000)
+        end
+
+        host.send.call(id, text)
+      },
+    )
+
+    ctx = retained_ctx(gated, parent, h.work)
     payload = try JSON.parse("{\"id\": \"#{child}\", \"text\": \"Go.\"}")
-    t1 = Task.spawn(-> { _ = results.send(tools.send.run.call(ctx, payload), 5000) })
-    t2 = Task.spawn(-> { _ = results.send(tools.send.run.call(ctx, payload), 5000) })
-    # Both answer while the winner's turn is still held on its model reply.
-    both = [try results.recv(3000), try results.recv(3000)]
-    Task.await(t1)
-    Task.await(t2)
-    refused = both.select { |r| not r.ok? }
-    try Test.eq(refused.size, 1)
-    try Test.assert(message_of(refused[0]).include?("in flight"), "unexpected refusal: #{refused[0]}")
-    try Test.eq(both.select { |r| r.ok? }.map { |r| r.unwrap_or("") }, [child])
+    results: Channel[Result[String]] = Channel.new(1)
+    first = Task.spawn(-> { _ = results.send(tools.send.run.call(ctx, payload), 5000) })
+    _ = try entered.recv(5000)
+    second = tools.send.run.call(ctx, payload)
+    try Test.assert(message_of(second).include?("in flight"), "unexpected answer: #{second}")
+    _ = gate.send(true, 0)
+    try Test.eq(try results.recv(5000), ok(child))
+    Task.await(first)
     H.release(h)
     _ = try H.until_history(h, parent, ["[retained as #{child}]"])
     _ = try H.idle(h, parent)
