@@ -24,7 +24,8 @@ struct Point
 end
 
 ## The call that streams after a piece of `text` at `now_ms`. The points older than the last second fall away,
-## but the newest of them stays as the start the estimate takes from.
+## but the newest of them stays as the start the estimate takes from. A point is kept only when the last one is at
+## least `MIN_POINT_MS` old, so a flood of tiny pieces stays cheap.
 def streamed(so_far: Optional[Streamed], text: String, now_ms: Int) -> Streamed
   case so_far
     some(s) ->
@@ -32,7 +33,9 @@ def streamed(so_far: Optional[Streamed], text: String, now_ms: Int) -> Streamed
       cutoff = now_ms - WINDOW_MS
       kept: List[Point] = []
       anchor: Optional[Point] = none
+      last_at: Optional[Int] = none
       for p in s.points
+        last_at = some(p.at_ms)
         if p.at_ms <= cutoff
           anchor = some(p)
         end
@@ -42,7 +45,16 @@ def streamed(so_far: Optional[Streamed], text: String, now_ms: Int) -> Streamed
         end
       end
 
-      kept = kept.push(Point(at_ms: now_ms, chars: chars))
+      record: Bool = true
+      case last_at
+        some(at) -> record = now_ms - at >= MIN_POINT_MS
+        none -> record = true
+      end
+
+      if record
+        kept = kept.push(Point(at_ms: now_ms, chars: chars))
+      end
+
       points: List[Point] = []
       case anchor
         some(p) -> points = [p] + kept
@@ -105,3 +117,4 @@ CHARS_PER_TOKEN = 4
 MIN_MS = 500
 MIN_EXACT_MS = 1000
 WINDOW_MS = 1000
+MIN_POINT_MS = 50

@@ -122,5 +122,7 @@ def usage_of(input: Int, cached: Int) -> Protocol.Usage
     context: input,
     window: some(1_000_000),
     call_output: some(20),
+    call_reasoning: some(5),
+    call_answer: some(15),
   )
 end

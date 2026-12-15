@@ -461,6 +461,12 @@ def test_negative_numbers_are_refused() -> Result[Void]
     try Test.eq([field, error_kind(Protocol.decode_event("usage", negative))], [field, "protocol.invalid"])
   end
 
+  split = (
+    "{\"input\": 1, \"output\": 1, \"cache_read\": 1, \"cache_write\": 1, \"context\": 1, \"call_output\": 5," +
+    " \"call_reasoning\": 4, \"call_answer\": 4}"
+  )
+
+  try Test.eq(error_kind(Protocol.decode_event("usage", split)), "protocol.invalid")
   for cost in ["-0.5", "1e999"]
     costly = (
       "{\"input\": 1, \"output\": 1, \"cache_read\": 1, \"cache_write\": 1, \"context\": 1, \"session_cost\": #{cost}}"

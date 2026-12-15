@@ -227,5 +227,11 @@ def test_the_rate_is_estimated_then_exact() -> Result[Void]
     "200 tok/s",
   )
 
+  # An answer of no tokens (all of it reasoning) falls back the same way.
+  try Test.eq(
+    Rate.text(Rate.exact(call.with(output_ms: some(1500), call_answer: some(0), answer_ms: some(1500)))),
+    "200 tok/s",
+  )
+
   Test.eq(Rate.text(none), "")
 end

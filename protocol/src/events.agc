@@ -553,6 +553,17 @@ def usage_of_wire(wire: UsageWire) -> Result[Usage]
     try Wire.non_negative("usage", value)
   end
 
+  # The reasoning and answer apart add up to the output of the call, when all three come.
+  for output in Wire.option_list(usage.call_output)
+    for reasoning in Wire.option_list(usage.call_reasoning)
+      for answer in Wire.option_list(usage.call_answer)
+        if reasoning > output or answer + reasoning != output
+          return error("call_answer and call_reasoning do not add up to call_output", kind: Kinds.KIND_INVALID)
+        end
+      end
+    end
+  end
+
   for cost in Wire.option_list(usage.cost) + Wire.option_list(usage.turn_cost) + Wire.option_list(usage.session_cost)
     # Infinity and NaN are not equal to themselves minus themselves.
     if cost < 0.0 or cost - cost != 0.0

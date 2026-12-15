@@ -357,6 +357,27 @@ def test_a_stream_silent_before_any_output_is_tried_again() -> Result[Void]
   ok()
 end
 
+## A head that does not come within the whole-request timeout (`timeout_ms`, not the read timeout) also fails as a
+## network failure before any output, so it is tried again; the wait is the short timeout, not the read one.
+def test_a_head_passing_the_request_timeout_before_any_output_is_tried_again() -> Result[Void]
+  delayed = (try Fake.sse("openai_chat/text.sse")).with(head_wait_ms: 10_000)
+  fake = try Fake.start([delayed, try Fake.sse("openai_chat/text.sse")])
+  options = LLM.Options(timeout_ms: 300, read_timeout_ms: 5_000, tries: 2, retry_base_ms: 1)
+  started = Time.monotonic_ms()
+  call = try LLM.stream(provider_with("openai_chat", fake, options), request())
+  events = Ev.collect(call)
+  result = LLM.response(call)
+  waited = Time.monotonic_ms() - started
+  try Fake.next_request(fake)
+  try Fake.next_request(fake)
+  again = fake.seen.recv(0).ok?
+  try Fake.stop(fake)
+  try Test.eq([Ev.kind(result), "#{again}"], ["ok", "false"])
+  try Test.assert(waited < 2000, "the retry waited #{waited} ms, not the request timeout")
+  try Test.assert(Ev.texts(events).start_with?("Hello!"), "one answer, got #{Ev.texts(events).inspect}")
+  ok()
+end
+
 ## Cancelling while a retry waits for its response head frees the only pool slot: the head was never published
 ## as the stream in flight, so it must be refused and cancelled when it lands, not read or leaked.
 def test_cancelling_a_call_while_its_retry_head_is_delayed_frees_the_pool_slot() -> Result[Void]
