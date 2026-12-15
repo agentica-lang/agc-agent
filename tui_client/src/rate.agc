@@ -15,6 +15,8 @@ struct Streamed
   first_ms: Int
   chars: Int = 0
   points: List[Point] = []
+  ## When the last piece arrived, counted as a point or not; 0 when none was recorded, and the points set the pause.
+  last_ms: Int = 0
 end
 
 ## A piece counted at `at_ms`, with the characters counted up to it.
@@ -26,7 +28,7 @@ end
 ## The call that streams after a piece of `text` at `now_ms`. The points older than the last second fall away,
 ## but the newest of them stays as the start the estimate takes from. A point is kept only when the last one is at
 ## least `MIN_POINT_MS` old, so a flood of tiny pieces stays cheap. A pause longer than the window since the last
-## counted piece starts a new segment, that piece its first: the estimate never stretches over the pause.
+## piece received starts a new segment, that piece its first: the estimate never stretches over the pause.
 def streamed(so_far: Optional[Streamed], text: String, now_ms: Int) -> Streamed
   case so_far
     some(s) ->
@@ -35,7 +37,12 @@ def streamed(so_far: Optional[Streamed], text: String, now_ms: Int) -> Streamed
         last_ms = p.at_ms
       end
 
-      return Streamed(first_ms: now_ms) if now_ms - last_ms > WINDOW_MS
+      seen_ms = s.last_ms
+      if seen_ms == 0
+        seen_ms = last_ms
+      end
+
+      return Streamed(first_ms: now_ms, last_ms: now_ms) if now_ms - seen_ms > WINDOW_MS
 
       chars = s.chars + text.length
       cutoff = now_ms - WINDOW_MS
@@ -69,8 +76,8 @@ def streamed(so_far: Optional[Streamed], text: String, now_ms: Int) -> Streamed
         none -> points = kept
       end
 
-      s.with(chars: chars, points: points)
-    none -> Streamed(first_ms: now_ms)
+      s.with(chars: chars, points: points, last_ms: now_ms)
+    none -> Streamed(first_ms: now_ms, last_ms: now_ms)
   end
 end
 

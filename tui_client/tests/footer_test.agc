@@ -212,6 +212,9 @@ def test_the_rate_is_estimated_then_exact() -> Result[Void]
   try Test.eq(paused.chars, 0)
   try Test.eq(Rate.live(paused, 11000), none)
   try Test.eq(Rate.text(Rate.live(Rate.streamed(some(paused), "x" * 400, 12000), 12000)), "~100 tok/s")
+  # A piece too soon after the last point to be recorded still counts as activity: 980 ms after it is no pause.
+  active = Rate.streamed(some(Rate.streamed(some(Rate.streamed(none, "x", 0)), "x" * 400, 100)), "x" * 40, 140)
+  try Test.eq(Rate.streamed(some(active), "x" * 4, 1120).chars, 444)
   call = Protocol.Usage(input: 1, output: 9000, cache_read: 0, cache_write: 0, context: 1, call_output: some(300))
   try Test.eq(Rate.text(Rate.exact(call.with(output_ms: some(1500)))), "200 tok/s")
   try Test.eq(
