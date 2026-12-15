@@ -201,7 +201,7 @@ def decode_new_session(text: String) -> Result[NewSession]
   try Wire.non_empty_if_present("profile", body.profile)
   for id in Wire.option_list(body.id)
     if not valid_session_id?(id)
-      return error("id is not a session id: lowercase letters, digits, _ and -, up to 64", kind: Kinds.KIND_INVALID)
+      return error("id is not a session id: letters, digits, _ and -, up to 64", kind: Kinds.KIND_INVALID)
     end
   end
 

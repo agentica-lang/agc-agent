@@ -461,7 +461,7 @@ def create(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Created]
   id = made.id
   profile = case Sessions.snapshot(sessions, id)
     ok(session) ->
-      if request.remember == some(true) and (request.provider.some? or request.model.some?)
+      if not made.existed and request.remember == some(true) and (request.provider.some? or request.model.some?)
         remember(sessions, session)
       end
 

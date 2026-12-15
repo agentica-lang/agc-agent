@@ -239,6 +239,9 @@ def test_a_create_is_remembered_only_when_asked_and_the_request_beats_the_choice
     try Test.eq([kept.provider, kept.model], ["other", "m1"])
     named = try H.new_session_in(h, h.work, none, some("third"))
     try Test.eq((try H.session(h, named)).provider, "third")
+    try Test.eq((try H.session(h, try H.new_session(h))).provider, "other")
+    # A create that finds its session does not pick anything.
+    _ = try H.new_session_in(h, h.work, none, some("third"), model: some("m2"), remember: true, id: some(named))
     Test.eq((try H.session(h, try H.new_session(h))).provider, "other")
   end
 end

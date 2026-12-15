@@ -1387,8 +1387,6 @@ def parked_list_of(json: JSON.Value) -> Result[List[Parked]]
   end
 end
 
-# The wakes a user record took, under `key` (`parked` it took, `pending` it took from its queue); a missing
-# or broken list is none.
 def parts_of(json: JSON.Value) -> List[Part]
   parts: List[Part] = []
   none_listed: List[JSON.Value] = []
@@ -1399,6 +1397,8 @@ def parts_of(json: JSON.Value) -> List[Part]
   parts
 end
 
+# The wakes a user record took, under `key` (`parked` it took, `pending` it took from its queue); a missing
+# or broken list is none.
 def wakes_of(json: JSON.Value, key: String) -> List[Parked]
   case JSON.get(json, key)
     ok(value) ->

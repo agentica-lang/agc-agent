@@ -313,6 +313,12 @@ def test_the_compat_session_ids_are_one_to_one() -> Result[Void]
   try Test.eq(made.uniq.size, ids.size)
   try Test.eq(made.map { |id| Translate.finn_session_id(id) }, ids)
   try Test.eq(made[0], "ses_s1-0123abcd")
+  # An alias that would map to another id finds nothing.
+  try Test.eq(
+    ["ses_x_ses_a", "ses_x_s1-0123abcd", "one"].map { |alias| Translate.finn_session_id(alias) },
+    ["", "", ""],
+  )
+
   try Test.assert(made.all? { |id| id.start_with?("ses_") }, made.to_s)
   Test.assert(ids.all? { |id| Protocol.valid_session_id?(id) or id == "s1-0123abcd" }, "ids")
 end

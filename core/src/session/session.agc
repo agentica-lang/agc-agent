@@ -641,7 +641,7 @@ def fork(sessions: Sessions, id: String, entry: Optional[Int]) -> Result[Protoco
   # A fork is a session of its own, even of a child: it keeps neither the parent nor what the parent gave
   # the child (its retained marker and its tool ceiling).
   header = source.header.with(
-    id: new_id(listed.size),
+    id: unused_id(listed.map { |e| e.summary.id }, &new_id),
     created_ms: Time.now_ms,
     parent: none,
     retained: false,

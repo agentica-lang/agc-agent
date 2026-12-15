@@ -61,6 +61,13 @@ end
 
 ## The Finn id behind an OpenCode session id, the inverse of `session_id`.
 def finn_session_id(oc_id: String) -> String
+  found = unprefixed(oc_id)
+  return found if session_id(found) == oc_id
+
+  ""
+end
+
+def unprefixed(oc_id: String) -> String
   return oc_id if not oc_id.start_with?(Protocol.SESSION_ID_PREFIX)
 
   rest = oc_id.slice(Protocol.SESSION_ID_PREFIX.length, oc_id.length - Protocol.SESSION_ID_PREFIX.length)
@@ -406,7 +413,7 @@ def padded(index: Int) -> String
 end
 
 ## The id of a message saved before ids, from its place: the app orders messages by id and these are older than any
-## minted one, so they begin with zeros, which sort before the time of a minted id.
+## minted one, so they begin with zeros, which sort before a minted id's time (up to about 20,000 messages).
 def message_id(session_key: String, index: Int) -> String = "#{MSG_PREFIX}#{padded(index)}_#{session_key}"
 
 ## From the last model call: `input` and caches are that call's, `output` is the session sum, and
