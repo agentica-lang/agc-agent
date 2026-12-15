@@ -550,7 +550,37 @@ def emit_turn(state: Session.State, turn_id: String, event: Protocol.Event) -> S
 
   out = Stream.emit_counted(state, event)
   forward_to_parent(out, event)
-  out
+  case event
+    Protocol.Event.TextDelta(delta) -> note_streamed(out, turn_id, delta.text)
+    _ -> out
+  end
+end
+
+def note_streamed(state: Session.State, turn_id: String, text: String) -> Session.State
+  case state.turn
+    some(turn) if turn.id == turn_id -> state.with(turn: some(turn.with(streamed: turn.streamed.push(text))))
+    _ -> state
+  end
+end
+
+## A stop keeps the text that the model had streamed in the call that did not end: an assistant message of the
+## history and of the file, which the `cancelled` end of the turn follows. A tool call that did not end is never in it
+## (a round is committed with its results), nor is thinking, which a provider may refuse to see again.
+def keep_streamed(state: Session.State) -> Session.State
+  for turn in option_list(state.turn)
+    text = turn.streamed.join("")
+    return state if text.strip.empty?
+
+    message = LLM.Message(role: LLM.Role.Assistant, content: [Agent.text_block(text)])
+    case Stream.save(state, -> { Store.append_messages(state.setup.file, [message]) })
+      ok(_) ->
+        kept = turn.with(texts: turn.texts + [text], streamed: [])
+        return state.with(history: state.history.push(message), turn: some(kept), broken: none)
+      error(e) -> return Stream.broke(state, e)
+    end
+  end
+
+  state
 end
 
 ## An event of the child session `child` on its parent's stream: stamped with the child's id for its provenance,
@@ -587,10 +617,14 @@ end
 
 def finish(state: Session.State, reason: Protocol.StopReason, limit: Optional[Int]) -> Session.State
   case state.turn
-    some(turn) if reason == Protocol.StopReason.Cancelled ->
-      ended(dropped(state), turn.id, turn.texts, reason).with(
+    some(_) if reason == Protocol.StopReason.Cancelled ->
+      kept = keep_streamed(state)
+      return kept if kept.turn.none?
+
+      turn = kept.turn.unwrap!
+      ended(dropped(kept), turn.id, turn.texts, reason).with(
         turn: none,
-        detached_turn: cleared_detached(state, turn.id),
+        detached_turn: cleared_detached(kept, turn.id),
       )
     some(turn) ->
       next_turn(
@@ -726,7 +760,7 @@ def commit(
 
   case Stream.save(shown, -> { Store.append_messages(state.setup.file, added, marks) })
     ok(_) ->
-      turn = shown.turn.map { |t| t.with(texts: t.texts + answer_texts(added)) }
+      turn = shown.turn.map { |t| t.with(texts: t.texts + answer_texts(added), streamed: []) }
       display = Store.with_thinking(shown.display, added)
       shown.with(history: history, turn: turn, broken: none, marks: shown.marks + marks, display: display)
     error(e) -> Stream.broke(shown, e)

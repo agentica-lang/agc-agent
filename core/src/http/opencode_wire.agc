@@ -27,6 +27,36 @@ def encode_message_not_found(session_id: String, message_id: String) -> String
   "#{base},\"message\":#{quoted("Message not found: #{message_id}")}}"
 end
 
+## `SessionNotFoundError`.
+def encode_session_not_found(session_id: String) -> String
+  base = "{\"_tag\":\"SessionNotFoundError\",\"sessionID\":#{quoted(session_id)}"
+  "#{base},\"message\":#{quoted("Session not found: #{session_id}")}}"
+end
+
+## `InvalidRequestError` for a body that does not decode: OpenCode's `kind: "Payload"`.
+def encode_payload_error(message: String) -> String
+  "{\"_tag\":\"InvalidRequestError\",\"message\":#{quoted(message)},\"kind\":\"Payload\"}"
+end
+
+## `ConflictError`: `resource` is the id that is already used.
+def encode_conflict(message: String, resource: String) -> String
+  "{\"_tag\":\"ConflictError\",\"message\":#{quoted(message)},\"resource\":#{quoted(resource)}}"
+end
+
+## SessionBusyError: a write that needs the session idle came while it runs.
+def encode_session_busy(session_id: String, message: String) -> String
+  "{\"_tag\":\"SessionBusyError\",\"sessionID\":#{quoted(session_id)},\"message\":#{quoted(message)}}"
+end
+
+## The answer of a prompt: the user item that the inbox holds.
+def encode_prompted(session_id: String, message_id: String, text: String, created_ms: Int) -> String
+  head = (
+    "{\"data\":{\"id\":#{quoted(message_id)},\"sessionID\":#{quoted(session_id)},\"time\":{\"created\":#{created_ms}}"
+  )
+
+  "#{head},\"type\":\"user\",\"payload\":{\"text\":#{quoted(text)}},\"delivery\":\"steer\"}}"
+end
+
 def quoted(text: String) -> String
   escaped = (0...text.length).to_a.map { |i| escaped_char(text.slice(i, 1)) }.join("")
   "\"#{escaped}\""

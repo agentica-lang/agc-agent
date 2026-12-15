@@ -269,6 +269,8 @@ struct Running
   from_event_id: Int
   ## The text of the turn's answers so far, kept as it is committed, so a compaction of the history leaves it whole.
   texts: List[String] = []
+  ## The text the model streamed in the call that runs, until its round is committed: a stop keeps it.
+  streamed: List[String] = []
   ## The messages queued into the turn so far, which number their ids.
   queued: Int = 0
   ## The size of the display when the turn started: what it shows of the turn after that, the events give again.

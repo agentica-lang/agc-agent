@@ -30,6 +30,8 @@ import Store from "store"
 import Logger from "std/logger"
 
 SESSIONS_DIR = "sessions"
+## What the message of a refused session folder starts with: the writes of another API tell it from other refusals.
+CWD_ERROR = "cwd: "
 CALL_MS = 5000
 ## A request for a session that is not loaded yet waits for its load.
 LOAD_MS = 60_000
@@ -1147,7 +1149,7 @@ def open_session(
     wrap_of(options),
   )
     ok(ctx) -> ok(ctx)
-    error(e) -> error("cwd: #{e.message}", kind: Protocol.KIND_INVALID)
+    error(e) -> error("#{CWD_ERROR}#{e.message}", kind: Protocol.KIND_INVALID)
   end
 
   context = try ctx
