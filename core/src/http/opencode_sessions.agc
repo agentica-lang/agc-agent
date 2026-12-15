@@ -383,7 +383,8 @@ def message_id(session_key: String, index: Int) -> String = "#{MSG_PREFIX}#{sess
 def idle_id(session_key: String, index: Int) -> String = "#{message_id(session_key, index)}_idle"
 
 ## From the last model call: `input` and caches are that call's, `output` is the session sum, and
-## `reasoning` stays 0 because Finn's usage has no reasoning split.
+## `reasoning` stays 0: OpenCode's `output` excludes reasoning, Finn's session `output` includes it, and Finn keeps
+## no session-wide reasoning sum (`call_reasoning` is one call's), so no honest split exists.
 def tokens_of(snapshot: Protocol.Session) -> List[Int]
   case snapshot.usage
     some(usage) -> [usage.input, usage.output, 0, usage.cache_read, usage.cache_write]
