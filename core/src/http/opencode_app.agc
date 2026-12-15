@@ -490,7 +490,7 @@ def refuse(conn: Bond.Conn, status: Int, tag: String, message: String) -> Bond.C
 end
 
 ## The CORS headers of an allowed origin, on every answer, and `Vary` on any answer to a request with an `Origin`;
-## the preflight ones only on an `OPTIONS`, which reflects the headers it asks for.
+## the preflight ones only on a preflight, which reflects the headers it asks for.
 def cors_headers(cors: List[String], conn: Bond.Conn) -> Bond.Conn
   origin = Auth.header(conn, "origin")
   return conn if origin.empty?
@@ -499,7 +499,7 @@ def cors_headers(cors: List[String], conn: Bond.Conn) -> Bond.Conn
   return answered if not Auth.allowed_origin?(conn, cors)
 
   answered = Bond.header(answered, "access-control-allow-origin", origin)
-  if conn.method == "OPTIONS"
+  if preflight?(conn)
     allowed = Auth.requested_headers(conn).unwrap_or("authorization")
     answered = Bond.header(answered, "access-control-allow-methods", "GET, HEAD, PUT, PATCH, POST, DELETE")
     answered = Bond.header(answered, "access-control-allow-headers", allowed)

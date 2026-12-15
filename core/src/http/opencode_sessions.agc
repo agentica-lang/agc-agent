@@ -269,7 +269,8 @@ def tool_name(name: String) -> String = TOOL_NAMES.get(name).unwrap_or(name)
 ## except when naming it failed (it is then the tool's name) or the URL carries a method and a digest after a tab.
 def tool_input(name: String, summary: String) -> String
   key = TOOL_INPUT_KEYS.get(name).unwrap_or("")
-  return "{}" if key.empty? or summary.empty? or summary == name or summary.include?("\t")
+  return "{}" if key.empty? or summary.empty? or summary == name
+  return "{}" if name == "web_fetch" and summary.include?("\t")
 
   "{#{Wire.quoted(key)}:#{Wire.quoted(summary)}}"
 end

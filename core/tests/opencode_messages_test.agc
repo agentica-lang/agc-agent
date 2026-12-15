@@ -197,6 +197,7 @@ def test_a_running_turn_and_the_tool_names() -> Result[Void]
   history = [
     Protocol.Message(role: Protocol.Role.User, text: "Go."),
     called("bash", "ls -la"),
+    called("bash", "printf 'a\tb'"),
     called("read_file", "src/a.agc"),
     called("web_fetch", "https://example.com/\tPOST abc"),
     called("grep", "grep"),
@@ -212,12 +213,16 @@ def test_a_running_turn_and_the_tool_names() -> Result[Void]
   try Test.eq(object_keys(field(message, "time")), ["created"])
   try Test.eq(object_keys(message).include?("finish"), false)
   parts = array_items(field(message, "content"))
-  try Test.eq(parts.map { |part| text_of(part, "name") }, ["shell", "read", "webfetch", "grep", "job"])
+  try Test.eq(parts.map { |part| text_of(part, "name") }, ["shell", "shell", "read", "webfetch", "grep", "job"])
   inputs = parts.map { |part| JSON.encode(field(field(part, "state"), "input")) }
-  try Test.eq(inputs, ["{\"command\":\"ls -la\"}", "{\"path\":\"src/a.agc\"}", "{}", "{}", "{}"])
+  try Test.eq(
+    inputs,
+    ["{\"command\":\"ls -la\"}", "{\"command\":\"printf 'a\\tb'\"}", "{\"path\":\"src/a.agc\"}", "{}", "{}", "{}"],
+  )
+
   try Test.eq(
     parts.map { |part| text_of(field(part, "state"), "status") },
-    ["running", "running", "running", "running", "running"],
+    ["running", "running", "running", "running", "running", "running"],
   )
 
   settled = Translate.groups_of(history, 0, false).map { |group|

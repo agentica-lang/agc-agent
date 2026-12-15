@@ -235,6 +235,19 @@ def test_preflight_reflects_the_requested_headers_as_the_recording() -> Result[V
     try Test.eq(header_value(refused, "access-control-allow-headers"), ["authorization"])
   end
 
+  no_method = Testing.request(
+    app,
+    "OPTIONS",
+    "/api/info",
+    [
+      HTTP.Header(name: "Origin", value: "https://app.opencode.ai"),
+      HTTP.Header(name: "Authorization", value: "Basic #{GOOD}"),
+      HTTP.Header(name: "Access-Control-Request-Headers", value: "x-secret"),
+    ],
+  )
+
+  try Test.eq(header_value(no_method, "access-control-allow-headers"), [])
+  try Test.eq(header_value(no_method, "vary"), ["Origin"])
   stranger = Testing.request(app, "OPTIONS", "/api/info", preflight_headers("https://evil.example", "x-secret"))
   try Test.eq(header_value(stranger, "access-control-allow-origin"), [])
   try Test.eq(header_value(stranger, "access-control-allow-headers"), [])
