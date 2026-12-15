@@ -190,11 +190,10 @@ def test_messages_group_the_turn_and_page() -> Result[Void]
     try Test.assert(all.include?("\"type\":\"user\""), "the messages: #{all}")
     try Test.assert(all.include?("\"type\":\"assistant\""), "the messages: #{all}")
     try Test.assert(all.include?("\"type\":\"tool\""), "the messages: #{all}")
-    try Test.assert(all.include?("\"name\":\"bash\""), "the messages: #{all}")
+    try Test.assert(all.include?("\"name\":\"shell\""), "the messages: #{all}")
     try Test.assert(all.include?("Hello"), "the messages: #{all}")
     try Test.assert(all.include?("\"id\":\"qwen2.5-0.5b-instruct\""), "the messages: #{all}")
-    try Test.eq(all.split("\"sessionID\":\"#{oc_session(id)}\"").size - 1, 2)
-    try Test.assert(all.include?("\"type\":\"text\",\"id\":\"prt_"), "the messages: #{all}")
+    try Test.assert(not all.include?("sessionID"), "the messages: #{all}")
 
     again = try body_of(try compat(h, path))
     try Test.eq(again, all)
@@ -205,7 +204,6 @@ def test_messages_group_the_turn_and_page() -> Result[Void]
     first_items = array_items(field(try JSON.parse(first), "data"))
     try Test.eq(first_items.size, 1)
     try Test.eq(JSON.string(field(first_items[0], "type")).unwrap_or(""), "user")
-    try Test.eq(JSON.string(field(first_items[0], "sessionID")).unwrap_or(""), oc_session(id))
     next = cursor_next(first)
     try Test.assert(not next.empty?, "the first page: #{first}")
     base = "/api/session/#{oc_session(id)}/message"
@@ -215,7 +213,6 @@ def test_messages_group_the_turn_and_page() -> Result[Void]
     second_items = array_items(field(try JSON.parse(second), "data"))
     try Test.eq(second_items.size, 1)
     try Test.eq(JSON.string(field(second_items[0], "type")).unwrap_or(""), "assistant")
-    try Test.eq(JSON.string(field(second_items[0], "sessionID")).unwrap_or(""), oc_session(id))
     second_model = field(second_items[0], "model")
     try Test.eq(JSON.string(field(second_model, "id")).unwrap_or(""), "qwen2.5-0.5b-instruct")
     try Test.eq(JSON.string(field(second_model, "providerID")).unwrap_or(""), "local")
@@ -597,8 +594,8 @@ def test_a_tool_part_keeps_the_diff() -> Result[Void]
   Test.assert(joined.include?("+ added line"), "the messages: #{joined}")
 end
 
-# A thinking item encodes as a reasoning part with its own id.
-def test_a_thinking_item_is_a_reasoning_part_with_an_id() -> Result[Void]
+# A thinking item encodes as a reasoning part, as the recorded ones, which carry no id.
+def test_a_thinking_item_is_a_reasoning_part() -> Result[Void]
   history = [
     Protocol.Message(role: Protocol.Role.User, text: "Think it over."),
     Protocol.Message(role: Protocol.Role.Assistant, text: "something to consider", thinking: true),
@@ -611,14 +608,11 @@ def test_a_thinking_item_is_a_reasoning_part_with_an_id() -> Result[Void]
 
   joined = encoded.join("\n")
   try Test.assert(
-    joined.include?("\"type\":\"reasoning\",\"id\":\"prt_s1_000001\",\"text\":\"something to consider\""),
+    joined.include?("\"content\":[{\"type\":\"reasoning\",\"text\":\"something to consider\"}"),
     "the messages: #{joined}",
   )
 
-  Test.assert(
-    joined.include?("\"type\":\"text\",\"id\":\"prt_s1_000002\",\"text\":\"Done thinking.\""),
-    "the messages: #{joined}",
-  )
+  Test.assert(joined.include?("{\"type\":\"text\",\"text\":\"Done thinking.\"}]"), "the messages: #{joined}")
 end
 
 # A forged cursor past the end of the list answers InvalidCursorError, and a huge limit on a later page

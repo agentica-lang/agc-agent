@@ -1,0 +1,222 @@
+{
+ "case": "k_cors_auth",
+ "server": "opencode 2.5.1",
+ "timeline": [
+  {
+   "t": 0,
+   "kind": "request",
+   "label": "preflight_POST_http://localhost:3000",
+   "method": "OPTIONS",
+   "path": "/api/session/ses_x/prompt",
+   "headers": {
+    "Origin": "http://localhost:3000",
+    "Access-Control-Request-Method": "POST",
+    "Access-Control-Request-Headers": "authorization,content-type"
+   },
+   "body": null
+  },
+  {
+   "t": 1,
+   "kind": "response",
+   "label": "preflight_POST_http://localhost:3000",
+   "status": 204,
+   "headers": {
+    "access-control-allow-origin": "http://localhost:3000",
+    "vary": "Origin, Access-Control-Request-Headers",
+    "access-control-allow-methods": "GET, HEAD, PUT, PATCH, POST, DELETE",
+    "access-control-max-age": "86400",
+    "access-control-allow-headers": "authorization,content-type"
+   },
+   "body": null
+  },
+  {
+   "t": 1,
+   "kind": "request",
+   "label": "preflight_PATCH_http://localhost:3000",
+   "method": "OPTIONS",
+   "path": "/api/session/ses_x/prompt",
+   "headers": {
+    "Origin": "http://localhost:3000",
+    "Access-Control-Request-Method": "PATCH",
+    "Access-Control-Request-Headers": "authorization,content-type,x-opencode-directory"
+   },
+   "body": null
+  },
+  {
+   "t": 3,
+   "kind": "response",
+   "label": "preflight_PATCH_http://localhost:3000",
+   "status": 204,
+   "headers": {
+    "access-control-allow-origin": "http://localhost:3000",
+    "vary": "Origin, Access-Control-Request-Headers",
+    "access-control-allow-methods": "GET, HEAD, PUT, PATCH, POST, DELETE",
+    "access-control-max-age": "86400",
+    "access-control-allow-headers": "authorization,content-type,x-opencode-directory"
+   },
+   "body": null
+  },
+  {
+   "t": 3,
+   "kind": "request",
+   "label": "preflight_DELETE_http://localhost:3000",
+   "method": "OPTIONS",
+   "path": "/api/session/ses_x/prompt",
+   "headers": {
+    "Origin": "http://localhost:3000",
+    "Access-Control-Request-Method": "DELETE",
+    "Access-Control-Request-Headers": "authorization"
+   },
+   "body": null
+  },
+  {
+   "t": 4,
+   "kind": "response",
+   "label": "preflight_DELETE_http://localhost:3000",
+   "status": 204,
+   "headers": {
+    "access-control-allow-origin": "http://localhost:3000",
+    "vary": "Origin, Access-Control-Request-Headers",
+    "access-control-allow-methods": "GET, HEAD, PUT, PATCH, POST, DELETE",
+    "access-control-max-age": "86400",
+    "access-control-allow-headers": "authorization"
+   },
+   "body": null
+  },
+  {
+   "t": 4,
+   "kind": "request",
+   "label": "preflight_GET_http://localhost:3000",
+   "method": "OPTIONS",
+   "path": "/api/session/ses_x/prompt",
+   "headers": {
+    "Origin": "http://localhost:3000",
+    "Access-Control-Request-Method": "GET",
+    "Access-Control-Request-Headers": "authorization,last-event-id,accept"
+   },
+   "body": null
+  },
+  {
+   "t": 5,
+   "kind": "response",
+   "label": "preflight_GET_http://localhost:3000",
+   "status": 204,
+   "headers": {
+    "access-control-allow-origin": "http://localhost:3000",
+    "vary": "Origin, Access-Control-Request-Headers",
+    "access-control-allow-methods": "GET, HEAD, PUT, PATCH, POST, DELETE",
+    "access-control-max-age": "86400",
+    "access-control-allow-headers": "authorization,last-event-id,accept"
+   },
+   "body": null
+  },
+  {
+   "t": 5,
+   "kind": "request",
+   "label": "preflight_POST_https://app.opencode.ai",
+   "method": "OPTIONS",
+   "path": "/api/session/ses_x/prompt",
+   "headers": {
+    "Origin": "https://app.opencode.ai",
+    "Access-Control-Request-Method": "POST",
+    "Access-Control-Request-Headers": "authorization,content-type"
+   },
+   "body": null
+  },
+  {
+   "t": 6,
+   "kind": "response",
+   "label": "preflight_POST_https://app.opencode.ai",
+   "status": 204,
+   "headers": {
+    "access-control-allow-origin": "https://app.opencode.ai",
+    "vary": "Origin, Access-Control-Request-Headers",
+    "access-control-allow-methods": "GET, HEAD, PUT, PATCH, POST, DELETE",
+    "access-control-max-age": "86400",
+    "access-control-allow-headers": "authorization,content-type"
+   },
+   "body": null
+  },
+  {
+   "t": 7,
+   "kind": "request",
+   "label": "preflight_PATCH_https://app.opencode.ai",
+   "method": "OPTIONS",
+   "path": "/api/session/ses_x/prompt",
+   "headers": {
+    "Origin": "https://app.opencode.ai",
+    "Access-Control-Request-Method": "PATCH",
+    "Access-Control-Request-Headers": "authorization,content-type,x-opencode-directory"
+   },
+   "body": null
+  },
+  {
+   "t": 8,
+   "kind": "response",
+   "label": "preflight_PATCH_https://app.opencode.ai",
+   "status": 204,
+   "headers": {
+    "access-control-allow-origin": "https://app.opencode.ai",
+    "vary": "Origin, Access-Control-Request-Headers",
+    "access-control-allow-methods": "GET, HEAD, PUT, PATCH, POST, DELETE",
+    "access-control-max-age": "86400",
+    "access-control-allow-headers": "authorization,content-type,x-opencode-directory"
+   },
+   "body": null
+  },
+  {
+   "t": 8,
+   "kind": "request",
+   "label": "preflight_DELETE_https://app.opencode.ai",
+   "method": "OPTIONS",
+   "path": "/api/session/ses_x/prompt",
+   "headers": {
+    "Origin": "https://app.opencode.ai",
+    "Access-Control-Request-Method": "DELETE",
+    "Access-Control-Request-Headers": "authorization"
+   },
+   "body": null
+  },
+  {
+   "t": 9,
+   "kind": "response",
+   "label": "preflight_DELETE_https://app.opencode.ai",
+   "status": 204,
+   "headers": {
+    "access-control-allow-origin": "https://app.opencode.ai",
+    "vary": "Origin, Access-Control-Request-Headers",
+    "access-control-allow-methods": "GET, HEAD, PUT, PATCH, POST, DELETE",
+    "access-control-max-age": "86400",
+    "access-control-allow-headers": "authorization"
+   },
+   "body": null
+  },
+  {
+   "t": 9,
+   "kind": "request",
+   "label": "preflight_GET_https://app.opencode.ai",
+   "method": "OPTIONS",
+   "path": "/api/session/ses_x/prompt",
+   "headers": {
+    "Origin": "https://app.opencode.ai",
+    "Access-Control-Request-Method": "GET",
+    "Access-Control-Request-Headers": "authorization,last-event-id,accept"
+   },
+   "body": null
+  },
+  {
+   "t": 10,
+   "kind": "response",
+   "label": "preflight_GET_https://app.opencode.ai",
+   "status": 204,
+   "headers": {
+    "access-control-allow-origin": "https://app.opencode.ai",
+    "vary": "Origin, Access-Control-Request-Headers",
+    "access-control-allow-methods": "GET, HEAD, PUT, PATCH, POST, DELETE",
+    "access-control-max-age": "86400",
+    "access-control-allow-headers": "authorization,last-event-id,accept"
+   },
+   "body": null
+  }
+ ]
+}

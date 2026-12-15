@@ -1,0 +1,75 @@
+{
+ "case": "d_prompt_while_running",
+ "server": "opencode 2.5.1",
+ "timeline": [
+  {
+   "t": 836,
+   "kind": "request",
+   "label": "inbox_list",
+   "method": "GET",
+   "path": "/api/session/ses_fixture0001/inbox",
+   "headers": {},
+   "body": null
+  },
+  {
+   "t": 840,
+   "kind": "response",
+   "label": "inbox_list",
+   "status": 200,
+   "headers": {
+    "content-type": "application/json",
+    "vary": "Origin, Accept-Encoding"
+   },
+   "body": {
+    "data": [
+     {
+      "id": "msg_fixture0002",
+      "sessionID": "ses_fixture0001",
+      "time": {
+       "created": 1700000218673
+      },
+      "type": "user",
+      "payload": {
+       "text": "[plain] B steer"
+      },
+      "delivery": "steer"
+     },
+     {
+      "id": "msg_fixture0003",
+      "sessionID": "ses_fixture0001",
+      "time": {
+       "created": 1700000218680
+      },
+      "type": "user",
+      "payload": {
+       "text": "[plain] C queue"
+      },
+      "delivery": "queue"
+     }
+    ]
+   }
+  },
+  {
+   "t": 8412,
+   "kind": "request",
+   "label": "inbox_list_end",
+   "method": "GET",
+   "path": "/api/session/ses_fixture0001/inbox",
+   "headers": {},
+   "body": null
+  },
+  {
+   "t": 8415,
+   "kind": "response",
+   "label": "inbox_list_end",
+   "status": 200,
+   "headers": {
+    "content-type": "application/json",
+    "vary": "Origin, Accept-Encoding"
+   },
+   "body": {
+    "data": []
+   }
+  }
+ ]
+}

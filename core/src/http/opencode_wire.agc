@@ -21,6 +21,12 @@ end
 
 def encode_error(tag: String, message: String) -> String = "{\"_tag\":#{quoted(tag)},\"message\":#{quoted(message)}}"
 
+## `MessageNotFoundError`: the session has no message with this id.
+def encode_message_not_found(session_id: String, message_id: String) -> String
+  base = "{\"_tag\":\"MessageNotFoundError\",\"sessionID\":#{quoted(session_id)},\"messageID\":#{quoted(message_id)}"
+  "#{base},\"message\":#{quoted("Message not found: #{message_id}")}}"
+end
+
 def quoted(text: String) -> String
   escaped = (0...text.length).to_a.map { |i| escaped_char(text.slice(i, 1)) }.join("")
   "\"#{escaped}\""
@@ -40,7 +46,7 @@ def encode_session_info(info: Types.SessionInfo) -> String
   time = "{\"created\":#{info.created_ms},\"updated\":#{info.updated_ms}"
   time = "#{time}#{opt_int_field("busy", info.busy_ms)}#{opt_int_field("idle", info.idle_ms)}}"
   base = "{\"id\":#{quoted(info.id)},\"projectID\":#{quoted(info.project_id)}"
-  base = "#{base}#{opt_string_field("agent", info.agent)}#{model_text}"
+  base = "#{base}#{opt_string_field("agent", info.agent)}#{model_text}#{opt_string_field("outcome", info.outcome)}"
   rest = ",\"cost\":#{info.cost},\"tokens\":#{tokens},\"time\":#{time}"
   rest = "#{rest}#{opt_string_field("title", info.title)},\"location\":{\"directory\":#{quoted(info.directory)}}}"
   "#{base}#{rest}"

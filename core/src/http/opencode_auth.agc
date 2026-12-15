@@ -3,9 +3,12 @@
 ## only: no I/O and no state, so the wiring in `opencode_app` stays thin.
 
 import HTTP from "std/http"
+import Regex from "std/regex"
 import Bond from "pkg/bond/bond"
 
 OPENCODE_USER = "opencode"
+HEADER_NAME = /\A[A-Za-z0-9!#$%&'*+.^_`|~-]{1,128}\z/
+MAX_REQUESTED_HEADERS = 1024
 LABEL_CHARS = "abcdefghijklmnopqrstuvwxyz0123456789-"
 
 ## Whether the request carries the password, by `Authorization: Basic` or by the `auth_token` query
@@ -65,6 +68,19 @@ def cross_site?(conn: Bond.Conn, extras: List[String]) -> Bool
   return false if origin.empty?
 
   not allowed_origin?(conn, extras)
+end
+
+## The header names a preflight asks to send, as given: none unless it is one list of header names, so no
+## other text is ever copied into an answer.
+def requested_headers(conn: Bond.Conn) -> Optional[String]
+  asked = header(conn, "access-control-request-headers")
+  return none if asked.empty? or asked.length > MAX_REQUESTED_HEADERS
+
+  for name in asked.split(",")
+    return none if not Regex.match?(name.strip, HEADER_NAME)
+  end
+
+  some(asked)
 end
 
 ## A request header; a repeated one reads as absent, as `server`'s guard does.

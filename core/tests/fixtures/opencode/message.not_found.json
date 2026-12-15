@@ -1,0 +1,35 @@
+{
+ "case": "g_idempotency_and_errors",
+ "server": "opencode 2.5.1",
+ "timeline": [
+  {
+   "t": 5287,
+   "kind": "request",
+   "label": "fork_bad_before",
+   "method": "POST",
+   "path": "/api/session/ses_fixture0001/fork",
+   "headers": {
+    "Content-Type": "application/json"
+   },
+   "body": {
+    "before": "msg_doesnotexist0000000000"
+   }
+  },
+  {
+   "t": 5291,
+   "kind": "response",
+   "label": "fork_bad_before",
+   "status": 404,
+   "headers": {
+    "content-type": "application/json",
+    "vary": "Origin, Accept-Encoding"
+   },
+   "body": {
+    "_tag": "MessageNotFoundError",
+    "sessionID": "ses_fixture0001",
+    "messageID": "msg_doesnotexist0000000000",
+    "message": "Message not found: msg_doesnotexist0000000000"
+   }
+  }
+ ]
+}
