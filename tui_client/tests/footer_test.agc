@@ -204,6 +204,17 @@ def test_the_rate_is_estimated_then_exact() -> Result[Void]
   try Test.eq([started.chars, later.chars], [0, 800])
   try Test.eq([Rate.live(later, 1400), Rate.live(started, 3000)], [none, none])
   try Test.eq(Rate.text(Rate.live(later, 3000)), "~100 tok/s")
+  # The estimate takes its last second: a slow second after a fast one reads slow, not the average of the call.
+  try Test.eq(Rate.text(Rate.live(Rate.streamed(some(later), "x" * 40, 3000), 3000)), "~10 tok/s")
+  # A pause longer than the window starts a new segment: the piece after it shows no rate yet (not one stretched
+  # over the pause), and the second after it is measured from there.
+  paused = Rate.streamed(some(Rate.streamed(some(started), "x" * 400, 1100)), "x" * 40, 11000)
+  try Test.eq(paused.chars, 0)
+  try Test.eq(Rate.live(paused, 11000), none)
+  try Test.eq(Rate.text(Rate.live(Rate.streamed(some(paused), "x" * 400, 12000), 12000)), "~100 tok/s")
+  # A piece too soon after the last point to be recorded still counts as activity: 980 ms after it is no pause.
+  active = Rate.streamed(some(Rate.streamed(some(Rate.streamed(none, "x", 0)), "x" * 400, 100)), "x" * 40, 140)
+  try Test.eq(Rate.streamed(some(active), "x" * 4, 1120).chars, 444)
   call = Protocol.Usage(input: 1, output: 9000, cache_read: 0, cache_write: 0, context: 1, call_output: some(300))
   try Test.eq(Rate.text(Rate.exact(call.with(output_ms: some(1500)))), "200 tok/s")
   try Test.eq(
@@ -211,6 +222,25 @@ def test_the_rate_is_estimated_then_exact() -> Result[Void]
     [none, none, none],
   )
 
-  try Test.eq(Rate.text(Rate.exact(call.with(output_ms: some(200)))), "1500 tok/s")
+  try Test.eq(Rate.exact(call.with(output_ms: some(999))), none)
+  try Test.eq(Rate.text(Rate.exact(call.with(output_ms: some(1000)))), "300 tok/s")
+  # With the reasoning reported apart, the exact rate is the answer's alone; too short an answer falls back to all
+  # of it.
+  try Test.eq(
+    Rate.text(Rate.exact(call.with(output_ms: some(1500), call_answer: some(100), answer_ms: some(1000)))),
+    "100 tok/s",
+  )
+
+  try Test.eq(
+    Rate.text(Rate.exact(call.with(output_ms: some(1500), call_answer: some(100), answer_ms: some(999)))),
+    "200 tok/s",
+  )
+
+  # An answer of no tokens (all of it reasoning) falls back the same way.
+  try Test.eq(
+    Rate.text(Rate.exact(call.with(output_ms: some(1500), call_answer: some(0), answer_ms: some(1500)))),
+    "200 tok/s",
+  )
+
   Test.eq(Rate.text(none), "")
 end
