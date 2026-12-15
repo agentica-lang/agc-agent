@@ -1,0 +1,11 @@
+{"case":"e_interrupt","server":"opencode 2.5.1","timeline":[
+{"kind":"frame","event":{"id":"evt_fixture0001","type":"server.connected","data":{"stream":"00000000-0000-4000-8000-000000000001"}}},
+{"kind":"frame","event":{"id":"evt_fixture0002","created":1700000000000,"type":"session.created","location":{"directory":"/fixture-work"},"data":{"sessionID":"ses_fixture0001","slug":"proud-eagle","version":"2.5.1","projectID":"0000000000000000000000000000000000000001","location":{"directory":"/fixture-work"},"subpath":""},"durable":{"aggregateID":"ses_fixture0001","seq":0,"version":1}}},
+{"kind":"frame","event":{"id":"evt_fixture0004","created":1700000000212,"type":"session.execution.started","data":{"sessionID":"ses_fixture0001"},"durable":{"aggregateID":"ses_fixture0001","seq":2,"version":1}}},
+{"kind":"frame","event":{"id":"evt_fixture0007","created":1700000000261,"type":"session.usage.updated","data":{"sessionID":"ses_fixture0001","cost":0,"tokens":{"input":100,"output":20,"reasoning":0,"cache":{"read":0,"write":0}}}}},
+{"kind":"frame","event":{"id":"evt_fixture0008","created":1700000000262,"type":"session.renamed","location":{"directory":"/fixture-work"},"data":{"sessionID":"ses_fixture0001","title":"Fake title"},"durable":{"aggregateID":"ses_fixture0001","seq":6,"version":1}}},
+{"kind":"frame","event":{"id":"evt_fixture0018","created":1700000001582,"type":"session.execution.interrupted","data":{"sessionID":"ses_fixture0001","reason":"user"},"durable":{"aggregateID":"ses_fixture0001","seq":13,"version":1}}},
+{"kind":"frame","event":{"id":"evt_fixture0020","created":1700000003134,"type":"session.execution.started","data":{"sessionID":"ses_fixture0001"},"durable":{"aggregateID":"ses_fixture0001","seq":15,"version":1}}},
+{"kind":"frame","event":{"id":"evt_fixture0041","created":1700000007218,"type":"session.usage.updated","data":{"sessionID":"ses_fixture0001","cost":0,"tokens":{"input":200,"output":40,"reasoning":0,"cache":{"read":0,"write":0}}}}},
+{"kind":"frame","event":{"id":"evt_fixture0042","created":1700000007219,"type":"session.execution.interrupted","data":{"sessionID":"ses_fixture0001","reason":"user"},"durable":{"aggregateID":"ses_fixture0001","seq":29,"version":1}}}
+]}

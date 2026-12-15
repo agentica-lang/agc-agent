@@ -590,7 +590,9 @@ def update_setup(
   for title in option_list(change.title)
     text = title.strip
     case Stream.save(saved, -> { Store.append_title(state.setup.file, text) })
-      ok(_) -> saved = saved.with(title: some(text), broken: none)
+      ok(_) ->
+        saved = saved.with(title: some(text), broken: none)
+        Stream.announce(saved, "session_renamed", {"title": JSON.from(text)})
       error(e) -> return write_failed(saved, reply, e.message)
     end
   end

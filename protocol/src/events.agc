@@ -63,11 +63,13 @@ end
 ## `history_size` in `turn_started` and `turn_finished` is the size of the session's `history` once the event happened
 ## (the user message is in it at the start, the answer, if any, at the end); none in an event of an older server. A
 ## client that reads the session again after a `resync` prints the history from there. `source` is who sent the
-## message when the user did not (see `MessageQueued`).
+## message when the user did not (see `MessageQueued`). `message_id` is the id of the user message that began the
+## turn, none when it has none (a wake, or an event of an older server).
 struct TurnStarted
   turn_id: String
   history_size: Optional[Int] = none
   source: Optional[String] = none
+  message_id: Optional[String] = none
 end
 
 struct TextDelta
@@ -387,6 +389,7 @@ def encode_event(event: Event) -> String
         turn_id: data.turn_id,
         history_size: field(data.history_size),
         source: text_field(data.source),
+        message_id: text_field(data.message_id),
       )
 
       JSON.encode(wire)
@@ -697,6 +700,7 @@ struct TurnStartedWire
   turn_id: String
   history_size: JSON.Field[Int]
   source: JSON.Field[String]
+  message_id: JSON.Field[String]
 end
 
 struct TurnFinishedWire
@@ -794,6 +798,7 @@ def decode_turn_started(data: String) -> Result[Event]
     turn_id: wire.turn_id,
     history_size: try history_size(wire.history_size),
     source: Wire.optional(wire.source),
+    message_id: Wire.optional(wire.message_id),
   )
 
   ok(Event.TurnStarted(started))

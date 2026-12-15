@@ -85,7 +85,7 @@ def folder(options: Config.Options) -> String = "#{options.data_dir}/#{SESSIONS_
 ## Starts the registry, which lists the session files of `options` in `store` (on disk when none), and the holder of
 ## the providers.
 def start(given: Config.Options, store: Optional[Store.Port] = none) -> Sessions
-  observers = given.registry.map { |served| Extensions.observe(served.registry) }.unwrap_or([])
+  observers = given.observers + given.registry.map { |served| Extensions.observe(served.registry) }.unwrap_or([])
   jobs_dir = "#{folder(given)}/jobs"
   jobs_ref = Jobs.start(jobs_dir, Jobs.GRACE_MS, given.job_told)
   jobs = Jobs.handle(jobs_ref, jobs_dir)

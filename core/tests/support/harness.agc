@@ -151,6 +151,10 @@ struct Setup
   ## The OpenCode compat listener: an empty password keeps it off, and the server binds no compat port.
   compat_password: String = ""
   compat_cors: List[String] = []
+  ## The compat event stream: the heartbeat, the frames a connection may be behind by, the connections at once.
+  compat_heartbeat_ms: Int = 15_000
+  compat_queue: Int = 256
+  compat_streams_max: Int = 64
   ## How long a turn waits for a catalog that still loads.
   catalog_wait_ms: Int = 1500
   ## Skills: the home folder is `home` under the test's folder, and the folders of `trust` (under the test's folder;
@@ -423,6 +427,9 @@ def start(setup: Setup, base: String, fake: Fake.Fake) -> Result[Harness]
     compat_password: compat_password_of(setup),
     compat_port: 0,
     compat_cors: setup.compat_cors,
+    compat_heartbeat_ms: setup.compat_heartbeat_ms,
+    compat_queue: setup.compat_queue,
+    compat_streams_max: setup.compat_streams_max,
   )
 
   server = try Server.start(options)

@@ -18,6 +18,7 @@ import Extensions from "../config/registry"
 import Folders from "../config/folders"
 import Sessions from "../session/session"
 import OpencodeApp from "opencode_app"
+import Hub from "opencode_hub"
 import Webui from "webui"
 import Log from "../log"
 
@@ -59,6 +60,8 @@ struct Server
   ## The OpenCode compat listener, none when `FINN_COMPAT_PASSWORD` is not set; `compat_port` is its bound port.
   compat_http: Optional[HTTP.Server] = none
   compat_port: Int = 0
+  ## The hub of the compat listener's event stream, which the sessions feed as an observer.
+  hub: Optional[Hub.Hub] = none
 end
 
 ## Starts the server in the calling task, which owns it: call it from the task that keeps it.
@@ -84,8 +87,24 @@ def start(options: Config.Options) -> Result[Server]
 
   running = begun.unwrap!
 
-  sessions = Sessions.start(options)
-  started = serve(options, sessions, lock)
+  hub: Optional[Hub.Hub] = none
+  watched = options
+  if not options.compat_password.unwrap_or("").empty?
+    made = Hub.start(
+      Hub.Options(
+        heartbeat_ms: options.compat_heartbeat_ms,
+        queue: options.compat_queue,
+        streams_max: options.compat_streams_max,
+        version: Cli.version(),
+      ),
+    )
+
+    hub = some(made)
+    watched = options.with(observers: options.observers + [made.observer])
+  end
+
+  sessions = Sessions.start(watched)
+  started = serve(options, sessions, lock, hub)
   if not started.ok?
     Sessions.stop(sessions)
     Extensions.stop_services(running)
@@ -144,6 +163,11 @@ def shutdown(server: Server, now: Bool, http_ms: Int = SHUTDOWN_MS) -> Void
 end
 
 def stop(server: Server) -> Void
+  case server.hub
+    some(hub) -> Hub.close(hub)
+    none -> nil
+  end
+
   case server.compat_http
     some(listener) ->
       Bond.stop(listener)
@@ -260,7 +284,12 @@ def status_segments(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Stri
   end
 end
 
-def serve(options: Config.Options, sessions: Sessions.Sessions, lock: File.Handle) -> Result[Server]
+def serve(
+  options: Config.Options,
+  sessions: Sessions.Sessions,
+  lock: File.Handle,
+  hub: Optional[Hub.Hub] = none,
+) -> Result[Server]
   token = OpenSSL.Random.hex(32)
   control = new_control(options.drain_ms).with(
     state_dir: options.state_dir,
@@ -278,7 +307,7 @@ def serve(options: Config.Options, sessions: Sessions.Sessions, lock: File.Handl
   port = Bond.local_port(http)
   case write_server_json(options.state_dir, Protocol.ServerInfo(port: port, token: token, pid: System.pid))
     ok(_) ->
-      case start_compat(options, sessions, control)
+      case start_compat(options, sessions, control, hub)
         ok(compat_http) ->
           compat_port = 0
           case compat_http
@@ -297,6 +326,7 @@ def serve(options: Config.Options, sessions: Sessions.Sessions, lock: File.Handl
               control: control,
               compat_http: compat_http,
               compat_port: compat_port,
+              hub: hub,
             ),
           )
 
@@ -319,6 +349,7 @@ def start_compat(
   options: Config.Options,
   sessions: Sessions.Sessions,
   control: Control,
+  hub: Optional[Hub.Hub],
 ) -> Result[Optional[HTTP.Server]]
   return ok(none) if options.compat_password.unwrap_or("").empty?
 
@@ -326,7 +357,14 @@ def start_compat(
     some(password) ->
       tmp = System.env("TMPDIR").unwrap_or("/tmp")
       case Bond.start_with(
-        OpencodeApp.app(password, options.compat_cors, tmp, some(sessions), some(-> { flag?(control, "draining") })),
+        OpencodeApp.app(
+          password,
+          options.compat_cors,
+          tmp,
+          some(sessions),
+          some(-> { flag?(control, "draining") }),
+          hub,
+        ),
         options.compat_host,
         options.compat_port,
         HTTP.ServerOptions(max_body_bytes: MAX_BODY_BYTES),

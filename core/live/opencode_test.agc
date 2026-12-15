@@ -14,6 +14,7 @@ import Fake from "../tests/support/fake_llm"
 import H from "../tests/support/harness"
 import Oc from "support/opencode"
 
+ENDS = ["session.execution.succeeded", "session.execution.failed", "session.execution.interrupted"]
 FIREWORKS_URL = "https://api.fireworks.ai/inference/v1"
 FIREWORKS_MODEL = "accounts/fireworks/models/glm-5p3-flash"
 MAX_TOKENS = 400
@@ -39,7 +40,7 @@ struct Run
   turn_ms: Int
 end
 
-## What one server does for the script: its writes. Finn's go through `/v1` until `/api` has them (3b-2).
+## What one server does for the script: its writes.
 struct Driver
   name: String
   url: String
@@ -261,14 +262,12 @@ def both(h: H.Harness, oc: Oc.Oc, run: Run) -> Result[Void]
   mine = try script(finn_driver(h, run), run)
   theirs = try script(oc_driver(oc, run), run)
   try compare(mine, theirs, run)
-  try probe_gaps(h.compat_url, run.password)
   say("smoke-opencode: tokens of the session, finn #{tokens(mine)}, opencode #{tokens(theirs)}")
   say("smoke-opencode #{if_text(run.real, "real", "fake")}: #{mine.size} steps compared")
   ok()
 end
 
-# --- the writes, through `/api` on both servers; Finn's turns end on its `/v1` events until `/api/event` is there
-# (3c) ---
+# --- the writes, through `/api` on both servers; the turns end on each server's `/api/event` ---
 
 def finn_driver(h: H.Harness, run: Run) -> Driver
   Driver(
@@ -282,29 +281,44 @@ def finn_driver(h: H.Harness, run: Run) -> Driver
 end
 
 def finn_run(h: H.Harness, run: Run, sid: String, id: String, text: String, interrupt: Bool) -> Result[Void]
+  feed = try Oc.open_feed(h.compat_url, "/api/event", Oc.basic(run.password))
   sub = try H.subscribe(h, Translate.finn_session_id(sid))
-  result = finn_events(h, run, sid, id, text, interrupt, Oc.Feed(stream: sub.stream, parser: sub.parser, pending: []))
+  result = finn_events(
+    h,
+    run,
+    feed,
+    sid,
+    id,
+    text,
+    interrupt,
+    Oc.Feed(stream: sub.stream, parser: sub.parser, pending: []),
+  )
+
   H.close(sub)
+  Oc.close_feed(feed)
   result
 end
 
+# The turn ends on the compat stream, as OpenCode's does; the first text, to know when to interrupt, is still read from
+# `/v1` until the stream has the text events (the next PR of 3c).
 def finn_events(
   h: H.Harness,
   run: Run,
+  feed: Oc.Feed,
   sid: String,
   id: String,
   text: String,
   interrupt: Bool,
-  feed: Oc.Feed,
+  inner: Oc.Feed,
 ) -> Result[Void]
+  connected = try Oc.until(feed, ->(e: SSE.Event) { oc_type?(e, ["server.connected"]) }, run.turn_ms)
   try api_prompt(h.compat_url, run.password, sid, id, text)
-  next = feed
   if interrupt
-    next = try Oc.until(next, ->(e: SSE.Event) { e.name == "text_delta" }, run.turn_ms)
+    _ = try Oc.until(inner, ->(e: SSE.Event) { e.name == "text_delta" }, run.turn_ms)
     try api_interrupt(h.compat_url, run.password, sid)
   end
 
-  _ = try Oc.until(next, ->(e: SSE.Event) { e.name == "turn_finished" }, run.turn_ms)
+  _ = try Oc.until(connected, ->(e: SSE.Event) { oc_type?(e, ENDS) }, run.turn_ms)
   ok()
 end
 
@@ -366,8 +380,7 @@ def oc_run(oc: Oc.Oc, run: Run, feed: Oc.Feed, sid: String, id: String, text: St
     try api_interrupt(oc.url, oc.password, sid)
   end
 
-  ended = ["session.execution.succeeded", "session.execution.failed", "session.execution.interrupted"]
-  _ = try Oc.until(next, ->(e: SSE.Event) { oc_type?(e, ended) }, run.turn_ms)
+  _ = try Oc.until(next, ->(e: SSE.Event) { oc_type?(e, ENDS) }, run.turn_ms)
   ok()
 end
 
@@ -653,17 +666,5 @@ def compare(mine: List[Step], theirs: List[Step], run: Run) -> Result[Void]
     return error("smoke-opencode: known difference no longer occurs: #{key} (#{expected[key]})")
   end
 
-  ok()
-end
-
-# The route that Finn does not have yet and the OpenCode side of the script uses, which a probe finds still absent.
-def probe_gaps(url: String, password: String) -> Result[Void]
-  feed = Oc.open_feed(url, "/api/event", Oc.basic(password))
-  if feed.ok?
-    Oc.close_feed(feed.unwrap!)
-    return error("smoke-opencode: Finn has GET /api/event now: drop it from the gaps")
-  end
-
-  say("smoke-opencode: gap, no GET /api/event yet (3c): Finn's turns end on its /v1 events")
   ok()
 end

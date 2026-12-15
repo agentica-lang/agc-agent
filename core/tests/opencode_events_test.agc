@@ -1,0 +1,396 @@
+import HTTP from "std/http"
+import Protocol from "pkg/protocol/protocol"
+import Exchange from "../src/providers/exchange"
+import Extensions from "../src/config/registry"
+import Events from "../src/http/opencode_events"
+import Hub from "../src/http/opencode_hub"
+import Server from "../src/http/server"
+import H from "support/harness"
+
+AUTH = HTTP.Header(name: "Authorization", value: "Basic b3BlbmNvZGU6c2VjcmV0")
+JSON_TYPE = HTTP.Header(name: "Content-Type", value: "application/json")
+WAIT_MS = 10_000
+
+# An open stream: the answer, and what was read of it that no frame has used yet.
+struct Feed
+  stream: HTTP.Stream
+  buffer: String
+end
+
+struct Read
+  feed: Feed
+  events: List[JSON.Value]
+end
+
+struct Compared
+  frame: Events.Frame
+  file: String
+end
+
+struct Taken
+  feed: Feed
+  frame: String
+end
+
+def field(json: JSON.Value, key: String) -> JSON.Value = JSON.get(json, key).unwrap_or(JSON.object({}))
+
+def text_of(json: JSON.Value, key: String) -> String = JSON.string(field(json, key)).unwrap_or("")
+
+def keys_of(json: JSON.Value) -> List[String]
+  case JSON.node(json)
+    JSON.Node.Object(map) -> map.keys.sort
+    _ -> []
+  end
+end
+
+def items_of(json: JSON.Value) -> List[JSON.Value]
+  case JSON.node(json)
+    JSON.Node.Array(items) -> items
+    _ -> []
+  end
+end
+
+def api(h: H.Harness, method: String, path: String, body: String) -> Result[HTTP.Response]
+  options = HTTP.ClientOptions(timeout_ms: 10_000)
+  Exchange.whole(method, "#{h.compat_url}#{path}", body.bytes, [AUTH, JSON_TYPE], options)
+end
+
+def opened(h: H.Harness, path: String) -> Result[Feed]
+  stream = try HTTP.open("GET", "#{h.compat_url}#{path}", "".bytes, [AUTH], HTTP.ClientOptions(timeout_ms: 30_000))
+  try Test.eq(stream.status, 200)
+  ok(Feed(stream: stream, buffer: ""))
+end
+
+def left(feed: Feed) -> Void
+  feed.stream.body.close
+  Task.cancel(feed.stream.done)
+end
+
+# The next frame, an event or a comment, as its text; an error when the stream ended first.
+def next_frame(feed: Feed) -> Result[Taken]
+  buffer = feed.buffer
+  while not buffer.include?("\n\n")
+    buffer = "#{buffer}#{try String.from_bytes(try feed.stream.body.recv(WAIT_MS))}"
+  end
+
+  cut = buffer.index_of("\n\n").unwrap_or(0)
+  ok(Taken(feed: feed.with(buffer: buffer.slice(cut + 2, buffer.length - cut - 2)), frame: buffer.slice(0, cut)))
+end
+
+def event_of(frame: String) -> Result[JSON.Value]
+  try Test.assert(frame.start_with?("data: "), "not an event: #{frame}")
+  JSON.parse(frame.slice(6, frame.length - 6))
+end
+
+# The events up to the first of the type `last` (its own included), the comments left out.
+def read_until(feed: Feed, last: String) -> Result[Read]
+  events: List[JSON.Value] = []
+  current = feed
+  done = false
+  while not done
+    taken = try next_frame(current)
+    current = taken.feed
+    if not taken.frame.start_with?(":")
+      event = try event_of(taken.frame)
+      events = events.push(event)
+      done = text_of(event, "type") == last
+    end
+  end
+
+  ok(Read(feed: current, events: events))
+end
+
+def types_of(read: Read) -> List[String] = read.events.map { |event| text_of(event, "type") }
+
+def recorded(file: String) -> Result[List[JSON.Value]]
+  document = try JSON.parse(try File.read_text("tests/fixtures/opencode/events/#{file}"))
+  ok(items_of(field(document, "timeline")))
+end
+
+# The frames of a recording of OpenCode of the type, as the `data` objects.
+def recorded_data(file: String, type: String) -> Result[List[JSON.Value]]
+  frames = try recorded(file)
+  ok(
+    frames.select { |item| text_of(field(item, "event"), "type") == type }
+      .map { |item| field(field(item, "event"), "data") },
+  )
+end
+
+# What the machine makes of the Finn events of a recording, the frames it gives.
+def translated(file: String, version: String) -> Result[List[Events.Frame]]
+  track = Events.Track()
+  out: List[Events.Frame] = []
+  for item in try recorded(file)
+    seen = Extensions.Seen(
+      session: "s1-fx",
+      root: "/fixture-work",
+      name: text_of(item, "event"),
+      data: field(item, "data"),
+    )
+
+    stepped = Events.step(track, seen, version)
+    track = stepped.track
+    out = out + stepped.frames
+  end
+
+  ok(out)
+end
+
+# The recorded events of Finn become the events of OpenCode that the recordings of OpenCode show: a turn that is
+# stopped, one that fails and one that ends are the executions that start and end as interrupted, failed and
+# succeeded, with the data keys of the recordings, and the usage of a call the session's.
+def test_finn_events_become_the_events_of_opencode() -> Result[Void]
+  stop = try translated("finn.stop.json", "9")
+  try Test.eq(
+    stop.map { |frame| frame.type },
+    [
+      "session.execution.started",
+      "session.execution.interrupted",
+      "session.execution.started",
+      "session.usage.updated",
+      "session.execution.interrupted",
+    ],
+  )
+
+  failure = try translated("finn.failure.json", "9")
+  try Test.eq(failure.map { |frame| frame.type }, ["session.execution.started", "session.execution.failed"])
+
+  tool = try translated("finn.tool.json", "9")
+  try Test.eq(
+    tool.map { |frame| frame.type },
+    ["session.execution.started", "session.usage.updated", "session.usage.updated", "session.execution.succeeded"],
+  )
+
+  for pair in [
+    Compared(frame: stop[1], file: "oc.interrupt.json"),
+    Compared(frame: failure[1], file: "oc.failure.json"),
+    Compared(frame: tool[3], file: "oc.session.json"),
+    Compared(frame: tool[0], file: "oc.interrupt.json"),
+    Compared(frame: tool[1], file: "oc.session.json"),
+  ]
+    wanted = try recorded_data(pair.file, pair.frame.type)
+    try Test.assert(not wanted.empty?, "no recorded #{pair.frame.type} in #{pair.file}")
+    try Test.eq(keys_of(try JSON.parse(pair.frame.data)), keys_of(wanted[0]))
+  end
+
+  try Test.eq(text_of(try JSON.parse(stop[1].data), "reason"), "user")
+  try Test.eq(
+    text_of(field(try JSON.parse(failure[1].data), "error"), "message"),
+    "llm: HTTP 500: fake provider exploded",
+  )
+
+  ok()
+end
+
+# A chat as the app's other clients see it: the stream says it is connected, then a session made through either API,
+# its rename, a turn (it starts, tokens count, it ends: the event that ends it is named as the read names the idle
+# row, so the row the app makes from it is the one a read gives) and its delete, in the same order to every client.
+def test_the_stream_tells_what_happens_to_sessions() -> Result[Void]
+  H.using(H.Setup(replies: ["text.sse"], compat_password: "secret")) do |h|
+    one = try opened(h, "/api/event")
+    two = try opened(h, "/api/event")
+    body = "{\"id\":\"ses_ev1\",\"location\":{\"directory\":\"#{h.work}\"}}"
+    _ = try api(h, "POST", "/api/session", body)
+    _ = try H.new_session(h)
+    _ = try api(h, "PATCH", "/api/session/ses_ev1", "{\"title\":\"Named\"}")
+    _ = try api(h, "POST", "/api/session/ses_ev1/prompt", "{\"id\":\"msg_ev000001\",\"text\":\"Hi\"}")
+    _ = try H.idle(h, "ses_ev1")
+    _ = try api(h, "DELETE", "/api/session/ses_ev1", "")
+    wanted = [
+      "server.connected",
+      "session.created",
+      "session.created",
+      "session.renamed",
+      "session.execution.started",
+      "session.usage.updated",
+      "session.execution.succeeded",
+      "session.deleted",
+    ]
+
+    first = try read_until(one, "session.deleted")
+    try Test.eq(types_of(first), wanted)
+    second = try read_until(two, "session.deleted")
+    try Test.eq(types_of(second), wanted)
+    connected = first.events[0]
+    try Test.assert(text_of(connected, "id").start_with?("evt_"), "id of server.connected")
+    try Test.assert(not text_of(field(connected, "data"), "stream").empty?, "no stream id")
+    created = first.events[1]
+    recorded_created = try recorded_data("oc.session.json", "session.created")
+    wanted_keys = keys_of(recorded_created[0])
+    try Test.eq(keys_of(field(created, "data")), wanted_keys)
+    try Test.eq(text_of(field(created, "data"), "sessionID"), "ses_ev1")
+    try Test.eq(text_of(field(field(created, "data"), "location"), "directory"), h.work)
+    try Test.eq(text_of(field(first.events[3], "data"), "title"), "Named")
+    try Test.eq(text_of(first.events[6], "id"), "evt_ev000001.idle")
+    try Test.eq(keys_of(first.events[6]), ["created", "data", "id", "location", "type"])
+    left(first.feed)
+    left(second.feed)
+    ok()
+  end
+end
+
+# A turn that is stopped and one that fails end their executions as interrupted (by the user) and failed (with what the
+# model's server said), each with the event id that names its idle row; a stream that asked for those types gets them
+# and nothing else, the first frame apart.
+def test_stopped_and_failed_turns_end_their_executions() -> Result[Void]
+  H.using(H.Setup(replies: ["text.sse@part", "400:bad_request.json"], compat_password: "secret")) do |h|
+    feed = try opened(h, "/api/event?types=session.execution.interrupted&types=session.execution.failed")
+    _ = try api(h, "POST", "/api/session", "{\"id\":\"ses_out1\",\"location\":{\"directory\":\"#{h.work}\"}}")
+    watch = try H.subscribe(h, "ses_out1")
+    _ = try api(h, "POST", "/api/session/ses_out1/prompt", "{\"id\":\"msg_stop0001\",\"text\":\"Go\"}")
+    watch = try H.until(try H.until(watch, Protocol.EventKind.TextDelta), Protocol.EventKind.TextDelta)
+    _ = try api(h, "POST", "/api/session/ses_out1/interrupt", "")
+    watch = try H.until(watch, Protocol.EventKind.TurnFinished)
+    H.close(watch)
+    H.release(h)
+    _ = try H.idle(h, "ses_out1")
+    _ = try api(h, "POST", "/api/session/ses_out1/prompt", "{\"id\":\"msg_fail0002\",\"text\":\"Again\"}")
+    read = try read_until(feed, "session.execution.failed")
+    try Test.eq(types_of(read), ["server.connected", "session.execution.interrupted", "session.execution.failed"])
+    stopped = read.events[1]
+    try Test.eq([text_of(stopped, "id"), text_of(field(stopped, "data"), "reason")], ["evt_stop0001.idle", "user"])
+    failed = read.events[2]
+    try Test.eq(text_of(failed, "id"), "evt_fail0002.idle")
+    problem = field(field(failed, "data"), "error")
+    try Test.assert(not text_of(problem, "type").empty?, "no error type: #{JSON.encode(failed)}")
+    try Test.assert(text_of(problem, "message").include?("400"), "the model's answer is lost: #{JSON.encode(failed)}")
+    left(read.feed)
+    ok()
+  end
+end
+
+# What is refused is refused before a connection is made: no password, a page of another origin. The connections that
+# are open are counted, the one past the limit is the typed 503, the heartbeat goes out while nothing happens, and a
+# client that leaves gives its place back. The wait for the place is the hub finding out that the client left, which
+# it does by its tick (the heartbeat here).
+def test_the_stream_refuses_counts_and_beats() -> Result[Void]
+  setup = H.Setup(replies: [], compat_password: "secret", compat_heartbeat_ms: 20, compat_streams_max: 2)
+  H.using(setup) do |h|
+    hub = h.server.hub.unwrap!
+    open_options = HTTP.ClientOptions(timeout_ms: 10_000)
+    bare = try HTTP.open("GET", "#{h.compat_url}/api/event", "".bytes, [], open_options)
+    try Test.eq(bare.status, 401)
+    foreign = HTTP.Header(name: "Origin", value: "https://evil.example")
+    site = HTTP.Header(name: "Sec-Fetch-Site", value: "cross-site")
+    other = try HTTP.open("GET", "#{h.compat_url}/api/event", "".bytes, [AUTH, foreign, site], open_options)
+    try Test.eq(other.status, 403)
+    try Test.eq(Hub.connections(hub), 0)
+    one = try opened(h, "/api/event")
+    two = try opened(h, "/api/event")
+    one = (try next_frame(one)).feed
+    try Test.eq((try next_frame(one)).frame, ": heartbeat")
+    full = try HTTP.open("GET", "#{h.compat_url}/api/event", "".bytes, [AUTH], open_options)
+    try Test.eq(full.status, 503)
+    body = try JSON.parse(try String.from_bytes(try full.body.recv(WAIT_MS)))
+    try Test.eq(
+      [text_of(body, "_tag"), text_of(body, "message")],
+      ["ServiceUnavailableError", "too many event streams: 2 are open"],
+    )
+
+    left(one)
+    try Test.eq(try connections_down_to(hub, 1), true)
+    three = try opened(h, "/api/event")
+    left(two)
+    left(three)
+    ok()
+  end
+end
+
+def connections_down_to(hub: Hub.Hub, wanted: Int) -> Result[Bool]
+  deadline = Time.monotonic_ms + WAIT_MS
+  while Hub.connections(hub) > wanted and Time.monotonic_ms < deadline
+    Task.sleep(5)
+  end
+
+  ok(Hub.connections(hub) <= wanted)
+end
+
+# Reads a connection until a piece has `text`.
+def probe_until(out: Channel[Bytes], text: String) -> Result[Void]
+  done = false
+  while not done
+    done = String.from_bytes(try out.recv(WAIT_MS)).unwrap_or("").include?(text)
+  end
+
+  ok()
+end
+
+# The hub has taken what was sent to its observer, but for the event it is on.
+def inbox_drained(hub: Hub.Hub) -> Result[Bool]
+  deadline = Time.monotonic_ms + WAIT_MS
+  while not hub.observer.inbox.empty? and Time.monotonic_ms < deadline
+    Task.sleep(2)
+  end
+
+  ok(hub.observer.inbox.empty?)
+end
+
+def rename_seen(title: String) -> Extensions.Seen
+  Extensions.Seen(
+    session: "s1-a",
+    root: "/work",
+    name: "session_renamed",
+    data: JSON.object({"title": JSON.from(title)}),
+  )
+end
+
+# The pieces of a connection up to its end.
+def read_out(out: Channel[Bytes]) -> List[String]
+  pieces: List[String] = []
+  open = true
+  while open
+    case out.recv(WAIT_MS)
+      ok(piece) -> pieces = pieces.push(String.from_bytes(piece).unwrap_or(""))
+      error(_) -> open = false
+    end
+  end
+
+  pieces
+end
+
+# A client that reads nothing is closed, not waited for: its queue is full, so the next event ends it after the ones it
+# had, and the hub goes on for the others. An inbox that lost events ends every connection, since each would go on with
+# a gap. Neither holds the hub or a session.
+def test_a_connection_that_falls_behind_is_closed_and_the_hub_goes_on() -> Result[Void]
+  hub = Hub.start(Hub.Options(queue: 2, send_ms: 60_000, heartbeat_ms: 60_000))
+  slow = try Hub.open(hub, [])
+  for number in 1..400
+    try hub.observer.inbox.send(rename_seen("t#{number}"), WAIT_MS)
+  end
+
+  try Test.eq(try inbox_drained(hub), true)
+  fresh = try Hub.open(hub, [])
+  try hub.observer.inbox.send(rename_seen("after"), WAIT_MS)
+  try probe_until(fresh, "after")
+  seen = read_out(slow)
+  try Test.assert(slow.closed?, "the connection that fell behind was not closed")
+  try Test.assert(seen.size > 2 and seen.size < 401, "the slow connection got #{seen.size} pieces")
+  try Test.assert(seen[0].include?("server.connected"), seen[0])
+  _ = ATS.add(hub.observer.dropped, "dropped", 1)
+  try hub.observer.inbox.send(rename_seen("gap"), WAIT_MS)
+  try Test.eq(try connections_down_to(hub, 0), true)
+  try Test.eq(read_out(fresh).size <= 3, true)
+  Hub.close(hub)
+  _ = Task.await(hub.observer.task, WAIT_MS)
+  Test.eq(Hub.open(hub, []).ok?, false)
+end
+
+# The stop of the server does not wait for the streams: a client that never reads and never leaves is open when the
+# server shuts down as `Core.serve` ends it (the harness's `shutdown`), and the stop ends its stream, which the client
+# sees as the end of the body, and refuses the next one.
+def test_the_stop_does_not_wait_for_the_streams() -> Result[Void]
+  setup = H.Setup(replies: [], compat_password: "secret", shutdown: true)
+  H.using(setup) do |h|
+    hub = h.server.hub.unwrap!
+    one = try opened(h, "/api/event")
+    two = try opened(h, "/api/event")
+    try Test.eq(Hub.connections(hub), 2)
+    Server.shutdown(h.server, true)
+    try Test.eq(Hub.connections(hub), 0)
+    ended = next_frame((try next_frame(one)).feed)
+    try Test.eq(ended.ok?, false)
+    try Test.eq(Hub.open(hub, []).ok?, false)
+    left(two)
+    ok()
+  end
+end

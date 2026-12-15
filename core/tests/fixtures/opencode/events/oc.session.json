@@ -1,0 +1,17 @@
+{"case":"h_patch_fork_compact_delete","server":"opencode 2.5.1","timeline":[
+{"kind":"frame","event":{"id":"evt_fixture0001","type":"server.connected","data":{"stream":"00000000-0000-4000-8000-000000000001"}}},
+{"kind":"frame","event":{"id":"evt_fixture0002","created":1700000286596,"type":"session.created","location":{"directory":"/fixture-work"},"data":{"sessionID":"ses_fixture0001","slug":"glowing-forest","version":"2.5.1","projectID":"0000000000000000000000000000000000000001","location":{"directory":"/fixture-work"},"subpath":""},"durable":{"aggregateID":"ses_fixture0001","seq":0,"version":1}}},
+{"kind":"frame","event":{"id":"evt_fixture0004","created":1700000286808,"type":"session.execution.started","data":{"sessionID":"ses_fixture0001"},"durable":{"aggregateID":"ses_fixture0001","seq":2,"version":1}}},
+{"kind":"frame","event":{"id":"evt_fixture0007","created":1700000286877,"type":"session.usage.updated","data":{"sessionID":"ses_fixture0001","cost":0,"tokens":{"input":100,"output":20,"reasoning":0,"cache":{"read":0,"write":0}}}}},
+{"kind":"frame","event":{"id":"evt_fixture0008","created":1700000286878,"type":"session.renamed","location":{"directory":"/fixture-work"},"data":{"sessionID":"ses_fixture0001","title":"Fake title"},"durable":{"aggregateID":"ses_fixture0001","seq":6,"version":1}}},
+{"kind":"frame","event":{"id":"evt_fixture0016","created":1700000287146,"type":"session.usage.updated","data":{"sessionID":"ses_fixture0001","cost":0,"tokens":{"input":200,"output":40,"reasoning":0,"cache":{"read":0,"write":0}}}}},
+{"kind":"frame","event":{"id":"evt_fixture0017","created":1700000287152,"type":"session.execution.succeeded","data":{"sessionID":"ses_fixture0001"},"durable":{"aggregateID":"ses_fixture0001","seq":13,"version":1}}},
+{"kind":"frame","event":{"id":"evt_fixture0019","created":1700000287569,"type":"session.execution.started","data":{"sessionID":"ses_fixture0001"},"durable":{"aggregateID":"ses_fixture0001","seq":15,"version":1}}},
+{"kind":"frame","event":{"id":"evt_fixture0028","created":1700000287886,"type":"session.usage.updated","data":{"sessionID":"ses_fixture0001","cost":0,"tokens":{"input":300,"output":60,"reasoning":0,"cache":{"read":0,"write":0}}}}},
+{"kind":"frame","event":{"id":"evt_fixture0029","created":1700000287891,"type":"session.execution.succeeded","data":{"sessionID":"ses_fixture0001"},"durable":{"aggregateID":"ses_fixture0001","seq":23,"version":1}}},
+{"kind":"frame","event":{"id":"evt_fixture0030","created":1700000288323,"type":"session.renamed","data":{"sessionID":"ses_fixture0001","title":"My renamed session"},"durable":{"aggregateID":"ses_fixture0001","seq":24,"version":1}}},
+{"kind":"frame","event":{"id":"evt_fixture0038","created":1700000290393,"type":"session.execution.started","data":{"sessionID":"ses_fixture0001"},"durable":{"aggregateID":"ses_fixture0001","seq":28,"version":1}}},
+{"kind":"frame","event":{"id":"evt_fixture0043","created":1700000290655,"type":"session.usage.updated","data":{"sessionID":"ses_fixture0001","cost":0,"tokens":{"input":400,"output":80,"reasoning":0,"cache":{"read":0,"write":0}}}}},
+{"kind":"frame","event":{"id":"evt_fixture0045","created":1700000290663,"type":"session.execution.succeeded","data":{"sessionID":"ses_fixture0001"},"durable":{"aggregateID":"ses_fixture0001","seq":33,"version":1}}},
+{"kind":"frame","event":{"id":"evt_fixture0046","created":1700000291728,"type":"session.deleted","data":{"sessionID":"ses_fixture0001"},"durable":{"aggregateID":"ses_fixture0001","seq":34,"version":2}}}
+]}

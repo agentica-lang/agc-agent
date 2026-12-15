@@ -342,7 +342,13 @@ def start_turn(
   )
 
   answer(reply, ok(Protocol.MessageAccepted(turn_id: turn_id, id: some(id))))
-  begun = Protocol.TurnStarted(turn_id: turn_id, history_size: some(started.display.size), source: source)
+  begun = Protocol.TurnStarted(
+    turn_id: turn_id,
+    history_size: some(started.display.size),
+    source: source,
+    message_id: items[0].id,
+  )
+
   Stream.emit(noted(started, source), Protocol.Event.TurnStarted(begun))
 end
 

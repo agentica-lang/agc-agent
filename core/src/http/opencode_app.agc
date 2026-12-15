@@ -9,6 +9,7 @@ import HTTP from "std/http"
 import Bond from "pkg/bond/bond"
 import Protocol from "pkg/protocol/protocol"
 import Cli from "../config/cli"
+import Hub from "opencode_hub"
 import Config from "../config/config"
 import Sessions from "../session/session"
 import Auth from "opencode_auth"
@@ -43,6 +44,7 @@ def app(
   tmp: String,
   sessions: Optional[Sessions.Sessions] = none,
   draining: Optional[Fn[Bool]] = none,
+  hub: Optional[Hub.Hub] = none,
 ) -> Bond.App
   built = Bond.app()
   built = built |> Bond.before(->(conn) { ok(guard(password, cors, draining, conn)) })
@@ -56,7 +58,32 @@ def app(
     none -> nil
   end
 
+  case hub
+    some(events) -> built = built |> Bond.get("/api/event", ->(conn) { event_stream(events, conn) })
+    none -> nil
+  end
+
   built |> Bond.not_found(->(conn) { ok(no_route(conn)) })
+end
+
+## `GET /api/event`: the stream of the hub, which starts with `server.connected`. The password and the origin were
+## checked before this runs, so nothing is made for a request that is refused.
+def event_stream(hub: Hub.Hub, conn: Bond.Conn) -> Result[Bond.Conn]
+  types: List[String] = []
+  case Bond.query_all(conn, "types")
+    ok(values) -> types = values
+    error(_) -> nil
+  end
+
+  case Hub.open(hub, types)
+    ok(out) ->
+      streamed = Bond.sse(conn, out)
+      streamed = Bond.header(streamed, "cache-control", "no-cache, no-transform")
+      streamed = Bond.header(streamed, "x-accel-buffering", "no")
+      ok(Bond.header(streamed, "x-content-type-options", "nosniff"))
+
+    error(e) -> ok(json(conn, 503, Wire.encode_error("ServiceUnavailableError", e.message)))
+  end
 end
 
 ## The phase 2 reads over Finn's sessions: the session list, active, one and its messages (one by id, and the

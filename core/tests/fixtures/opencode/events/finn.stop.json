@@ -1,0 +1,7 @@
+{"case":"e","server":"finn core","timeline":[
+{"kind":"frame","event":"turn_started","id":1,"data":{"turn_id":"turn-1-fx000002","history_size":1}},
+{"kind":"frame","event":"turn_finished","id":5,"data":{"turn_id":"turn-1-fx000002","stop_reason":"cancelled","history_size":2}},
+{"kind":"frame","event":"turn_started","id":6,"data":{"turn_id":"turn-2-fx000003","history_size":3}},
+{"kind":"frame","event":"usage","id":10,"data":{"input":100,"output":20,"cache_read":0,"cache_write":0,"context":100,"window":100000,"call_output":20,"output_ms":841}},
+{"kind":"frame","event":"turn_finished","id":12,"data":{"turn_id":"turn-2-fx000003","stop_reason":"cancelled","history_size":5}}
+]}
