@@ -46,6 +46,8 @@ struct MessageGroup
   items: List[Protocol.Message]
   finish: Optional[Protocol.StopReason] = none
   completed: Bool = true
+  ## The id of the user message that begins the group, or that the group answers; none for a message saved before ids.
+  anchor: Optional[String] = none
 end
 
 ## The OpenCode id of a Finn session; already-prefixed ids pass through.
@@ -135,7 +137,7 @@ def snapshot_info(
     created_ms: created_ms,
     updated_ms: updated_s * 1000,
     directory: snapshot.cwd,
-    title: title_of(first_user_text(snapshot.history)),
+    title: title_of(snapshot.title.unwrap_or(first_user_text(snapshot.history))),
     outcome: last_outcome(snapshot.history, snapshot.turn_id.some?),
   )
 end
@@ -149,15 +151,18 @@ def groups_of(history: List[Protocol.Message], first_index: Int, running: Bool =
   first_at = 0
   items: List[Protocol.Message] = []
   finish: Optional[Protocol.StopReason] = none
+  anchor: Optional[String] = none
   position = 0
   while position < history.size
     item = history[position]
     absolute = first_index + position
     if item.role == Protocol.Role.User
-      groups = List.concat(groups, turn_of(first_at, items, finish, true))
+      # A message sent into a running turn goes on its execution: only a new turn ends the one before it.
+      groups = List.concat(groups, turn_of(first_at, items, finish, anchor, true, not item.queued))
       items = []
       finish = none
-      groups = groups.push(MessageGroup(kind: "user", first_index: absolute, items: [item]))
+      anchor = item.id
+      groups = groups.push(MessageGroup(kind: "user", first_index: absolute, items: [item], anchor: item.id))
     else
       if items.empty? and finish.none?
         first_at = absolute
@@ -172,7 +177,7 @@ def groups_of(history: List[Protocol.Message], first_index: Int, running: Bool =
     position = position + 1
   end
 
-  List.concat(groups, turn_of(first_at, items, finish, not running))
+  List.concat(groups, turn_of(first_at, items, finish, anchor, not running, not running))
 end
 
 def encode_group(
@@ -183,13 +188,9 @@ def encode_group(
   provider_id: String,
   fallback_ms: Int,
 ) -> EncodedMessage
-  if group.kind == "user"
-    return encode_user(message_id(session_key, group.first_index), group.items[0].text, fallback_ms)
-  end
-
-  if group.kind == "idle"
-    return encode_idle(idle_id(session_key, group.first_index), outcome_of(group.finish), fallback_ms)
-  end
+  id = id_of(group, session_key)
+  return encode_user(id, group.items[0].text, fallback_ms) if group.kind == "user"
+  return encode_idle(id, outcome_of(group.finish), fallback_ms) if group.kind == "idle"
 
   parts = group.items.map { |item| encode_part(item, group.completed, fallback_ms) }
   finish_text = ""
@@ -209,16 +210,22 @@ def encode_group(
     time = "{\"created\":#{fallback_ms},\"completed\":#{fallback_ms}}"
   end
 
-  head = "{\"id\":#{Wire.quoted(message_id(session_key, group.first_index))},\"time\":#{time},\"type\":\"assistant\""
+  head = "{\"id\":#{Wire.quoted(id)},\"time\":#{time},\"type\":\"assistant\""
   head = "#{head},\"agent\":#{Wire.quoted(agent)}#{model_text},\"content\":[#{parts.join(",")}]"
   EncodedMessage(text: "#{head}#{finish_text}}")
 end
 
-## The id every read of a message answers to, whatever its kind.
+## The id every read of a message answers to, whatever its kind: a user message's own, and a reply's and an idle
+## row's made from it, so they follow it whatever the history before it does. Without one (a message saved before
+## ids) it is made from the place in the history.
 def id_of(group: MessageGroup, session_key: String) -> String
-  return idle_id(session_key, group.first_index) if group.kind == "idle"
-
-  message_id(session_key, group.first_index)
+  case group.anchor
+    some(anchor) if group.kind == "assistant" -> "#{anchor}.a"
+    some(anchor) if group.kind == "idle" -> "#{anchor}.idle"
+    some(anchor) -> anchor
+    none if group.kind == "idle" -> "#{message_id(session_key, group.first_index)}_idle"
+    none -> message_id(session_key, group.first_index)
+  end
 end
 
 def encode_user(id: String, text: String, created_ms: Int) -> EncodedMessage
@@ -333,19 +340,30 @@ def last_outcome(history: List[Protocol.Message], running: Bool) -> Optional[Str
   outcome
 end
 
-## The assistant message of a turn's items and, once it is over, its idle row.
+## The assistant message of a turn's items and, once it is over, its idle row (`idle`: not when a message sent into the
+## turn follows, which goes on the same execution).
 def turn_of(
   first_at: Int,
   items: List[Protocol.Message],
   finish: Optional[Protocol.StopReason],
+  anchor: Optional[String],
   over: Bool,
+  idle: Bool,
 ) -> List[MessageGroup]
   return [] if items.empty? and finish.none?
 
-  assistant = MessageGroup(kind: "assistant", first_index: first_at, items: items, finish: finish, completed: over)
-  return [assistant] if not over
+  assistant = MessageGroup(
+    kind: "assistant",
+    first_index: first_at,
+    items: items,
+    finish: finish,
+    completed: over,
+    anchor: anchor,
+  )
 
-  [assistant, MessageGroup(kind: "idle", first_index: first_at, items: [], finish: finish)]
+  return [assistant] if not (over and idle)
+
+  [assistant, MessageGroup(kind: "idle", first_index: first_at, items: [], finish: finish, anchor: anchor)]
 end
 
 ## The `finish` of a message: the turn's stop reason, else for a finished turn how its last item ended a step.
@@ -380,8 +398,6 @@ def padded(index: Int) -> String
 end
 
 def message_id(session_key: String, index: Int) -> String = "#{MSG_PREFIX}#{session_key}_#{padded(index)}"
-
-def idle_id(session_key: String, index: Int) -> String = "#{message_id(session_key, index)}_idle"
 
 ## From the last model call: `input` and caches are that call's, `output` is the session sum, and
 ## `reasoning` stays 0: OpenCode's `output` excludes reasoning, Finn's session `output` includes it, and Finn keeps

@@ -614,9 +614,11 @@ def new_session_in(
   profile: Optional[String] = none,
   model: Optional[String] = none,
   remember: Bool = false,
+  id: Optional[String] = none,
 ) -> Result[String]
   asked = Protocol.NewSession(
     cwd: cwd,
+    id: id,
     model: model,
     api: api,
     provider: provider,
@@ -637,6 +639,20 @@ end
 
 def send(h: Harness, id: String, text: String) -> Result[Answer]
   post(h, Protocol.messages_path(id), Protocol.encode_send_message(Protocol.SendMessage(text: text)))
+end
+
+## A send with the message id the client picked.
+def send_as(h: Harness, id: String, text: String, message_id: String) -> Result[Answer]
+  post(
+    h,
+    Protocol.messages_path(id),
+    Protocol.encode_send_message(Protocol.SendMessage(text: text, id: some(message_id))),
+  )
+end
+
+## `PATCH /v1/sessions/ID` with `change`.
+def update(h: Harness, id: String, change: Protocol.UpdateSession) -> Result[Answer]
+  call(h, "PATCH", Protocol.session_path(id), Protocol.encode_update_session(change), auth(h))
 end
 
 ## A send of detached work, as `finn -p --detach` makes it.

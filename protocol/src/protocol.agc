@@ -88,6 +88,10 @@ export Routes.auth_path
 
 export Requests.Decision
 export Requests.NewSession
+export Requests.valid_session_id?
+export Requests.valid_message_id?
+export Requests.title_problem
+export Requests.MAX_TITLE_CHARS
 export Requests.SendMessage
 export Requests.Approve
 export Requests.UpdateSession

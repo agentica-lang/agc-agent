@@ -122,6 +122,9 @@ end
 struct MessageAccepted
   turn_id: String
   message_id: Optional[String] = none
+  ## The id the message has in the session: the one the sender gave, else the one the server made. The same id sent
+  ## again to the session is answered with it and starts no turn.
+  id: Optional[String] = none
 end
 
 ## `api` is the model API of the session, by the name the server gives it, and `provider` its provider (none from a
@@ -298,6 +301,10 @@ end
 struct Message
   role: Role
   text: String
+  ## The id of a user message; none for a message saved before ids, which a client derives its own from.
+  id: Optional[String] = none
+  ## A user message that went into a running turn instead of starting one.
+  queued: Bool = false
   thinking: Bool = false
   tool: Optional[Events.ToolStarted] = none
   done: Optional[Events.ToolFinished] = none
@@ -340,6 +347,8 @@ struct Session
   ## The model's todo list, as its last `todos` event on this branch gave it.
   todos: List[Events.Todo] = []
   profile: Optional[Profile] = none
+  ## The name the session was given (`PATCH` with `title`); none until it has one.
+  title: Optional[String] = none
 end
 
 ## A user message of `SessionTree`. `id` is its entry: a branch from it goes back before the message. `last` is the
@@ -559,6 +568,7 @@ def encode_session(reply: Session) -> String
       usage: Wire.field(reply.usage.map { |u| Events.usage_wire(u) }),
       todos: some(reply.todos),
       profile: Wire.field(reply.profile),
+      title: reply.title,
     ),
   )
 end
@@ -599,6 +609,7 @@ def decode_session(text: String) -> Result[Session]
       usage: usage,
       todos: wire.todos.unwrap_or([]),
       profile: Wire.optional(wire.profile),
+      title: wire.title,
     ),
   )
 end
@@ -661,6 +672,8 @@ private
 struct MessageWire
   role: String
   text: String
+  id: JSON.Field[String]
+  queued: JSON.Field[Bool]
   thinking: JSON.Field[Bool]
   tool: JSON.Field[Events.ToolStartedWire]
   done: JSON.Field[Events.ToolFinishedWire]
@@ -688,6 +701,7 @@ struct SessionWire
   usage: JSON.Field[Events.UsageWire]
   todos: Optional[List[Events.Todo]] = none
   profile: JSON.Field[Profile]
+  title: Optional[String] = none
 end
 
 def check_turn(wire: SessionWire) -> Result[Void]
@@ -715,9 +729,16 @@ def message_wire(m: Message) -> MessageWire
     thinking = some(true)
   end
 
+  queued: Optional[Bool] = none
+  if m.queued
+    queued = some(true)
+  end
+
   MessageWire(
     role: role_name(m.role),
     text: m.text,
+    id: Wire.field(m.id),
+    queued: Wire.field(queued),
     thinking: Wire.field(thinking),
     tool: Wire.field(m.tool.map { |t| Events.started_wire(t) }),
     done: Wire.field(m.done.map { |d| Events.finished_wire(d) }),
@@ -736,6 +757,8 @@ def message_of_wire(wire: MessageWire) -> Result[Message]
     Message(
       role: try parse_role(wire.role),
       text: wire.text,
+      id: Wire.optional(wire.id),
+      queued: Wire.optional(wire.queued).unwrap_or(false),
       thinking: Wire.optional(wire.thinking).unwrap_or(false),
       tool: Wire.optional(wire.tool).map { |w| Events.tool_started_of(w) },
       done: Wire.optional(wire.done).map { |w| Events.tool_finished_of(w) },

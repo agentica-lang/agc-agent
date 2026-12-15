@@ -603,6 +603,14 @@ def test_the_lines_of_a_profile() -> Result[Void]
   Test.eq(Client.profile_lines(some(broken)), ["profile x (does not load)", "warning: x.md: bad [2J"])
 end
 
+# `/rename` takes the rest of the line as the title and refuses what the server would: no title, or a bad one.
+def test_the_rename_command_checks_the_title() -> Result[Void]
+  try Test.eq(Client.parse_command("/rename Fix the login"), some(ok(Client.Command.Rename("Fix the login"))))
+  try Test.assert(Client.parse_command("/rename").map { |parsed| not parsed.ok? }.unwrap_or(false), "no title")
+  long = Client.parse_command("/rename #{"x" * 201}")
+  Test.assert(long.map { |parsed| not parsed.ok? }.unwrap_or(false), "a long title")
+end
+
 # `/profile` with a name changes the profile, alone lists them: `*` before the session's, and why one does not load.
 def test_the_profile_command_and_listing() -> Result[Void]
   try Test.eq(Client.parse_command("/profile plan"), some(ok(Client.Command.Profile(some("plan")))))

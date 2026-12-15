@@ -105,7 +105,17 @@ def start_turn(
   source: Optional[String] = none,
   pending_taken: List[Session.Parked] = [],
   detached: Bool = false,
+  user_id: Optional[String] = none,
 ) -> Session.State
+  # A message id the session has is answered as it was and starts nothing, whatever the session does now.
+  for given in option_list(user_id)
+    if known_message?(state, given)
+      answer(reply, ok(Protocol.MessageAccepted(turn_id: state.turn.map { |t| t.id }.unwrap_or(""), id: some(given))))
+      return state
+    end
+  end
+
+  id = user_id.unwrap_or(new_message_id())
   if state.compacting or state.shell.some?
     answer(reply, error(Session.busy_reason(state), kind: Protocol.KIND_SESSION_BUSY))
     return state
@@ -145,11 +155,13 @@ def start_turn(
       none -> nil
     end
 
-    answer(reply, ok(Protocol.MessageAccepted(turn_id: running.id, message_id: some(message_id))))
+    answer(reply, ok(Protocol.MessageAccepted(turn_id: running.id, message_id: some(message_id), id: some(id))))
     # Detached work (a user message sent with `detach`, or the answer of a child it keeps): a user message marks
     # the turn it joins until it ends, and either carries the mark to the next turn it starts.
     arrived = source.none? and detached
-    waiting = state.queued.push(Session.Unread(id: message_id, text: typed, source: source, detached: detached))
+    waiting = state.queued.push(
+      Session.Unread(id: message_id, text: typed, source: source, detached: detached, user_id: id),
+    )
 
     cleared = state
     if source.none?
@@ -199,7 +211,9 @@ def start_turn(
   taken_pending = pending_taken.map { |wake| Store.Parked(text: wake.text, source: wake.source) }
   case Stream.save(
     state,
-    -> { Store.append_user(state.setup.file, own, typed, expanded.names, shells, source, stored, taken_pending) },
+    -> {
+      Store.append_user(state.setup.file, own, typed, expanded.names, shells, source, stored, taken_pending, some(id))
+    },
   )
     ok(_) -> state = state.with(marks: state.marks + expanded.names)
     error(e) ->
@@ -295,12 +309,12 @@ def start_turn(
     detached_turn: marked,
     stop_window: window,
     history: state.history.push(LLM.Message(role: LLM.Role.User, content: [Agent.text_block(text)])),
-    display: state.display.push(Protocol.Message(role: Protocol.Role.User, text: typed)),
+    display: state.display.push(Protocol.Message(role: Protocol.Role.User, text: typed, id: some(id))),
     broken: none,
     shells: [],
   )
 
-  answer(reply, ok(Protocol.MessageAccepted(turn_id: turn_id)))
+  answer(reply, ok(Protocol.MessageAccepted(turn_id: turn_id, id: some(id))))
   begun = Protocol.TurnStarted(turn_id: turn_id, history_size: some(started.display.size), source: source)
   Stream.emit(noted(started, source), Protocol.Event.TurnStarted(begun))
 end
@@ -665,15 +679,17 @@ def commit(
 
   for queued in read
     source: Optional[String] = none
+    user_id = new_message_id()
     for waiting in state.queued
       if waiting.id == queued.id
         source = waiting.source
+        user_id = waiting.user_id
       end
     end
 
-    case Stream.save(shown, -> { Store.append_queued(state.setup.file, queued.typed, source) })
+    case Stream.save(shown, -> { Store.append_queued(state.setup.file, queued.typed, source, some(user_id)) })
       ok(_) ->
-        message = Protocol.Message(role: Protocol.Role.User, text: queued.typed)
+        message = Protocol.Message(role: Protocol.Role.User, text: queued.typed, id: some(user_id), queued: true)
         shown = shown.with(display: shown.display.push(message), queued: shown.queued.drop(1))
         shown = delivered(shown, queued.id, queued.typed)
         return shown if shown.broken.some?
@@ -738,6 +754,13 @@ end
 
 ## The number of the turn and a random part: a server that lost the last records of a session never gives a turn the id
 ## of another.
+## Whether the session has a user message of this id: shown already, or waiting in the queue.
+def known_message?(state: Session.State, id: String) -> Bool
+  state.display.any? { |m| m.id == some(id) } or state.queued.any? { |waiting| waiting.user_id == id }
+end
+
+def new_message_id() -> String = "msg_#{format("%012x", Time.now_ms)}#{OpenSSL.Random.hex(6)}"
+
 def new_turn_id(number: Int) -> String = "turn-#{number}-#{OpenSSL.Random.hex(4)}"
 
 ## The job id a wake source names (`job:<id>`), none for any other source.

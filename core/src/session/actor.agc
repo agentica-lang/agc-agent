@@ -90,9 +90,14 @@ end
 
 ## Starts a turn or queues the message into the running one; `session.busy` when it cannot. `detached` marks it as
 ## detached work, which the disconnect grace leaves alone.
-def send(address: Address[Session.Msg], text: String, detached: Bool = false) -> Result[Protocol.MessageAccepted]
+def send(
+  address: Address[Session.Msg],
+  text: String,
+  detached: Bool = false,
+  id: Optional[String] = none,
+) -> Result[Protocol.MessageAccepted]
   sent: Result[Result[Protocol.MessageAccepted]] = Actor.call(address, Session.CALL_MS) do |reply|
-    Session.Msg.Send(text, detached, reply)
+    Session.Msg.Send(text, detached, id, reply)
   end
 
   ok(try try sent)
@@ -351,8 +356,8 @@ def handle(state: Session.State, msg: Session.Msg) -> Actor.Step[Session.State]
       Actor.reply(reply, Session.Load(running: running, asking: running and not state.pending.empty?))
       Actor.continue(state)
     Session.Msg.Subscribe(last, reply) -> Actor.continue(Stream.attach(state, last, reply))
-    Session.Msg.Send(text, detached, reply) ->
-      Actor.continue(Turn.start_turn(state, text, some(reply), detached: detached))
+    Session.Msg.Send(text, detached, id, reply) ->
+      Actor.continue(Turn.start_turn(state, text, some(reply), detached: detached, user_id: id))
     Session.Msg.Steer(_, expected, reply) if state.turn.map { |turn| turn.id } != some(expected) ->
       Actor.reply(reply, ok(Protocol.MessageAccepted(turn_id: "")))
       Actor.continue(state)
@@ -547,10 +552,50 @@ def session(state: Session.State) -> Protocol.Session
     usage: state.usage,
     todos: state.todos,
     profile: state.setup.profile,
+    title: state.title,
   )
 end
 
 def update_setup(
+  state: Session.State,
+  change: Protocol.UpdateSession,
+  reply: Actor.Reply[Result[Void]],
+) -> Session.State
+  named = state
+  for title in option_list(change.title)
+    for problem in option_list(Protocol.title_problem(title))
+      Actor.reply(reply, error(problem, kind: Protocol.KIND_INVALID))
+      return state
+    end
+
+    text = title.strip
+    case Stream.save(state, -> { Store.append_title(state.setup.file, text) })
+      ok(_) -> named = state.with(title: some(text), broken: none)
+      error(e) ->
+        Actor.reply(
+          reply,
+          error("the session file cannot be written: #{e.message}", kind: Protocol.KIND_SESSION_STORAGE),
+        )
+
+        return state.with(broken: some(e.message))
+    end
+  end
+
+  if only_title?(change)
+    Actor.reply(reply, ok())
+    return named
+  end
+
+  update_settings(named, change, reply)
+end
+
+def only_title?(change: Protocol.UpdateSession) -> Bool
+  others = [change.provider.some?, change.model.some?, change.effort.some?]
+  others = others + [change.accept_edits.some?, change.confine.some?, change.profile.some?]
+  change.title.some? and not others.any? { |set| set }
+end
+
+def update_settings(
   state: Session.State,
   change: Protocol.UpdateSession,
   reply: Actor.Reply[Result[Void]],
@@ -845,6 +890,7 @@ def restore(setup: Session.Setup, saved: Store.Saved) -> Session.State
     marks: saved.marks,
     stripped: saved.stripped,
     display: saved.shown,
+    title: saved.title,
     shells: saved.shells,
     parked: (saved.parked + saved.pending).map { |p| Session.Parked(text: p.text, source: p.source) },
     job_receipts: Turn.job_receipts_of(saved.job_receipts, saved.parked.map { |p| p.source }),

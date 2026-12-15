@@ -141,8 +141,8 @@ end
 enum Msg
   Snapshot(Actor.Reply[Protocol.Session])
   Subscribe(Optional[Int], Actor.Reply[Channel[Bytes]])
-  ## A user's message: `Bool` marks it as detached work (`detach` of the request).
-  Send(String, Bool, Actor.Reply[Result[Protocol.MessageAccepted]])
+  ## A user's message: `Bool` marks it as detached work (`detach` of the request); the id the sender gave it, if any.
+  Send(String, Bool, Optional[String], Actor.Reply[Result[Protocol.MessageAccepted]])
   ## A message for the running turn only: it queues as `Send` does while a turn runs, and is dropped with an empty
   ## `turn_id` when none does, so it never starts a turn.
   Steer(String, String, Actor.Reply[Result[Protocol.MessageAccepted]])
@@ -253,6 +253,8 @@ struct Unread
   ## Whether it is detached work (sent with `detach`, or a kept child's answer), so the turn it starts is one the
   ## disconnect rule leaves alone.
   detached: Bool = false
+  ## The id of the user message it becomes, that its sender gave or the session made.
+  user_id: String = ""
 end
 
 ## A wake that waits for the next user message: its text, and who sent it (`child:ID` or `extension`).
@@ -362,6 +364,8 @@ struct State
   shells: List[String] = []
   ## The model's todo list: that of the last `todos` event on the branch.
   todos: List[Protocol.Todo] = []
+  ## The name a client gave the session; none while it has none.
+  title: Optional[String] = none
 end
 
 ## The end of a turn that a failed write stopped: the clients got `frames` without an id after event `to`, and a

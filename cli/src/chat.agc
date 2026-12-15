@@ -467,6 +467,7 @@ def on_command(chat: Chat, command: Client.Command) -> Result[Step]
     Client.Command.Mcp(name, reconnecting) -> tried(chat, mcp_command(chat, name, reconnecting))
     Client.Command.Jobs -> said(chat, "[open /jobs in the full screen with finn]")
     Client.Command.Agents -> tried(chat, agents_command(chat))
+    Client.Command.Rename(title) -> tried(chat, rename_command(chat, title))
     Client.Command.Compact -> said(compact_command(chat), "[compacting the history]")
     Client.Command.Logs(count) -> logs_command(chat, count)
     Client.Command.Reload -> reload_command(chat)
@@ -519,6 +520,11 @@ def profile_command(chat: Chat, name: Optional[String]) -> Result[Chat]
 
   current = (try Client.session(chat.server, chat.id)).profile.map { |p| p.name }.unwrap_or("")
   ok(note(chat, Client.profile_listing(try Client.list_profiles(chat.server, chat.id), current).join("\n")))
+end
+
+def rename_command(chat: Chat, title: String) -> Result[Chat]
+  try Client.update_session(chat.server, chat.id, Protocol.UpdateSession(title: some(title)))
+  ok(note(chat, "[session named #{Client.printable(title)}]"))
 end
 
 # `/mcp` lists the MCP servers, `/mcp NAME` the tools of one, and `/mcp reconnect NAME` starts it again.

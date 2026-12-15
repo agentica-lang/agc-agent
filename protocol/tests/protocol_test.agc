@@ -245,6 +245,7 @@ def test_requests_round_trip() -> Result[Void]
   new_session = try decode_fixture("new_session", &Protocol.decode_new_session, &Protocol.encode_new_session)
   expected = Protocol.NewSession(
     cwd: "/home/ana/project",
+    id: some("work-1"),
     model: some("qwen2.5-0.5b"),
     api: some("openai_responses"),
     provider: some("fireworks"),
@@ -254,6 +255,17 @@ def test_requests_round_trip() -> Result[Void]
 
   try Test.eq(new_session, expected)
   try Test.eq(Protocol.decode_new_session(Protocol.encode_new_session(new_session)), ok(new_session))
+  for bad in ["", "Work-1", "../x", "a.b", "con", "x" * 65]
+    try Test.assert(not Protocol.valid_session_id?(bad), "a session id: #{bad}")
+    try Test.assert(not Protocol.decode_new_session("{\"cwd\":\"/w\",\"id\":\"#{bad}\"}").ok?, "decoded: #{bad}")
+  end
+
+  try Test.assert(Protocol.valid_session_id?("ses_a-1"), "a good session id")
+  try Test.assert(Protocol.valid_message_id?("msg_Ab-1") and not Protocol.valid_message_id?("msg.a"), "message ids")
+  try Test.eq(Protocol.title_problem("A fine title"), none)
+  for bad in ["", "  ", "two\nlines", "tab\there", "x" * 201]
+    try Test.assert(Protocol.title_problem(bad).some?, "a title: #{bad}")
+  end
 
   no_model = try decode_fixture(
     "new_session_default_model",
@@ -304,7 +316,7 @@ def test_replies_round_trip() -> Result[Void]
     &Protocol.encode_message_accepted,
   )
 
-  try Test.eq(queued, Protocol.MessageAccepted(turn_id: "t1", message_id: some("t1.1")))
+  try Test.eq(queued, Protocol.MessageAccepted(turn_id: "t1", message_id: some("t1.1"), id: some("msg_2")))
 
   list = try decode_fixture("session_list", &Protocol.decode_session_list, &Protocol.encode_session_list)
   try Test.eq(list.sessions.map { |s| s.empty }, [false, true])
@@ -334,8 +346,12 @@ def test_sessions_round_trip_idle_and_mid_turn() -> Result[Void]
 
   try Test.eq(
     shown,
-    ["false   ", "true   ", "false write_file wrote 1 line ", "false   max_tokens some(8192)", "false   "],
+    ["false   ", "true   ", "false write_file wrote 1 line ", "false   max_tokens some(8192)", "false   ", "false   "],
   )
+
+  try Test.eq(idle.history.map { |m| m.id }, [some("msg_1"), none, none, none, none, some("msg_2")])
+  try Test.eq(idle.history.map { |m| m.queued }, [false, false, false, false, false, true])
+  try Test.eq(idle.title, some("Hello files"))
 
   shell = idle.with(shell_id: some("shell-1"))
   try Test.eq(Protocol.decode_session(Protocol.encode_session(shell)), ok(shell))

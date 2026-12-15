@@ -423,8 +423,18 @@ def subscribe(sessions: Sessions, id: String, last: Optional[Int]) -> Result[Cha
 end
 
 ## Starts a turn or queues the message into the running one; `detached` marks it as detached work (`detach`).
-def send(sessions: Sessions, id: String, text: String, detached: Bool = false) -> Result[Protocol.MessageAccepted]
-  SessionActor.send(try find(sessions, id), text, detached)
+def send(
+  sessions: Sessions,
+  id: String,
+  text: String,
+  detached: Bool = false,
+  message_id: Optional[String] = none,
+) -> Result[Protocol.MessageAccepted]
+  for given in option_list(message_id)
+    return error("not a message id: #{given}", kind: Protocol.KIND_INVALID) if not Protocol.valid_message_id?(given)
+  end
+
+  SessionActor.send(try find(sessions, id), text, detached, message_id)
 end
 
 def update(sessions: Sessions, id: String, change: Protocol.UpdateSession) -> Result[Void]
@@ -888,6 +898,25 @@ def handle(registry: Registry, msg: Msg) -> Actor.Step[Registry]
         end
       end
 
+      for given in option_list(request.id)
+        if not Protocol.valid_session_id?(given)
+          Actor.reply(reply, error("not a session id: #{given}", kind: Protocol.KIND_INVALID))
+          return Actor.continue(registry)
+        end
+
+        # The registry takes one create at a time, so two of the same id find one session, and a session already
+        # there is answered as it is. A child's id is not the client's to take.
+        for there in registry.sessions.select { |entry| entry.summary.id == given }
+          if there.header.parent.some?
+            Actor.reply(reply, error("session id #{given} is in use", kind: Protocol.KIND_INVALID))
+          else
+            Actor.reply(reply, ok(given))
+          end
+
+          return Actor.continue(registry)
+        end
+      end
+
       case open_session(registry, request, parent, ceiling, parent_at, retain)
         ok(entry) ->
           Actor.reply(reply, ok(entry.summary.id))
@@ -1063,7 +1092,7 @@ end
 # A session with its model now (a `PATCH` changes it after the header), when it last changed and its first message
 # without control or bidi characters.
 def summary_now(found: Cached) -> Protocol.SessionSummary
-  title = found.listing.title
+  title = found.listing.named.unwrap_or(found.listing.title)
   cut = title.slice(0, [title.length, TITLE_CHARS].min.unwrap!)
   found.summary.with(
     model: found.listing.model.unwrap_or(found.summary.model),
@@ -1133,7 +1162,7 @@ def open_session(
   claimed: ATS[String, String] = ATS.new()
 
   header = Store.Header(
-    id: new_id(registry.sessions.size),
+    id: request.id.unwrap_or(unused_id(registry.sessions)),
     cwd: context.root,
     model: model,
     created_ms: Time.now_ms,
@@ -1187,6 +1216,16 @@ def open_session(
 end
 
 def new_id(count: Int) -> String = "s#{count + 1}-#{OpenSSL.Random.hex(4)}"
+
+# A made id never takes the id a client picked.
+def unused_id(sessions: List[Entry]) -> String
+  id = new_id(sessions.size)
+  while sessions.any? { |entry| entry.summary.id == id }
+    id = new_id(sessions.size)
+  end
+
+  id
+end
 
 # The entry with its session ended, refused while a turn runs; it loads again on its next use.
 def ended(listed: Entry) -> Result[Entry]

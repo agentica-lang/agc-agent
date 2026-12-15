@@ -22,6 +22,8 @@ EXTENSION = ".jsonl"
 ## Beside a session file: the model of its last `settings` record, so a list of the sessions need not read the file.
 SETTINGS_EXTENSION = ".settings.json"
 PROMPT_EXTENSION = ".prompt.json"
+## Beside a session file: its title, for the same reason.
+TITLE_EXTENSION = ".title.json"
 ## A listing looks this far into a file for the first user message: the lines, and the bytes.
 TITLE_LINES = 64
 TITLE_BYTES = 262_144
@@ -93,6 +95,8 @@ struct Saved
   api: Optional[String] = none
   ## The profile of the last `settings` record that names one.
   profile: Optional[String] = none
+  ## The name of the last `title` record of the whole file, none before one.
+  title: Optional[String] = none
   ## The last event id of the whole file, the number of its approval requests and of its turns, and its last `usage`.
   last_id: Int = 0
   approvals: Int = 0
@@ -166,6 +170,8 @@ end
 ## What a list of the sessions shows of one file: the model, provider and API of its last `settings` record, and its
 ## first user message.
 struct Listing
+  ## The title of the file beside the session, none while it has no name of its own.
+  named: Optional[String] = none
   model: Optional[String] = none
   provider: Optional[String] = none
   api: Optional[String] = none
@@ -231,6 +237,7 @@ def remove(file: Ref) -> Result[Void]
   try file.port.remove.call(file.path)
   _ = file.port.remove.call(settings_file(file.path))
   _ = file.port.remove.call(prompt_file(file.path))
+  _ = file.port.remove.call(title_file(file.path))
   empty: List[String] = []
   for id in artifact_ids(file).unwrap_or(empty)
     _ = file.port.remove.call(artifact_path(file, id))
@@ -263,8 +270,13 @@ def append_user(
   source: Optional[String] = none,
   parked: List[Parked] = [],
   pending_taken: List[Parked] = [],
+  id: Optional[String] = none,
 ) -> Result[Void]
   fields = {"type": JSON.from("user"), "text": JSON.from(text)}
+  for given in option_list(id)
+    fields = fields.put("id", JSON.from(given))
+  end
+
   if typed != "" and typed != text
     fields = fields.put("typed", JSON.from(typed))
   end
@@ -296,8 +308,17 @@ end
 
 ## A message sent during a turn, once the turn read it: shown as a user message that starts no turn, with who sent it
 ## when the user did not (`child:ID` or `extension`). The history has it in the `messages` record that follows.
-def append_queued(file: Ref, text: String, source: Optional[String] = none) -> Result[Void]
+def append_queued(
+  file: Ref,
+  text: String,
+  source: Optional[String] = none,
+  id: Optional[String] = none,
+) -> Result[Void]
   fields = {"type": JSON.from("queued"), "text": JSON.from(text)}
+  for given in option_list(id)
+    fields = fields.put("id", JSON.from(given))
+  end
+
   for sent in option_list(source)
     fields = fields.put("source", JSON.from(sent))
   end
@@ -354,6 +375,14 @@ def append_settings(file: Ref, settings: Choice) -> Result[Void]
   fields = chosen.put("type", JSON.from("settings")).put("effort", JSON.from(settings.effort))
   try append(file, fields.put("profile", JSON.from(settings.profile)))
   _ = file.port.replace.call(settings_file(file.path), JSON.encode(JSON.object(chosen)))
+  ok()
+end
+
+## The name of the session in the lists, also in the file beside it (replaced whole, like the model's). It belongs to
+## the whole file, whatever branch the session is on. The record goes first: the side file only feeds the list.
+def append_title(file: Ref, title: String) -> Result[Void]
+  try append(file, {"type": JSON.from("title"), "title": JSON.from(title)})
+  _ = file.port.replace.call(title_file(file.path), JSON.encode(JSON.object({"title": JSON.from(title)})))
   ok()
 end
 
@@ -442,6 +471,13 @@ def copy(file: Ref, dir: String, header: Header, leaf: Int) -> Result[Ref]
 
   text = kept.map { |record| "#{copied_line(record)}\n" }.join("")
   written = copied_content(file, created, text)
+  if written.ok?
+    # The name belongs to the whole file, so a fork from an earlier entry keeps it too.
+    for named in option_list(last_title(entries))
+      written = append_title(created, named)
+    end
+  end
+
   if not written.ok?
     _ = remove(created)
   end
@@ -459,6 +495,10 @@ def listing(file: Ref) -> Result[Listing]
   side = side_settings(file)
   ok(
     Listing(
+      named: side_field(
+        JSON.parse(file.port.read_text.call(title_file(file.path)).unwrap_or("")).unwrap_or(JSON.object({})),
+        "title",
+      ),
       model: side_field(side, "model"),
       provider: side_field(side, "provider"),
       api: side_field(side, "api"),
@@ -657,6 +697,18 @@ def copied_content(source: Ref, target: Ref, text: String) -> Result[Void]
   write(target, text)
 end
 
+def last_title(entries: Entries) -> Optional[String]
+  title: Optional[String] = none
+  for at in entries.order
+    record = entries.records[at]
+    if record.kind == "title"
+      title = optional_string(json_of(record), "title").map { |named| some(named) }.unwrap_or(title)
+    end
+  end
+
+  title
+end
+
 # Every record of the file with its JSON and its line, for a load or a copy.
 def read_entries(file: Ref) -> Result[Entries]
   entries_of(file.path, (try file.port.read.call(file.path)).lines, true)
@@ -791,6 +843,7 @@ def totals(saved: Saved, entries: Entries) -> Saved
   started = 0
   usage: Optional[JSON.Value] = none
   settings = Settings()
+  title: Optional[String] = none
   for at in entries.order
     record = entries.records[at]
     case record.kind
@@ -820,11 +873,13 @@ def totals(saved: Saved, entries: Entries) -> Saved
       "user" -> users = users + 1
       "ids" -> reserved = JSON.int(JSON.get(json_of(record), "until").unwrap_or(JSON.null())).unwrap_or(reserved)
       "settings" -> settings = settings_of(json_of(record)).unwrap_or(settings)
+      "title" -> title = optional_string(json_of(record), "title").map { |named| some(named) }.unwrap_or(title)
       _ -> nil
     end
   end
 
   saved.with(
+    title: title,
     last_id: last_id,
     reserved: reserved,
     approvals: approvals,
@@ -1053,7 +1108,12 @@ def added(saved: Saved, json: JSON.Value) -> Result[Saved]
       )
     "user" ->
       text = try field(json, "text")
-      shown = Protocol.Message(role: Protocol.Role.User, text: optional_string(json, "typed").unwrap_or(text))
+      shown = Protocol.Message(
+        role: Protocol.Role.User,
+        text: optional_string(json, "typed").unwrap_or(text),
+        id: optional_string(json, "id"),
+      )
+
       if JSON.bool(JSON.get(json, "shells").unwrap_or(JSON.from(false))).unwrap_or(false)
         text = with_shells(saved.shells, text)
       end
@@ -1129,7 +1189,13 @@ def added(saved: Saved, json: JSON.Value) -> Result[Saved]
       wake = Parked(text: try field(json, "text"), source: try field(json, "source"))
       ok(saved.with(pending: saved.pending.push(wake), job_receipts: receipts(saved.job_receipts, some(wake.source))))
     "queued" ->
-      shown = Protocol.Message(role: Protocol.Role.User, text: try field(json, "text"))
+      shown = Protocol.Message(
+        role: Protocol.Role.User,
+        text: try field(json, "text"),
+        id: optional_string(json, "id"),
+        queued: true,
+      )
+
       text = try field(json, "text")
       source = optional_string(json, "source")
       pending = saved.pending
@@ -1178,6 +1244,7 @@ def added(saved: Saved, json: JSON.Value) -> Result[Saved]
       end
 
       ok(saved.with(history: history, folded: folded, stripped: false))
+    "title" -> ok(saved)
     "stripped" -> ok(saved.with(stripped: true))
     "ids" -> ok(saved.with(reserved: try JSON.int(try JSON.get(json, "until"))))
     "settings" ->
@@ -1468,6 +1535,8 @@ def side_settings(file: Ref) -> JSON.Value
 end
 
 def settings_file(path: String) -> String = "#{path.slice(0, path.length - EXTENSION.length)}#{SETTINGS_EXTENSION}"
+
+def title_file(path: String) -> String = "#{path.slice(0, path.length - EXTENSION.length)}#{TITLE_EXTENSION}"
 
 def prompt_file(path: String) -> String = "#{path.slice(0, path.length - EXTENSION.length)}#{PROMPT_EXTENSION}"
 
