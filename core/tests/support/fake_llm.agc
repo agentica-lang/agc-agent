@@ -24,6 +24,8 @@ struct Reply
   delay_ms: Int = 0
   ## The answer waits for `release` first.
   hold: Bool = false
+  ## The body goes out up to this many bytes (0: all), then waits for `release`, as a model that is cut off mid-answer.
+  hold_after: Int = 0
 end
 
 ## A request the fake got.
@@ -118,6 +120,7 @@ struct Pieces
   channel: Channel[Bytes]
   reply: Reply
   left: Channel[Bool]
+  held: Channel[Bool]
 end
 
 def content_type(value: String) -> HTTP.Header = HTTP.Header(name: "Content-Type", value: value)
@@ -142,12 +145,12 @@ def answer(script: Script, request: HTTP.Request, body: HTTP.RequestBody) -> Res
     _ = script.held.recv(WAIT_MS)
   end
 
-  if reply.piece_bytes == 0 and not reply.cut
+  if reply.piece_bytes == 0 and not reply.cut and reply.hold_after == 0
     return ok(HTTP.Answer.Whole(HTTP.Response(status: reply.status, headers: reply.headers, body: reply.body)))
   end
 
   pieces: Channel[Bytes] = Channel.new(8)
-  Task.spawn(&produce, Pieces(channel: pieces, reply: reply, left: script.left))
+  Task.spawn(&produce, Pieces(channel: pieces, reply: reply, left: script.left, held: script.held))
   length: Optional[Int] = none
   if reply.cut
     length = some(reply.body.size + 1)
@@ -170,6 +173,9 @@ def produce(job: Pieces) -> Void
     end
 
     start = start + size
+    if job.reply.hold_after > 0 and start >= job.reply.hold_after and start - size < job.reply.hold_after
+      _ = job.held.recv(WAIT_MS)
+    end
   end
 
   job.channel.close

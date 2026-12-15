@@ -1,5 +1,7 @@
 ## The OpenCode-compatible app: a second Bond app, on its own listener, answering `GET /api/info` and the
 ## phase 2 reads behind Basic auth and CORS, and OpenCode-shaped errors for the rest until later phases.
+## The writes chatting needs (`opencode_writes`) are routes of it too, behind the same password and the write
+## checks of `guard`.
 ## The `/v1` app in `server` is untouched: this one shares nothing but the process.
 
 import URI from "std/uri"
@@ -14,6 +16,7 @@ import Catalog from "opencode_catalog"
 import Translate from "opencode_sessions"
 import Types from "opencode_types"
 import Wire from "opencode_wire"
+import Writes from "opencode_writes"
 
 CHALLENGE = "Basic realm=\"Secure Area\""
 UNAUTHORIZED_MESSAGE = "Authentication required"
@@ -41,7 +44,9 @@ def app(password: String, cors: List[String], tmp: String, sessions: Optional[Se
   built = built |> Bond.after(->(conn) { ok(cors_headers(cors, conn)) })
   built = built |> Bond.get("/api/info", ->(conn) { ok(info(conn, tmp)) })
   case sessions
-    some(real) -> built = with_reads(built, real)
+    some(real) ->
+      claims: ATS[String, String] = ATS.new()
+      built = with_writes(with_reads(built, real), real, claims)
     none -> nil
   end
 
@@ -67,6 +72,23 @@ def with_reads(app: Bond.App, sessions: Sessions.Sessions) -> Bond.App
     |> Bond.get("/api/location", ->(conn) { get_location(sessions, conn) })
     |> Bond.get("/api/project", ->(conn) { list_projects(sessions, conn) })
     |> Bond.get("/api/config", ->(conn) { get_config(sessions, conn) })
+end
+
+## The writes of a chat: create, prompt, interrupt, rename, delete, the agent and model switches, and the calls the
+## app makes around a turn that Finn has nothing to do for (`view`, `background`, an inbox cancel: always empty).
+def with_writes(app: Bond.App, sessions: Sessions.Sessions, claims: ATS[String, String]) -> Bond.App
+  one = "/api/session/:sessionID"
+  app
+    |> Bond.post("/api/session", ->(conn) { create_session(sessions, conn) })
+    |> Bond.post("#{one}/prompt", ->(conn) { prompt_session(sessions, claims, conn) })
+    |> Bond.post("#{one}/interrupt", ->(conn) { interrupt_session(sessions, conn) })
+    |> Bond.patch(one, ->(conn) { update_session(sessions, conn) })
+    |> Bond.delete(one, ->(conn) { delete_session(sessions, claims, conn) })
+    |> Bond.post("#{one}/agent", ->(conn) { switch_agent(sessions, conn) })
+    |> Bond.post("#{one}/model", ->(conn) { switch_model(sessions, conn) })
+    |> Bond.post("#{one}/view", ->(conn) { settle_session(sessions, conn) })
+    |> Bond.post("#{one}/background", ->(conn) { settle_session(sessions, conn) })
+    |> Bond.delete("#{one}/inbox/:inboxID", ->(conn) { settle_session(sessions, conn) })
 end
 
 def info(conn: Bond.Conn, tmp: String) -> Bond.Conn
@@ -241,17 +263,21 @@ def get_session(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.Con
     ok(snapshot) ->
       return ok(session_not_found(conn, oc_id)) if not in_named_location(conn, snapshot.cwd)
 
-      info = Translate.snapshot_info(
-        snapshot,
-        updated_s_of(sessions, snapshot.id),
-        Sessions.created_ms(sessions, snapshot.id),
-        resolved_model_id(sessions, snapshot.model, snapshot.provider, snapshot.api),
-      )
-
-      ok(json(conn, 200, "{\"data\":#{Wire.encode_session_info(info)}}"))
+      ok(json(conn, 200, session_data(sessions, snapshot)))
 
     error(e) -> ok(session_error(conn, oc_id, e))
   end
+end
+
+def session_data(sessions: Sessions.Sessions, snapshot: Protocol.Session) -> String
+  info = Translate.snapshot_info(
+    snapshot,
+    updated_s_of(sessions, snapshot.id),
+    Sessions.created_ms(sessions, snapshot.id),
+    resolved_model_id(sessions, snapshot.model, snapshot.provider, snapshot.api),
+  )
+
+  "{\"data\":#{Wire.encode_session_info(info)}}"
 end
 
 def list_messages(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.Conn]
@@ -457,6 +483,83 @@ def get_config(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.Conn
   ok(json(conn, 200, Wire.encode_config_entries(Catalog.config_entries())))
 end
 
+def create_session(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.Conn]
+  case Writes.create(sessions, text_of_body(conn), Path.cwd().unwrap_or("/"))
+    ok(created) ->
+      case Sessions.snapshot(sessions, created.id)
+        ok(snapshot) -> ok(json(conn, 200, session_data(sessions, snapshot)))
+        error(e) -> ok(write_failure(sessions, conn, Translate.session_id(created.id), e))
+      end
+
+    error(e) -> ok(write_failure(sessions, conn, "", e))
+  end
+end
+
+def prompt_session(sessions: Sessions.Sessions, claims: ATS[String, String], conn: Bond.Conn) -> Result[Bond.Conn]
+  oc_id = try Bond.param(conn, "sessionID")
+  case Writes.prompt(sessions, claims, Translate.finn_session_id(oc_id), text_of_body(conn))
+    ok(sent) -> ok(json(conn, 200, Wire.encode_prompted(oc_id, sent.id, sent.text, Time.now_ms)))
+    error(e) -> ok(write_failure(sessions, conn, oc_id, e))
+  end
+end
+
+def interrupt_session(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.Conn]
+  oc_id = try Bond.param(conn, "sessionID")
+  case Writes.interrupt(sessions, Translate.finn_session_id(oc_id), query_text(conn, "resume"))
+    ok(stopped) -> ok(json(conn, 200, "{\"interrupted\":#{stopped}}"))
+    error(e) -> ok(write_failure(sessions, conn, oc_id, e))
+  end
+end
+
+def update_session(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.Conn]
+  written(
+    sessions,
+    conn,
+    Bond.param(conn, "sessionID"),
+    ->(id: String) { Writes.update(sessions, id, text_of_body(conn)) },
+  )
+end
+
+def delete_session(sessions: Sessions.Sessions, claims: ATS[String, String], conn: Bond.Conn) -> Result[Bond.Conn]
+  written(sessions, conn, Bond.param(conn, "sessionID"), ->(id: String) { Writes.delete(sessions, claims, id) })
+end
+
+def switch_agent(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.Conn]
+  written(
+    sessions,
+    conn,
+    Bond.param(conn, "sessionID"),
+    ->(id: String) { Writes.switch_agent(sessions, id, text_of_body(conn)) },
+  )
+end
+
+def switch_model(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.Conn]
+  written(
+    sessions,
+    conn,
+    Bond.param(conn, "sessionID"),
+    ->(id: String) { Writes.switch_model(sessions, id, text_of_body(conn)) },
+  )
+end
+
+def settle_session(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.Conn]
+  written(sessions, conn, Bond.param(conn, "sessionID"), ->(id: String) { Writes.settled(sessions, id) })
+end
+
+## A write that answers `204` when `act` works on the Finn session of the OpenCode id, else its typed error.
+def written(
+  sessions: Sessions.Sessions,
+  conn: Bond.Conn,
+  oc_id: Result[String],
+  act: Fn[String, Result[Void]],
+) -> Result[Bond.Conn]
+  named = try oc_id
+  case act.call(Translate.finn_session_id(named))
+    ok(_) -> ok(Bond.text(conn, 204, ""))
+    error(e) -> ok(write_failure(sessions, conn, named, e))
+  end
+end
+
 private
 
 ## Unlike the `/v1` guard, any `Host` is accepted here and echoed in `/api/info`: the app reaches this
@@ -466,11 +569,17 @@ def guard(password: String, cors: List[String], conn: Bond.Conn) -> Bond.Conn
     return refuse(conn, 403, "ForbiddenError", "Cross-site requests to the API are not allowed")
   end
 
+  if Auth.foreign_write?(conn, cors)
+    return refuse(conn, 403, "ForbiddenError", "Cross-site requests to the API are not allowed")
+  end
+
   return Bond.halt(conn, 204, "") if preflight?(conn)
+  return unauthorized(conn) if not Auth.authorized?(conn, password)
 
-  return conn if Auth.authorized?(conn, password)
-
-  unauthorized(conn)
+  case Auth.media_problem(conn)
+    some(message) -> json(conn, 415, Wire.encode_payload_error(message)).with(halted: true)
+    none -> conn
+  end
 end
 
 def unauthorized(conn: Bond.Conn) -> Bond.Conn
@@ -525,6 +634,27 @@ def preflight?(conn: Bond.Conn) -> Bool
   not Auth.header(conn, "access-control-request-method").empty?
 end
 
+## The body as text; one that is not UTF-8 reads as no JSON, which the writes answer as a payload error.
+def text_of_body(conn: Bond.Conn) -> String = String.from_bytes(conn.body).unwrap_or("{")
+
+## A failed write as the OpenCode error it is. Messages of the sessions are safe to show (no paths); any other failure
+## is said generically.
+def write_failure(sessions: Sessions.Sessions, conn: Bond.Conn, oc_id: String, e: Error) -> Bond.Conn
+  if e.kind == Protocol.KIND_INVALID or e.kind == Protocol.KIND_UNKNOWN
+    return json(conn, 400, Wire.encode_payload_error(e.message))
+  end
+
+  if e.kind == Writes.KIND_CONFLICT or e.kind == Protocol.KIND_SESSION_BUSY or e.kind == Protocol.KIND_SESSION_EXISTS
+    return json(conn, 409, Wire.encode_conflict(e.message, e.message.split(": ").last))
+  end
+
+  # A session deleted while the write reached it fails in ways of its own: whatever it was, the session is gone.
+  gone = not oc_id.empty? and not Sessions.folder_of(sessions, Translate.finn_session_id(oc_id)).ok?
+  return session_not_found(conn, oc_id) if gone or e.kind == "channel.gone"
+
+  session_error(conn, oc_id, e)
+end
+
 def json(conn: Bond.Conn, status: Int, text: String) -> Bond.Conn
   Bond.header(Bond.text(conn, status, text), "content-type", "application/json")
 end
@@ -542,10 +672,7 @@ def session_error(conn: Bond.Conn, oc_id: String, e: Error) -> Bond.Conn
 end
 
 def session_not_found(conn: Bond.Conn, oc_id: String) -> Bond.Conn
-  message = "no such session: #{oc_id}"
-  body = "{\"_tag\":\"SessionNotFoundError\",\"sessionID\":#{Wire.quoted(oc_id)},\"message\":#{Wire.quoted(message)}}"
-
-  json(conn, 404, body)
+  json(conn, 404, Wire.encode_session_not_found(oc_id))
 end
 
 def unknown_error(conn: Bond.Conn) -> Bond.Conn = json(conn, 500, Wire.encode_error("UnknownError", "internal error"))

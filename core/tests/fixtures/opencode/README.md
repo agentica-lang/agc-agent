@@ -51,3 +51,5 @@ Sanitized as above: `ses_`/`msg_` ids become `*_fixture0001` in order of first a
 | `inbox.json` | `GET inbox` with a steered and a queued prompt waiting, then empty after the turn |
 | `message.not_found.json` | the `MessageNotFoundError` body (404) |
 | `cors.preflight.json` | `OPTIONS` preflights from the app's origins: the requested headers are reflected and `Vary` names `Origin, Access-Control-Request-Headers` |
+| `prompt.idempotency.json` | `POST session` with an id (and again), the prompt, the same prompt id again, the same id in another session (`409` `ConflictError`), a bad id, a missing text and a bad body (`400` `InvalidRequestError`, `kind:"Payload"`), an unknown session (`404`), the rename (`204`) and the delete (`204`); the writes test compares the keys of the answers |
+| `turn.interrupt.json` | `POST interrupt` with no turn (`{"interrupted":false}`) and during one (`true`); the writes test reads the idle answer |

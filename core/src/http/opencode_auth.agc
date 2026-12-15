@@ -54,6 +54,28 @@ def api_path?(conn: Bond.Conn) -> Bool
   path == "/api" or path.start_with?("/api/")
 end
 
+## Whether a write comes from a page that may not call the API: it has an `Origin` that is not an allowed one, or two.
+## Unlike a read, it is refused even without `Sec-Fetch-Site`: a form post is a write that a browser makes without a
+## CORS check, and a cached Basic login would go with it.
+def foreign_write?(conn: Bond.Conn, extras: List[String]) -> Bool
+  return false if not write?(conn)
+
+  origins = HTTP.header_values(conn.headers, "origin")
+  origins.size > 1 or origins.any? { |origin| not allowed_cors_origin?(origin, extras) }
+end
+
+## Why the body of a write is refused, if it is: it must be `application/json`, which a form or a `text/plain` post
+## from a page cannot send without a preflight. A write with no body and no content type (an interrupt) passes.
+def media_problem(conn: Bond.Conn) -> Optional[String]
+  return none if not write?(conn)
+
+  types = HTTP.header_values(conn.headers, "content-type")
+  return none if types.empty? and conn.body.size == 0
+  return none if types.size == 1 and types[0].split(";")[0].strip.downcase == "application/json"
+
+  some("Content-Type must be application/json")
+end
+
 ## Whether to refuse the request before CORS, as OpenCode's request-site guard does: a cross-site or
 ## same-site browser request to `/api` from an origin that may not call it, navigations included.
 def cross_site?(conn: Bond.Conn, extras: List[String]) -> Bool
@@ -92,6 +114,8 @@ def header(conn: Bond.Conn, name: String) -> String
 end
 
 private
+
+def write?(conn: Bond.Conn) -> Bool = ["POST", "PUT", "PATCH", "DELETE"].include?(conn.method) and api_path?(conn)
 
 ## The decoded `user:password` text of the request's credential, if it carries one. As upstream, a present
 ## `auth_token` is the credential even when it does not decode; the header is then not tried.

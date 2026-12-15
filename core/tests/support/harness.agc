@@ -24,6 +24,9 @@ import Tools from "../../src/tools/tools"
 import Fake from "fake_llm"
 
 WAIT_MS = 10000
+# Where `name@part` holds the answer of the fake: past the third text delta of `text.sse`, so a client that has two
+# deltas has them whatever it buffers.
+PART_BYTES = 1100
 
 struct Harness
   server: Server.Server
@@ -553,7 +556,7 @@ def window(tokens: Int) -> Optional[Int]
 end
 
 ## A name is a fixture under `dir`, `STATUS:name.json`, or a path; `name@MS` answers after MS milliseconds, and
-## `name@hold` when the test calls `release`.
+## `name@hold` when the test calls `release`, `name@part` the same after its first text delta went out.
 def fixtures(names: List[String], dir: String = "openai_chat") -> Result[List[Fake.Reply]]
   replies: List[Fake.Reply] = []
   for timed in names
@@ -562,6 +565,8 @@ def fixtures(names: List[String], dir: String = "openai_chat") -> Result[List[Fa
       later = try fixtures([name], dir)
       if timed.split("@")[1] == "hold"
         replies = replies.push(later[0].with(hold: true))
+      elsif timed.split("@")[1] == "part"
+        replies = replies.push(later[0].with(hold_after: PART_BYTES))
       else
         replies = replies.push(later[0].with(delay_ms: try timed.split("@")[1].to_i))
       end

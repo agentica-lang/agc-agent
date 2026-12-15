@@ -5,7 +5,6 @@
 
 import Regex from "std/regex"
 import LLM from "pkg/llm/llm"
-import Protocol from "pkg/protocol/protocol"
 import SSE from "pkg/sse/sse"
 import Config from "../src/config/config"
 import Server from "../src/http/server"
@@ -46,8 +45,8 @@ struct Driver
   url: String
   password: String
   create: Fn[Result[String]]
-  turn: Fn[String, String, Result[Void]]
-  interrupt: Fn[String, String, Result[Void]]
+  turn: Fn[String, String, String, Result[Void]]
+  interrupt: Fn[String, String, String, Result[Void]]
 end
 
 struct Turn
@@ -268,44 +267,72 @@ def both(h: H.Harness, oc: Oc.Oc, run: Run) -> Result[Void]
   ok()
 end
 
-# --- the writes of Finn, through `/v1` ---
+# --- the writes, through `/api` on both servers; Finn's turns end on its `/v1` events until `/api/event` is there
+# (3c) ---
 
 def finn_driver(h: H.Harness, run: Run) -> Driver
   Driver(
     name: "finn",
     url: h.compat_url,
     password: run.password,
-    create: -> { finn_create(h) },
-    turn: ->(sid: String, text: String) { finn_run(h, sid, text, false, run.turn_ms) },
-    interrupt: ->(sid: String, text: String) { finn_run(h, sid, text, true, run.turn_ms) },
+    create: -> { api_create(h.compat_url, run.password, h.work) },
+    turn: ->(sid: String, id: String, text: String) { finn_run(h, run, sid, id, text, false) },
+    interrupt: ->(sid: String, id: String, text: String) { finn_run(h, run, sid, id, text, true) },
   )
 end
 
-def finn_create(h: H.Harness) -> Result[String] = ok(Translate.session_id(try H.new_session(h)))
-
-def finn_run(h: H.Harness, sid: String, text: String, interrupt: Bool, ms: Int) -> Result[Void]
-  id = Translate.finn_session_id(sid)
-  sub = try H.subscribe(h, id)
-  result = finn_events(h, id, Oc.Feed(stream: sub.stream, parser: sub.parser, pending: []), text, interrupt, ms)
+def finn_run(h: H.Harness, run: Run, sid: String, id: String, text: String, interrupt: Bool) -> Result[Void]
+  sub = try H.subscribe(h, Translate.finn_session_id(sid))
+  result = finn_events(h, run, sid, id, text, interrupt, Oc.Feed(stream: sub.stream, parser: sub.parser, pending: []))
   H.close(sub)
   result
 end
 
-def finn_events(h: H.Harness, id: String, feed: Oc.Feed, text: String, interrupt: Bool, ms: Int) -> Result[Void]
-  sent = try H.send(h, id, text)
-  return error("finn: send answered #{sent.status}") if sent.status != 202
-
+def finn_events(
+  h: H.Harness,
+  run: Run,
+  sid: String,
+  id: String,
+  text: String,
+  interrupt: Bool,
+  feed: Oc.Feed,
+) -> Result[Void]
+  try api_prompt(h.compat_url, run.password, sid, id, text)
   next = feed
   if interrupt
-    next = try Oc.until(next, ->(e: SSE.Event) { e.name == "text_delta" }, ms)
-    _ = try H.post(h, Protocol.stop_path(id), "")
+    next = try Oc.until(next, ->(e: SSE.Event) { e.name == "text_delta" }, run.turn_ms)
+    try api_interrupt(h.compat_url, run.password, sid)
   end
 
-  _ = try Oc.until(next, ->(e: SSE.Event) { e.name == "turn_finished" }, ms)
+  _ = try Oc.until(next, ->(e: SSE.Event) { e.name == "turn_finished" }, run.turn_ms)
   ok()
 end
 
-# --- the writes of OpenCode, through `/api` ---
+def api_create(url: String, password: String, work: String) -> Result[String]
+  body = JSON.encode(JSON.object({"location": JSON.object({"directory": JSON.from(work)})}))
+  made = try Oc.call(url, password, "POST", "/api/session", body)
+  return error("create answered #{made.status}") if made.status != 200
+
+  data = try JSON.get(try JSON.parse(made.text), "data")
+  JSON.string(try JSON.get(data, "id"))
+end
+
+def api_prompt(url: String, password: String, sid: String, id: String, text: String) -> Result[Void]
+  body = JSON.encode(JSON.object({"id": JSON.from(id), "text": JSON.from(text)}))
+  sent = try Oc.call(url, password, "POST", "/api/session/#{sid}/prompt", body)
+  return error("prompt answered #{sent.status}") if sent.status != 200
+
+  ok()
+end
+
+def api_interrupt(url: String, password: String, sid: String) -> Result[Void]
+  stopped = try Oc.call(url, password, "POST", "/api/session/#{sid}/interrupt", "")
+  return error("interrupt answered #{stopped.status}") if stopped.status != 200
+
+  ok()
+end
+
+# --- OpenCode: its turns end on its `/api/event` stream ---
 
 def oc_driver(oc: Oc.Oc, run: Run) -> Driver
   work = "#{run.base}/oc/work"
@@ -313,19 +340,10 @@ def oc_driver(oc: Oc.Oc, run: Run) -> Driver
     name: "opencode",
     url: oc.url,
     password: oc.password,
-    create: -> { oc_create(oc, work) },
-    turn: ->(sid: String, text: String) { oc_turn(oc, sid, text, false, run.turn_ms) },
-    interrupt: ->(sid: String, text: String) { oc_turn(oc, sid, text, true, run.turn_ms) },
+    create: -> { api_create(oc.url, oc.password, work) },
+    turn: ->(sid: String, id: String, text: String) { oc_turn(oc, run, sid, id, text, false) },
+    interrupt: ->(sid: String, id: String, text: String) { oc_turn(oc, run, sid, id, text, true) },
   )
-end
-
-def oc_create(oc: Oc.Oc, work: String) -> Result[String]
-  body = JSON.encode(JSON.object({"location": JSON.object({"directory": JSON.from(work)})}))
-  made = try Oc.call(oc.url, oc.password, "POST", "/api/session", body)
-  return error("opencode: create answered #{made.status}") if made.status != 200
-
-  data = try JSON.get(try JSON.parse(made.text), "data")
-  JSON.string(try JSON.get(data, "id"))
 end
 
 # The type of an event frame, found in its text: a turn streams many of them, and parsing each is slow.
@@ -333,32 +351,23 @@ def oc_type?(event: SSE.Event, names: List[String]) -> Bool
   names.any? { |name| event.data.include?("\"type\":\"#{name}\"") }
 end
 
-def oc_turn(oc: Oc.Oc, sid: String, text: String, interrupt: Bool, ms: Int) -> Result[Void]
+def oc_turn(oc: Oc.Oc, run: Run, sid: String, id: String, text: String, interrupt: Bool) -> Result[Void]
   feed = try Oc.open_feed(oc.url, "/api/event", Oc.basic(oc.password))
-  result = oc_run(oc, feed, sid, text, interrupt, ms)
+  result = oc_run(oc, run, feed, sid, id, text, interrupt)
   Oc.close_feed(feed)
   result
 end
 
-def oc_run(oc: Oc.Oc, feed: Oc.Feed, sid: String, text: String, interrupt: Bool, ms: Int) -> Result[Void]
-  next = try Oc.until(feed, ->(e: SSE.Event) { oc_type?(e, ["server.connected"]) }, ms)
-  sent = try Oc.call(
-    oc.url,
-    oc.password,
-    "POST",
-    "/api/session/#{sid}/prompt",
-    JSON.encode(JSON.object({"text": JSON.from(text)})),
-  )
-
-  return error("opencode: prompt answered #{sent.status}") if sent.status != 200
-
+def oc_run(oc: Oc.Oc, run: Run, feed: Oc.Feed, sid: String, id: String, text: String, interrupt: Bool) -> Result[Void]
+  next = try Oc.until(feed, ->(e: SSE.Event) { oc_type?(e, ["server.connected"]) }, run.turn_ms)
+  try api_prompt(oc.url, oc.password, sid, id, text)
   if interrupt
-    next = try Oc.until(next, ->(e: SSE.Event) { oc_type?(e, ["session.text.delta"]) }, ms)
-    _ = try Oc.call(oc.url, oc.password, "POST", "/api/session/#{sid}/interrupt", "")
+    next = try Oc.until(next, ->(e: SSE.Event) { oc_type?(e, ["session.text.delta"]) }, run.turn_ms)
+    try api_interrupt(oc.url, oc.password, sid)
   end
 
   ended = ["session.execution.succeeded", "session.execution.failed", "session.execution.interrupted"]
-  _ = try Oc.until(next, ->(e: SSE.Event) { oc_type?(e, ended) }, ms)
+  _ = try Oc.until(next, ->(e: SSE.Event) { oc_type?(e, ended) }, run.turn_ms)
   ok()
 end
 
@@ -367,9 +376,12 @@ end
 def script(d: Driver, run: Run) -> Result[List[Step]]
   info = try read(d, "info", "/api/info")
   sid = try during_id(d, d.create.call())
-  try during(d, "the plain turn", d.turn.call(sid, run.prompts.plain))
-  try during(d, "the tool turn", d.turn.call(sid, run.prompts.tool))
-  try during(d, "the interrupted turn", d.interrupt.call(sid, run.prompts.slow))
+  first = message_id(1)
+  try during(d, "the plain turn", d.turn.call(sid, first, run.prompts.plain))
+  try during(d, "the tool turn", d.turn.call(sid, message_id(2), run.prompts.tool))
+  try during(d, "the interrupted turn", d.interrupt.call(sid, message_id(3), run.prompts.slow))
+  repeated = try act(d, "repeated prompt", "POST", "/api/session/#{sid}/prompt", repeat_body(first))
+  renamed = try act(d, "rename", "PATCH", "/api/session/#{sid}", "{\"title\":\"Smoke renamed\"}")
   session = try read(d, "session", "/api/session/#{sid}")
   messages = try read(d, "messages", "/api/session/#{sid}/message?order=asc")
   ids = message_ids(messages.body)
@@ -379,7 +391,22 @@ def script(d: Driver, run: Run) -> Result[List[Step]]
   missing = try read(d, "missing message", "/api/session/#{sid}/message/msg_missing0000000000")
   inbox = try read(d, "inbox", "/api/session/#{sid}/inbox")
   turns = Step(name: "messages", status: messages.status, body: turns_of(messages.body, run.real))
-  ok([info, session, turns, one, missing, inbox])
+  deleted = try act(d, "delete", "DELETE", "/api/session/#{sid}", "")
+  gone = try read(d, "deleted session", "/api/session/#{sid}")
+  ok([info, repeated, renamed, session, turns, one, missing, inbox, deleted, gone])
+end
+
+# An id as the app makes them: the time and a count in 12 hex digits (the low 48 bits, as OpenCode's
+# `Identifier` keeps)
+# and 14 characters, so that the ids of one server sort in the order they were made.
+def message_id(count: Int) -> String
+  stamp = (Time.now_ms * 4096 + count) % 281_474_976_710_656
+  "msg_#{format("%012x", stamp)}smokesmoke#{format("%04d", count)}"
+end
+
+# The first prompt's id again, with other words: the answer is the first one's, and no turn starts.
+def repeat_body(first: String) -> String
+  JSON.encode(JSON.object({"id": JSON.from(first), "text": JSON.from("Another word, same id")}))
 end
 
 def during_id(d: Driver, result: Result[String]) -> Result[String]
@@ -394,9 +421,16 @@ def during(d: Driver, what: String, result: Result[Void]) -> Result[Void]
   error("#{d.name}, #{what}: #{result.message}")
 end
 
-def read(d: Driver, name: String, path: String) -> Result[Step]
-  got = try Oc.call(d.url, d.password, "GET", path, "")
-  ok(Step(name: name, status: got.status, body: try JSON.parse(got.text)))
+def read(d: Driver, name: String, path: String) -> Result[Step] = act(d, name, "GET", path, "")
+
+def act(d: Driver, name: String, method: String, path: String, body: String) -> Result[Step]
+  got = try Oc.call(d.url, d.password, method, path, body)
+  parsed = JSON.null()
+  if not got.text.empty?
+    parsed = try JSON.parse(got.text)
+  end
+
+  ok(Step(name: name, status: got.status, body: parsed))
 end
 
 def message_ids(body: JSON.Value) -> List[String]
@@ -544,6 +578,7 @@ end
 def known() -> Map[String, String]
   sums = ["cost", "rawFinish", "time.firstToken", "time.streamed", "tokens.input", "tokens.output", "tokens.reasoning"]
   sums = sums + ["tokens.cache.read", "tokens.cache.write"]
+  repeated = "OpenCode runs an empty execution for a repeated prompt id, which ends the last turn as succeeded"
   none_made = "Finn's assistant message has no cost, tokens, raw finish, first token or stream time"
   entries = [
     ["info:.capabilities.persistentPty|differs", "Finn has no persistent pty"],
@@ -555,9 +590,8 @@ def known() -> Map[String, String]
     ["session:.data.projectID|differs", "Finn makes a prj_ id of the folder, OpenCode takes the git root commit"],
     ["session:.data.time.busy|opencode", "Finn does not say when the session was busy or idle"],
     ["session:.data.time.idle|opencode", "Finn does not say when the session was busy or idle"],
-    ["session:.data.title|differs", "Finn's title is the first message, OpenCode asks the model for one"],
-    ["messages:.turns.interrupt.text|differs", "Finn drops the partial text of an interrupted answer"],
-    ["messages:.turns.interrupt.parts|differs", "Finn drops the partial text of an interrupted answer"],
+    ["messages:.turns.interrupt.idle.outcome|differs", repeated],
+    ["session:.data.outcome|differs", repeated],
     ["messages:.turns.interrupt.assistant.time.firstToken|opencode", none_made],
     ["messages:.turns.interrupt.assistant.time.streamed|opencode", none_made],
     ["messages:.turns.tool.assistants|differs", "Finn has one assistant message per turn, OpenCode one per step"],
@@ -622,7 +656,7 @@ def compare(mine: List[Step], theirs: List[Step], run: Run) -> Result[Void]
   ok()
 end
 
-# The routes that Finn does not have yet and the OpenCode side of the script uses, which a probe finds still absent.
+# The route that Finn does not have yet and the OpenCode side of the script uses, which a probe finds still absent.
 def probe_gaps(url: String, password: String) -> Result[Void]
   feed = Oc.open_feed(url, "/api/event", Oc.basic(password))
   if feed.ok?
@@ -630,11 +664,6 @@ def probe_gaps(url: String, password: String) -> Result[Void]
     return error("smoke-opencode: Finn has GET /api/event now: drop it from the gaps")
   end
 
-  made = try Oc.call(url, password, "POST", "/api/session", "{}")
-  if made.status != 404 and made.status != 405
-    return error("smoke-opencode: Finn has POST /api/session now: drop it from the gaps")
-  end
-
-  say("smoke-opencode: gaps, no /api write routes yet (3b-2: Finn's driver uses /v1), no GET /api/event (3c)")
+  say("smoke-opencode: gap, no GET /api/event yet (3c): Finn's turns end on its /v1 events")
   ok()
 end
