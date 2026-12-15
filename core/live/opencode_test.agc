@@ -1,0 +1,612 @@
+## `make smoke-opencode`: the same few turns on a real OpenCode 2.5.1 server and on Finn's compat listener, read back
+## through `/api` and compared. Local only, never in CI. It runs on a fake model (free, compared field by field), and
+## with `FIREWORKS_API_KEY` on a real one (compared by shape: types, order, outcome, never text). The key reaches the
+## servers through the environment only, and every message printed here has it cut out.
+
+import Regex from "std/regex"
+import LLM from "pkg/llm/llm"
+import Protocol from "pkg/protocol/protocol"
+import SSE from "pkg/sse/sse"
+import Config from "../src/config/config"
+import Server from "../src/http/server"
+import Translate from "../src/http/opencode_sessions"
+import Offered from "../src/providers/offered"
+import Fake from "../tests/support/fake_llm"
+import H from "../tests/support/harness"
+import Oc from "support/opencode"
+
+FIREWORKS_URL = "https://api.fireworks.ai/inference/v1"
+FIREWORKS_MODEL = "accounts/fireworks/models/glm-5p3-flash"
+MAX_TOKENS = 400
+# The strings that a real model's shape comparison keeps: what the servers say about a turn, not what the model said.
+ENUMS = ["type", "finish", "outcome", "status", "_tag", "name", "role", "agent", "kind"]
+
+struct Prompts
+  plain: String
+  tool: String
+  slow: String
+end
+
+## The servers and the model of one run. A real run has no fake model.
+struct Run
+  real: Bool
+  base: String
+  key: String
+  model_url: String
+  model: String
+  prompts: Prompts
+  turn_ms: Int
+end
+
+## What one server does for the script: its writes. Finn's go through `/v1` until `/api` has them (3b-2).
+struct Driver
+  name: String
+  url: String
+  create: Fn[Result[String]]
+  turn: Fn[String, String, Result[Void]]
+  interrupt: Fn[String, String, Result[Void]]
+end
+
+struct Turn
+  user: JSON.Value
+  assistants: List[JSON.Value]
+  idle: JSON.Value
+end
+
+struct Step
+  name: String
+  status: Int
+  body: JSON.Value
+end
+
+struct Cell
+  path: String
+  text: String
+end
+
+def prompts(real: Bool) -> Prompts
+  if real
+    return Prompts(
+      plain: "Reply with the single word hello.",
+      tool: "Read the file note.txt with your file tool, then reply with its first word.",
+      slow: "Count from 1 to 150, one number per line, nothing else.",
+    )
+  end
+
+  Prompts(plain: "Say hello [plain]", tool: "Read note.txt [tool]", slow: "Go on slowly [slow]")
+end
+
+def test_the_same_turns_read_the_same_on_a_fake_model() -> Result[Void]
+  return error("smoke-opencode: refused in CI") if System.env("CI").ok?
+
+  run(false)
+end
+
+def test_the_same_turns_read_the_same_on_a_real_model() -> Result[Void]
+  return error("smoke-opencode: refused in CI") if System.env("CI").ok?
+
+  if System.env("FIREWORKS_API_KEY").unwrap_or("").empty?
+    say("smoke-opencode: FIREWORKS_API_KEY is unset, the real model is skipped")
+    return ok()
+  end
+
+  run(true)
+end
+
+def run(real: Bool) -> Result[Void]
+  binary = System.env("OPENCODE_BIN").unwrap_or("opencode")
+  version = Oc.oc_version(binary)
+  if not version.ok?
+    say("smoke-opencode: no OpenCode (#{binary}), skipped")
+    return ok()
+  end
+
+  return error("smoke-opencode: OpenCode #{version.unwrap!} is not #{Oc.VERSION}") if version.unwrap! != Oc.VERSION
+
+  base = "#{System.env("TMPDIR").unwrap_or("/tmp")}/finn-smoke-oc-#{Random.int(0, 999_999_999)}"
+  try Dir.mkdir_private(base)
+  key = System.env("FIREWORKS_API_KEY").unwrap_or("")
+  result = with_model(real, binary, try Path.real(base), key)
+  _ = Path.remove(base)
+  case result
+    error(e) -> error(redacted(e.message, key))
+    ok(_) -> ok()
+  end
+end
+
+# What the target shows after the run: the report file of the Makefile, else the output.
+def say(text: String) -> Void
+  report = System.env("SMOKE_OPENCODE_REPORT").unwrap_or("")
+  if report.empty?
+    puts(text)
+  else
+    _ = File.append_text(report, "#{text}\n")
+  end
+end
+
+def redacted(text: String, key: String) -> String
+  return text if key.empty?
+
+  text.replace(key, "***")
+end
+
+def with_model(real: Bool, binary: String, base: String, key: String) -> Result[Void]
+  run = Run(
+    real: real,
+    base: base,
+    key: key,
+    model_url: FIREWORKS_URL,
+    model: System.env("FIREWORKS_MODEL").unwrap_or(FIREWORKS_MODEL),
+    prompts: prompts(real),
+    turn_ms: if_real(real, 120_000, 20_000),
+  )
+
+  return servers(binary, run) if real
+
+  model = try Oc.start_model()
+  result = servers(binary, run.with(model_url: model.url, model: "fake-model"))
+  Oc.stop_model(model)
+  result
+end
+
+def if_real(real: Bool, then_ms: Int, else_ms: Int) -> Int
+  return then_ms if real
+
+  else_ms
+end
+
+def servers(binary: String, run: Run) -> Result[Void]
+  try Dir.mkdir("#{run.base}/finn")
+  try Dir.mkdir("#{run.base}/oc")
+  for work in ["#{run.base}/finn/work", "#{run.base}/oc/work"]
+    try Dir.mkdir(work)
+    try File.write_text("#{work}/note.txt", "pelican is the secret word\n")
+  end
+
+  oc = try Oc.start_oc(binary, "#{run.base}/oc", "#{run.base}/oc/work", oc_config(run), hidden(run))
+  result = with_finn(oc, run)
+  Oc.stop_oc(oc)
+  result
+end
+
+def with_finn(oc: Oc.Oc, run: Run) -> Result[Void]
+  h = try finn(run)
+  result = both(h, oc, run)
+  Server.stop(h.server)
+  _ = Fake.stop(h.fake)
+  result
+end
+
+def hidden(run: Run) -> List[String]
+  return [] if run.real
+
+  ["FIREWORKS_API_KEY"]
+end
+
+def oc_config(run: Run) -> String
+  provider = "local"
+  key = if_text(run.real, "{env:FIREWORKS_API_KEY}", "fake-key")
+  limits = "\"limit\":{\"context\":32000,\"output\":#{MAX_TOKENS}}"
+  capabilities = "\"capabilities\":{\"tools\":true,\"reasoning\":{\"supported\":true}}"
+  settings = "{\"baseURL\":\"#{run.model_url}\",\"apiKey\":\"#{key}\"}"
+  models = "{\"#{run.model}\":{\"name\":\"Smoke\",#{capabilities},#{limits}}}"
+  package = "\"package\":\"@opencode/ai/providers/openai-compatible\""
+  entry = "{\"name\":\"Smoke\",#{package},\"settings\":#{settings},\"models\":#{models}}"
+  head = "\"model\":\"#{provider}/#{run.model}\",\"autoupdate\":false,\"share\":\"disabled\""
+  "{#{head},\"providers\":{\"#{provider}\":#{entry}}}"
+end
+
+def if_text(real: Bool, then_text: String, else_text: String) -> String
+  return then_text if real
+
+  else_text
+end
+
+# Finn's core in this process, with its compat listener, on the model of the run.
+def finn(run: Run) -> Result[H.Harness]
+  base = "#{run.base}/finn"
+  key = if_text(run.real, run.key, "test-key")
+  apis = Offered.apis(run.model_url, key, LLM.Options(timeout_ms: 60_000))
+  options = Config.Options(
+    state_dir: "#{base}/state",
+    data_dir: "#{base}/data",
+    providers: Offered.builtin(apis, "openai"),
+    provider: "local",
+    model: run.model,
+    env: ->(_name: String) { error("not set") },
+    context_window: some(32_000),
+    max_tokens: some(MAX_TOKENS),
+    compat_password: some(Oc.PASSWORD),
+    compat_port: 0,
+  )
+
+  fake = try Fake.start([])
+  server = try Server.start(options)
+  ok(
+    H.Harness(
+      server: server,
+      fake: fake,
+      base: base,
+      work: "#{base}/work",
+      state_dir: options.state_dir,
+      data_dir: options.data_dir,
+      url: "http://127.0.0.1:#{server.port}",
+      token: server.token,
+      compat_url: "http://127.0.0.1:#{server.compat_port}",
+      providers: options.providers,
+      provider: options.provider,
+    ),
+  )
+end
+
+def both(h: H.Harness, oc: Oc.Oc, run: Run) -> Result[Void]
+  mine = try script(finn_driver(h, run), run)
+  theirs = try script(oc_driver(oc, run), run)
+  try compare(mine, theirs, run)
+  try probe_gaps(h.compat_url)
+  say("smoke-opencode: tokens of the session, finn #{tokens(mine)}, opencode #{tokens(theirs)}")
+  say("smoke-opencode #{if_text(run.real, "real", "fake")}: #{mine.size} steps compared")
+  ok()
+end
+
+# --- the writes of Finn, through `/v1` ---
+
+def finn_driver(h: H.Harness, run: Run) -> Driver
+  Driver(
+    name: "finn",
+    url: h.compat_url,
+    create: -> { finn_create(h) },
+    turn: ->(sid: String, text: String) { finn_run(h, sid, text, false, run.turn_ms) },
+    interrupt: ->(sid: String, text: String) { finn_run(h, sid, text, true, run.turn_ms) },
+  )
+end
+
+def finn_create(h: H.Harness) -> Result[String] = ok(Translate.session_id(try H.new_session(h)))
+
+def finn_run(h: H.Harness, sid: String, text: String, interrupt: Bool, ms: Int) -> Result[Void]
+  id = Translate.finn_session_id(sid)
+  sub = try H.subscribe(h, id)
+  result = finn_events(h, id, Oc.Feed(stream: sub.stream, parser: sub.parser), text, interrupt, ms)
+  H.close(sub)
+  result
+end
+
+def finn_events(h: H.Harness, id: String, feed: Oc.Feed, text: String, interrupt: Bool, ms: Int) -> Result[Void]
+  sent = try H.send(h, id, text)
+  return error("finn: send answered #{sent.status}") if sent.status != 202
+
+  next = feed
+  if interrupt
+    next = try Oc.until(next, ->(e: SSE.Event) { e.name == "text_delta" }, ms)
+    _ = try H.post(h, Protocol.stop_path(id), "")
+  end
+
+  _ = try Oc.until(next, ->(e: SSE.Event) { e.name == "turn_finished" }, ms)
+  ok()
+end
+
+# --- the writes of OpenCode, through `/api` ---
+
+def oc_driver(oc: Oc.Oc, run: Run) -> Driver
+  work = "#{run.base}/oc/work"
+  Driver(
+    name: "opencode",
+    url: oc.url,
+    create: -> { oc_create(oc, work) },
+    turn: ->(sid: String, text: String) { oc_turn(oc, sid, text, false, run.turn_ms) },
+    interrupt: ->(sid: String, text: String) { oc_turn(oc, sid, text, true, run.turn_ms) },
+  )
+end
+
+def oc_create(oc: Oc.Oc, work: String) -> Result[String]
+  body = JSON.encode(JSON.object({"location": JSON.object({"directory": JSON.from(work)})}))
+  made = try Oc.call(oc.url, "POST", "/api/session", body)
+  return error("opencode: create answered #{made.status}") if made.status != 200
+
+  data = try JSON.get(try JSON.parse(made.text), "data")
+  JSON.string(try JSON.get(data, "id"))
+end
+
+# The type of an event frame, found in its text: a turn streams many of them, and parsing each is slow.
+def oc_type?(event: SSE.Event, names: List[String]) -> Bool
+  names.any? { |name| event.data.include?("\"type\":\"#{name}\"") }
+end
+
+def oc_turn(oc: Oc.Oc, sid: String, text: String, interrupt: Bool, ms: Int) -> Result[Void]
+  feed = try Oc.open_feed(oc.url, "/api/event", Oc.basic())
+  result = oc_run(oc, feed, sid, text, interrupt, ms)
+  Oc.close_feed(feed)
+  result
+end
+
+def oc_run(oc: Oc.Oc, feed: Oc.Feed, sid: String, text: String, interrupt: Bool, ms: Int) -> Result[Void]
+  next = try Oc.until(feed, ->(e: SSE.Event) { oc_type?(e, ["server.connected"]) }, ms)
+  sent = try Oc.call(oc.url, "POST", "/api/session/#{sid}/prompt", JSON.encode(JSON.object({"text": JSON.from(text)})))
+  return error("opencode: prompt answered #{sent.status}") if sent.status != 200
+
+  if interrupt
+    next = try Oc.until(next, ->(e: SSE.Event) { oc_type?(e, ["session.text.delta"]) }, ms)
+    _ = try Oc.call(oc.url, "POST", "/api/session/#{sid}/interrupt", "")
+  end
+
+  ended = ["session.execution.succeeded", "session.execution.failed", "session.execution.interrupted"]
+  _ = try Oc.until(next, ->(e: SSE.Event) { oc_type?(e, ended) }, ms)
+  ok()
+end
+
+# --- the script and the reads ---
+
+def script(d: Driver, run: Run) -> Result[List[Step]]
+  info = try read(d, "info", "/api/info")
+  sid = try during_id(d, d.create.call())
+  try during(d, "the plain turn", d.turn.call(sid, run.prompts.plain))
+  try during(d, "the tool turn", d.turn.call(sid, run.prompts.tool))
+  try during(d, "the interrupted turn", d.interrupt.call(sid, run.prompts.slow))
+  session = try read(d, "session", "/api/session/#{sid}")
+  messages = try read(d, "messages", "/api/session/#{sid}/message?order=asc")
+  ids = message_ids(messages.body)
+  try check_ids(d, ids)
+  second = ids[[1, ids.size - 1].min.unwrap!]
+  one = try read(d, "one message", "/api/session/#{sid}/message/#{second}")
+  missing = try read(d, "missing message", "/api/session/#{sid}/message/msg_missing0000000000")
+  inbox = try read(d, "inbox", "/api/session/#{sid}/inbox")
+  turns = Step(name: "messages", status: messages.status, body: turns_of(messages.body, run.real))
+  ok([info, session, turns, one, missing, inbox])
+end
+
+def during_id(d: Driver, result: Result[String]) -> Result[String]
+  return result if result.ok?
+
+  error("#{d.name}, create: #{result.message}")
+end
+
+def during(d: Driver, what: String, result: Result[Void]) -> Result[Void]
+  return ok() if result.ok?
+
+  error("#{d.name}, #{what}: #{result.message}")
+end
+
+def read(d: Driver, name: String, path: String) -> Result[Step]
+  got = try Oc.call(d.url, "GET", path, "")
+  ok(Step(name: name, status: got.status, body: try JSON.parse(got.text)))
+end
+
+def message_ids(body: JSON.Value) -> List[String]
+  Oc.items(JSON.get(body, "data")).map { |entry| Oc.text_of(JSON.get(entry, "id")) }
+end
+
+def kind_of(message: JSON.Value) -> String = Oc.text_of(JSON.get(message, "type"))
+
+# The messages as the turns they make, so that a server with one assistant message per step and one with one per turn
+# compare by what the turn did: its text, its tools, its last assistant message and how it ended.
+def turns_of(body: JSON.Value, real: Bool) -> JSON.Value
+  turns: List[Turn] = []
+  for message in Oc.items(JSON.get(body, "data"))
+    kind = kind_of(message)
+    if kind == "user"
+      turns = turns.push(Turn(user: message, assistants: [], idle: JSON.null()))
+    elsif not turns.empty? and kind == "assistant"
+      last = turns.size - 1
+      turns = turns.set(last, turns[last].with(assistants: turns[last].assistants.push(message)))
+    elsif not turns.empty? and kind == "idle"
+      turns = turns.set(turns.size - 1, turns[turns.size - 1].with(idle: message))
+    end
+  end
+
+  named: Map[String, JSON.Value] = {}
+  for at in (0...turns.size).to_a
+    names = ["plain", "tool", "interrupt"]
+    named = named.put(if_name(names, at), turn_json(turns[at], real))
+  end
+
+  JSON.object({"turns": JSON.object(named)})
+end
+
+def if_name(names: List[String], at: Int) -> String
+  return names[at] if at < names.size
+
+  "turn#{at}"
+end
+
+def turn_json(turn: Turn, real: Bool) -> JSON.Value
+  parts = turn.assistants.flat_map { |assistant| Oc.items(JSON.get(assistant, "content")) }
+  said = ->(kind: String) { parts.select { |part| Oc.text_of(JSON.get(part, "type")) == kind } }
+
+  texts = said.call("text").map { |part| Oc.text_of(JSON.get(part, "text")) }.join("")
+  last = JSON.null()
+  if not turn.assistants.empty?
+    last = without_content(turn.assistants[turn.assistants.size - 1])
+  end
+
+  JSON.object({
+    "user": turn.user,
+    "idle": turn.idle,
+    "assistants": JSON.from(turn.assistants.size.to_s),
+    "assistant": last,
+    "text": JSON.from(texts),
+    "parts": JSON.from(types_of(parts, real)),
+    "tools": JSON.array(said.call("tool")),
+  })
+end
+
+def without_content(message: JSON.Value) -> JSON.Value
+  case JSON.node(message)
+    JSON.Node.Object(fields) -> JSON.object(fields.delete("content"))
+    _ -> message
+  end
+end
+
+# The app orders messages by id: they must differ, begin with `msg_` and ascend with the history.
+def check_ids(d: Driver, ids: List[String]) -> Result[Void]
+  return error("#{d.name}: no message") if ids.empty?
+  return error("#{d.name}: ids do not ascend: #{ids.join(" ")}") if ids != ids.sort or ids.uniq.size != ids.size
+  return error("#{d.name}: an id is not msg_...") if ids.any? { |id| not id.start_with?("msg_") }
+
+  ok()
+end
+
+# --- the comparison ---
+
+def flat(value: JSON.Value, path: String, run: Run) -> List[Cell]
+  case JSON.node(value)
+    JSON.Node.Object(fields) -> fields.keys.flat_map { |key| flat(fields[key], "#{path}.#{key}", run) }
+    JSON.Node.Array(items) ->
+      return [Cell(path: path, text: types_of(items, run.real))] if run.real and path.end_with?(".content")
+
+      (0...items.size).to_a.flat_map { |at| flat(items[at], "#{path}[#{at}]", run) }
+    JSON.Node.String(text) -> [Cell(path: path, text: plain(text, path, run))]
+    JSON.Node.Bool(on) -> [Cell(path: path, text: on.to_s)]
+    JSON.Node.Null -> [Cell(path: path, text: "null")]
+    _ -> [Cell(path: path, text: "<n>")]
+  end
+end
+
+# A real model reasons or not by chance, so its reasoning parts are left out of the shape.
+def types_of(items: List[JSON.Value], real: Bool) -> String
+  kinds = items.map { |item| Oc.text_of(JSON.get(item, "type")) }
+  kinds.select { |kind| not real or kind != "reasoning" }.uniq.sort.join(",")
+end
+
+# Ids, folders and (on a real model) every text but the enums become placeholders.
+def plain(text: String, path: String, run: Run) -> String
+  key = path.split(".").last.split("[")[0]
+  return "<s>" if run.real and not ENUMS.include?(key)
+
+  return "<host>" if key == "hostname"
+
+  ids = Regex.replace(text, /(ses|msg|evt|prj|call)_[A-Za-z0-9_.-]+/, "<$1>").unwrap_or(text)
+  ids = Regex.replace(ids, /127\.0\.0\.1:[0-9]+/, "127.0.0.1:<port>").unwrap_or(ids)
+  ids.replace("#{run.base}/finn/work", "<work>").replace("#{run.base}/oc/work", "<work>").replace(run.base, "<tmp>")
+end
+
+def cells(step: Step, run: Run) -> Map[String, String]
+  all = flat(step.body, "", run).push(Cell(path: ".status", text: step.status.to_s))
+  seen: Map[String, String] = {}
+  for cell in all
+    seen = seen.put(cell.path, cell.text)
+  end
+
+  seen
+end
+
+def shape(path: String) -> String = Regex.replace(path, /\[[0-9]+\]/, "[]").unwrap_or(path)
+
+# The differences of a step as `step:path|kind` with a short text of both sides.
+def differences(mine: Step, theirs: Step, run: Run) -> Map[String, String]
+  a = cells(mine, run)
+  b = cells(theirs, run)
+  found: Map[String, String] = {}
+  for path in a.keys + b.keys
+    key = "#{mine.name}:#{shape(path)}"
+    if not b.has_key?(path)
+      found = found.put("#{key}|finn", a[path])
+    elsif not a.has_key?(path)
+      found = found.put("#{key}|opencode", b[path])
+    elsif a[path] != b[path]
+      found = found.put("#{key}|differs", "finn #{a[path]}, opencode #{b[path]}")
+    end
+  end
+
+  found
+end
+
+# What Finn and OpenCode still do differently, as `step:path|kind` (`kind`: `finn` or `opencode` for a field only that
+# server has, `differs` for another value). A difference that is not here fails the run; an entry that no longer
+# occurs fails the fake run too, so this list shrinks as the compat work lands (3b-2 writes, 3c events).
+def known() -> Map[String, String]
+  sums = ["cost", "rawFinish", "time.firstToken", "time.streamed", "tokens.input", "tokens.output", "tokens.reasoning"]
+  sums = sums + ["tokens.cache.read", "tokens.cache.write"]
+  none_made = "Finn's assistant message has no cost, tokens, raw finish, first token or stream time"
+  entries = [
+    ["info:.capabilities.persistentPty|differs", "Finn has no persistent pty"],
+    ["info:.hostname|opencode", "Finn does not say its host name"],
+    ["info:.paths.tmp|differs", "OpenCode's tmp is its own folder, Finn's the system's"],
+    ["info:.version|differs", "Finn answers its own version"],
+    ["session:.data.model.id|finn", "Finn's session names its model, OpenCode's does not"],
+    ["session:.data.model.providerID|finn", "Finn's session names its model, OpenCode's does not"],
+    ["session:.data.projectID|differs", "Finn makes a prj_ id of the folder, OpenCode takes the git root commit"],
+    ["session:.data.time.busy|opencode", "Finn does not say when the session was busy or idle"],
+    ["session:.data.time.idle|opencode", "Finn does not say when the session was busy or idle"],
+    ["session:.data.title|differs", "Finn's title is the first message, OpenCode asks the model for one"],
+    ["messages:.turns.interrupt.text|differs", "Finn drops the partial text of an interrupted answer"],
+    ["messages:.turns.interrupt.parts|differs", "Finn drops the partial text of an interrupted answer"],
+    ["messages:.turns.interrupt.assistant.time.firstToken|opencode", none_made],
+    ["messages:.turns.interrupt.assistant.time.streamed|opencode", none_made],
+    ["messages:.turns.tool.assistants|differs", "Finn has one assistant message per turn, OpenCode one per step"],
+    ["messages:.turns.tool.tools[].executed|opencode", "Finn's tool part has no executed flag"],
+    ["messages:.turns.tool.tools[].time.ran|opencode", "Finn's tool part has no start and end times"],
+    ["messages:.turns.tool.tools[].time.completed|opencode", "Finn's tool part has no start and end times"],
+    ["messages:.turns.tool.tools[].state.metadata.truncated|opencode", "Finn's tool metadata is a summary"],
+    ["messages:.turns.tool.tools[].state.metadata.summary|finn", "Finn's tool metadata is a summary"],
+    [
+      "messages:.turns.tool.tools[].state.content[].text|differs",
+      "OpenCode's read result has a header and line numbers",
+    ],
+  ]
+
+  found: Map[String, String] = {}
+  for entry in entries
+    found = found.put(entry[0], entry[1])
+  end
+
+  for name in sums
+    found = found.put("one message:.data.#{name}|opencode", none_made)
+    for turn in ["plain", "tool"]
+      found = found.put("messages:.turns.#{turn}.assistant.#{name}|opencode", none_made)
+    end
+  end
+
+  found
+end
+
+def tokens(steps: List[Step]) -> Int
+  for step in steps.select { |s| s.name == "session" }
+    usage = JSON.get(JSON.get(step.body, "data").unwrap_or(JSON.null()), "tokens").unwrap_or(JSON.null())
+    return ["input", "output", "reasoning"].map { |k|
+      JSON.int(JSON.get(usage, k).unwrap_or(JSON.null())).unwrap_or(0)
+    }.sum
+  end
+
+  0
+end
+
+def compare(mine: List[Step], theirs: List[Step], run: Run) -> Result[Void]
+  seen: Map[String, String] = {}
+  for at in (0...mine.size).to_a
+    found = differences(mine[at], theirs[at], run)
+    for key in found.keys
+      seen = seen.put(key, found[key])
+    end
+  end
+
+  expected = known()
+  unknown = seen.keys.sort.select { |key| not expected.has_key?(key) }
+  if not unknown.empty?
+    lines = unknown.map { |key| "step #{key.replace("|", ", field ")}: #{seen[key]}" }
+    return error("smoke-opencode: #{unknown.size} differences:\n#{lines.join("\n")}")
+  end
+
+  # A real model does not always do what makes a difference, so only the fake run knows what must still occur.
+  for key in expected.keys.sort.select { |k| not run.real and not seen.has_key?(k) }
+    return error("smoke-opencode: known difference no longer occurs: #{key} (#{expected[key]})")
+  end
+
+  ok()
+end
+
+# The routes that Finn does not have yet and the OpenCode side of the script uses, which a probe finds still absent.
+def probe_gaps(url: String) -> Result[Void]
+  feed = Oc.open_feed(url, "/api/event", Oc.basic())
+  if feed.ok?
+    Oc.close_feed(feed.unwrap!)
+    return error("smoke-opencode: Finn has GET /api/event now: drop it from the gaps")
+  end
+
+  made = try Oc.call(url, "POST", "/api/session", "{}")
+  if made.status != 404 and made.status != 405
+    return error("smoke-opencode: Finn has POST /api/session now: drop it from the gaps")
+  end
+
+  say("smoke-opencode: gaps, no /api write routes yet (3b-2: Finn's driver uses /v1), no GET /api/event (3c)")
+  ok()
+end
