@@ -206,6 +206,12 @@ def test_the_rate_is_estimated_then_exact() -> Result[Void]
   try Test.eq(Rate.text(Rate.live(later, 3000)), "~100 tok/s")
   # The estimate takes its last second: a slow second after a fast one reads slow, not the average of the call.
   try Test.eq(Rate.text(Rate.live(Rate.streamed(some(later), "x" * 40, 3000), 3000)), "~10 tok/s")
+  # A pause longer than the window starts a new segment: the piece after it shows no rate yet (not one stretched
+  # over the pause), and the second after it is measured from there.
+  paused = Rate.streamed(some(Rate.streamed(some(started), "x" * 400, 1100)), "x" * 40, 11000)
+  try Test.eq(paused.chars, 0)
+  try Test.eq(Rate.live(paused, 11000), none)
+  try Test.eq(Rate.text(Rate.live(Rate.streamed(some(paused), "x" * 400, 12000), 12000)), "~100 tok/s")
   call = Protocol.Usage(input: 1, output: 9000, cache_read: 0, cache_write: 0, context: 1, call_output: some(300))
   try Test.eq(Rate.text(Rate.exact(call.with(output_ms: some(1500)))), "200 tok/s")
   try Test.eq(

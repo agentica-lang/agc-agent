@@ -577,10 +577,25 @@ def usage_of_wire(wire: UsageWire) -> Result[Usage]
     return error("call_answer without call_output", kind: Kinds.KIND_INVALID)
   end
 
-  # Neither phase outlasts the whole output it is part of.
+  # A phase time comes with the whole output time it is part of.
+  if usage.answer_ms.some? and usage.output_ms.none?
+    return error("answer_ms without output_ms", kind: Kinds.KIND_INVALID)
+  end
+
+  if usage.reasoning_ms.some? and usage.output_ms.none?
+    return error("reasoning_ms without output_ms", kind: Kinds.KIND_INVALID)
+  end
+
+  # Neither phase, nor both together, outlasts the whole output it is part of.
   for output_ms in Wire.option_list(usage.output_ms)
     for answer_ms in Wire.option_list(usage.answer_ms)
       return error("answer_ms is over output_ms", kind: Kinds.KIND_INVALID) if answer_ms > output_ms
+
+      for reasoning_ms in Wire.option_list(usage.reasoning_ms)
+        if answer_ms + reasoning_ms > output_ms
+          return error("answer_ms and reasoning_ms are over output_ms", kind: Kinds.KIND_INVALID)
+        end
+      end
     end
 
     for reasoning_ms in Wire.option_list(usage.reasoning_ms)

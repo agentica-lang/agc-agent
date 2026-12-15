@@ -25,10 +25,18 @@ end
 
 ## The call that streams after a piece of `text` at `now_ms`. The points older than the last second fall away,
 ## but the newest of them stays as the start the estimate takes from. A point is kept only when the last one is at
-## least `MIN_POINT_MS` old, so a flood of tiny pieces stays cheap.
+## least `MIN_POINT_MS` old, so a flood of tiny pieces stays cheap. A pause longer than the window since the last
+## counted piece starts a new segment, that piece its first: the estimate never stretches over the pause.
 def streamed(so_far: Optional[Streamed], text: String, now_ms: Int) -> Streamed
   case so_far
     some(s) ->
+      last_ms = s.first_ms
+      for p in s.points
+        last_ms = p.at_ms
+      end
+
+      return Streamed(first_ms: now_ms) if now_ms - last_ms > WINDOW_MS
+
       chars = s.chars + text.length
       cutoff = now_ms - WINDOW_MS
       kept: List[Point] = []

@@ -473,6 +473,9 @@ def test_negative_numbers_are_refused() -> Result[Void]
     ", \"call_reasoning\": 1, \"call_answer\": 4}",
     ", \"output_ms\": 100, \"answer_ms\": 200}",
     ", \"output_ms\": 100, \"reasoning_ms\": 200}",
+    ", \"answer_ms\": 100}",
+    ", \"reasoning_ms\": 100}",
+    ", \"output_ms\": 100, \"answer_ms\": 100, \"reasoning_ms\": 100}",
   ]
     try Test.eq([extra, error_kind(Protocol.decode_event("usage", "#{base}#{extra}"))], [extra, "protocol.invalid"])
   end
