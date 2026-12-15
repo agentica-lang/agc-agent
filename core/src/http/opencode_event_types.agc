@@ -1,0 +1,44 @@
+## The event types that `GET /api/event` accepts in `types` (OpenCode 2.5.1's `EventSubscribeQuery`, which answers a
+## `400` for any other name; `rpc.` and what follows is accepted too). Finn sends only some of them.
+
+import Wire from "opencode_wire"
+
+## Whether `types` names an event type that OpenCode 2.5.1 knows; the first one that is not is the answer's message.
+def unknown(types: List[String]) -> Optional[String]
+  for name in types
+    return some(name) if not name.start_with?("rpc.") and not NAMES.include?(name)
+  end
+
+  none
+end
+
+## The `400` of OpenCode for a `types` value it does not know.
+def refusal(name: String) -> String = Wire.encode_query_error("Expected one of the event types, got #{name.inspect}")
+
+private
+
+NAMES = [
+  "location.shutdown", "models-dev.refreshed", "credential.updated", "credential.switched", "integration.updated",
+  "provider.updated", "model.updated", "agent.updated", "session.created", "session.agent.selected",
+  "session.model.selected", "session.moved", "session.renamed", "session.metadata.updated", "session.permissions",
+  "session.viewed", "session.archived", "session.unarchived", "session.usage.updated", "session.deleted",
+  "session.forked", "session.inbox.delivered", "session.inbox.enqueued", "session.inbox.cancelled",
+  "session.inbox.delivery.changed", "session.execution.started", "session.execution.succeeded",
+  "session.execution.failed", "session.execution.interrupted", "session.instructions.updated", "session.synthetic",
+  "session.skill.activated", "session.shell.started", "session.shell.ended", "session.step.started",
+  "session.step.first-token", "session.step.streamed", "session.step.ended", "session.step.failed",
+  "session.text.started", "session.text.delta", "session.text.ended", "session.reasoning.started",
+  "session.reasoning.delta", "session.reasoning.ended", "session.tool.input.started", "session.tool.input.delta",
+  "session.tool.input.ended", "session.tool.called", "session.tool.durable", "session.tool.progress",
+  "session.tool.success", "session.tool.failed", "session.retry.scheduled", "session.compaction.started",
+  "session.compaction.delta", "session.compaction.ended", "session.compaction.failed", "session.revert.staged",
+  "session.revert.cleared", "session.revert.committed", "filesystem.changed", "reference.updated", "permission.asked",
+  "permission.replied", "plugin.updated", "project.updated", "worktree.updated", "worktree.resolved",
+  "command.updated", "config.updated", "skill.updated", "pty.created", "pty.updated", "pty.exited", "pty.deleted",
+  "persistent-pty.added", "persistent-pty.removed", "persistent-pty.updated", "shell.created", "shell.exited",
+  "shell.deleted", "experimental.job.updated", "form.created", "form.replied", "form.cancelled", "websearch.updated",
+  "experimental.push.updated", "artifact.updated", "env_secret.updated", "session.status", "session.idle",
+  "tui.prompt.append", "tui.command.execute", "tui.toast.show", "tui.session.select", "installation.updated",
+  "installation.update-available", "vcs.branch.updated", "mcp.status.changed", "mcp.resources.changed",
+  "experimental.mcp.event",
+]

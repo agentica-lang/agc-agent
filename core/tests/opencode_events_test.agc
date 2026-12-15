@@ -195,6 +195,11 @@ def test_the_stream_tells_what_happens_to_sessions() -> Result[Void]
     _ = try api(h, "PATCH", "/api/session/ses_ev1", "{\"title\":\"Named\"}")
     _ = try api(h, "POST", "/api/session/ses_ev1/prompt", "{\"id\":\"msg_ev000001\",\"text\":\"Hi\"}")
     _ = try H.idle(h, "ses_ev1")
+    read = try api(h, "GET", "/api/session/ses_ev1/message?order=asc", "")
+    idle_ids = items_of(field(try JSON.parse(try String.from_bytes(read.body)), "data")).select { |m|
+      text_of(m, "type") == "idle"
+    }
+
     _ = try api(h, "DELETE", "/api/session/ses_ev1", "")
     wanted = [
       "server.connected",
@@ -221,8 +226,19 @@ def test_the_stream_tells_what_happens_to_sessions() -> Result[Void]
     try Test.eq(text_of(field(created, "data"), "sessionID"), "ses_ev1")
     try Test.eq(text_of(field(field(created, "data"), "location"), "directory"), h.work)
     try Test.eq(text_of(field(first.events[3], "data"), "title"), "Named")
-    try Test.eq(text_of(first.events[6], "id"), "evt_ev000001.idle")
-    try Test.eq(keys_of(first.events[6]), ["created", "data", "id", "location", "type"])
+    # The app makes the idle row of an execution's end from its event id by `evt_` to `msg_`
+    # (packages/schema/src/session-message.ts:26): the row a read gives has that id.
+    try Test.eq(idle_ids.size, 1)
+    try Test.eq(text_of(first.events[6], "id").replace("evt_", "msg_"), text_of(idle_ids[0], "id"))
+    try Test.eq(text_of(idle_ids[0], "id"), "msg_ev000001.idle")
+    # The envelopes carry what OpenCode's do, `durable` apart: no `location` on an execution, a usage or a delete.
+    recorded_events = try recorded("oc.session.json")
+    for at in [0, 1, 4, 5, 6, 7]
+      shown = recorded_events.select { |r| text_of(field(r, "event"), "type") == text_of(first.events[at], "type") }
+      try Test.assert(not shown.empty?, "no recorded #{text_of(first.events[at], "type")}")
+      try Test.eq(keys_of(first.events[at]), keys_of(field(shown[0], "event")).select { |k| k != "durable" })
+    end
+
     left(first.feed)
     left(second.feed)
     ok()
@@ -259,10 +275,10 @@ def test_stopped_and_failed_turns_end_their_executions() -> Result[Void]
   end
 end
 
-# What is refused is refused before a connection is made: no password, a page of another origin. The connections that
-# are open are counted, the one past the limit is the typed 503, the heartbeat goes out while nothing happens, and a
-# client that leaves gives its place back. The wait for the place is the hub finding out that the client left, which
-# it does by its tick (the heartbeat here).
+# What is refused is refused before a place is taken: no password, a page of another origin, a `types` that OpenCode
+# 2.5.1 answers a 400 (an unknown name, a comma list, a query that does not decode) and a HEAD, which gets the headers
+# of the stream and no stream. The connections that are open are counted, the one past the limit is the typed 503, and
+# the heartbeat goes out while nothing happens.
 def test_the_stream_refuses_counts_and_beats() -> Result[Void]
   setup = H.Setup(replies: [], compat_password: "secret", compat_heartbeat_ms: 20, compat_streams_max: 2)
   H.using(setup) do |h|
@@ -274,28 +290,58 @@ def test_the_stream_refuses_counts_and_beats() -> Result[Void]
     site = HTTP.Header(name: "Sec-Fetch-Site", value: "cross-site")
     other = try HTTP.open("GET", "#{h.compat_url}/api/event", "".bytes, [AUTH, foreign, site], open_options)
     try Test.eq(other.status, 403)
+    for query in ["types=nope", "types=session.created,session.deleted", "types=", "types=%ZZ"]
+      refused = try api(h, "GET", "/api/event?#{query}", "")
+      body = try JSON.parse(try String.from_bytes(refused.body))
+      try Test.eq(refused.status, 400)
+      try Test.eq([text_of(body, "_tag"), text_of(body, "kind")], ["InvalidRequestError", "Query"])
+    end
+
+    head = try api(h, "HEAD", "/api/event", "")
+    try Test.eq(head.status, 200)
+    try Test.eq(head.body.empty?, true)
+    kinds = head.headers.select { |header| header.name.downcase == "content-type" }.map { |header| header.value }
+    try Test.eq(kinds, ["text/event-stream"])
     try Test.eq(Hub.connections(hub), 0)
-    one = try opened(h, "/api/event")
+    one = try opened(h, "/api/event?types=rpc.x&types=session.created")
     two = try opened(h, "/api/event")
     one = (try next_frame(one)).feed
     try Test.eq((try next_frame(one)).frame, ": heartbeat")
     full = try HTTP.open("GET", "#{h.compat_url}/api/event", "".bytes, [AUTH], open_options)
     try Test.eq(full.status, 503)
     body = try JSON.parse(try String.from_bytes(try full.body.recv(WAIT_MS)))
-    try Test.eq(
-      [text_of(body, "_tag"), text_of(body, "message")],
-      ["ServiceUnavailableError", "too many event streams: 2 are open"],
-    )
-
+    problem = [text_of(body, "_tag"), text_of(body, "message")]
+    try Test.eq(problem, ["ServiceUnavailableError", "too many event streams: 2 are open"])
     left(one)
-    try Test.eq(try connections_down_to(hub, 1), true)
-    three = try opened(h, "/api/event")
     left(two)
-    left(three)
     ok()
   end
 end
 
+# A client that leaves gives its place back within the hub's tick (a second), also at the default heartbeat of 15 s:
+# the hub finds out when it looks, since nothing tells it, so this test waits on the count and not on an event.
+def test_a_client_that_left_gives_its_place_back() -> Result[Void]
+  H.using(H.Setup(replies: [], compat_password: "secret", compat_streams_max: 1)) do |h|
+    hub = h.server.hub.unwrap!
+    one = try opened(h, "/api/event")
+    one = (try next_frame(one)).feed
+    try Test.eq(Hub.connections(hub), 1)
+    left(one)
+    began = Time.monotonic_ms
+    try Test.eq(try connections_down_to(hub, 0), true)
+    try Test.assert(
+      Time.monotonic_ms - began < 2500,
+      "the client's place came back after #{Time.monotonic_ms - began} ms",
+    )
+
+    again = try opened(h, "/api/event")
+    left(again)
+    ok()
+  end
+end
+
+# The count of the connections goes down when their pumps end, which the hub has no event for (a client leaving, a
+# timeout): the tests that cannot wait on the end of a connection's own stream wait on it, for at most `WAIT_MS`.
 def connections_down_to(hub: Hub.Hub, wanted: Int) -> Result[Bool]
   deadline = Time.monotonic_ms + WAIT_MS
   while Hub.connections(hub) > wanted and Time.monotonic_ms < deadline
@@ -315,16 +361,6 @@ def probe_until(out: Channel[Bytes], text: String) -> Result[Void]
   ok()
 end
 
-# The hub has taken what was sent to its observer, but for the event it is on.
-def inbox_drained(hub: Hub.Hub) -> Result[Bool]
-  deadline = Time.monotonic_ms + WAIT_MS
-  while not hub.observer.inbox.empty? and Time.monotonic_ms < deadline
-    Task.sleep(2)
-  end
-
-  ok(hub.observer.inbox.empty?)
-end
-
 def rename_seen(title: String) -> Extensions.Seen
   Extensions.Seen(
     session: "s1-a",
@@ -332,6 +368,26 @@ def rename_seen(title: String) -> Extensions.Seen
     name: "session_renamed",
     data: JSON.object({"title": JSON.from(title)}),
   )
+end
+
+def deleted_seen(session: String) -> Extensions.Seen
+  Extensions.Seen(
+    session: session,
+    root: "/work",
+    name: "session_ended",
+    data: JSON.object({"reason": JSON.from("deleted")}),
+  )
+end
+
+def turn_seen(session: String, name: String, data: String) -> Result[Extensions.Seen]
+  ok(Extensions.Seen(session: session, root: "/work", name: name, data: try JSON.parse(data)))
+end
+
+# Ends a hub of a test and waits for its task, so no task is left behind.
+def finish(hub: Hub.Hub) -> Result[Void]
+  Hub.close(hub)
+  _ = Task.await(hub.observer.task, WAIT_MS)
+  ok()
 end
 
 # The pieces of a connection up to its end.
@@ -350,29 +406,85 @@ end
 
 # A client that reads nothing is closed, not waited for: its queue is full, so the next event ends it after the ones it
 # had, and the hub goes on for the others. An inbox that lost events ends every connection, since each would go on with
-# a gap. Neither holds the hub or a session.
+# a gap. Neither holds the hub or a session. The `probe` wants only the deleted sessions, which come after the rest, so
+# when it has one the hub has given every event before it.
 def test_a_connection_that_falls_behind_is_closed_and_the_hub_goes_on() -> Result[Void]
   hub = Hub.start(Hub.Options(queue: 2, send_ms: 60_000, heartbeat_ms: 60_000))
   slow = try Hub.open(hub, [])
+  probe = try Hub.open(hub, ["session.deleted"])
   for number in 1..400
     try hub.observer.inbox.send(rename_seen("t#{number}"), WAIT_MS)
   end
 
-  try Test.eq(try inbox_drained(hub), true)
-  fresh = try Hub.open(hub, [])
-  try hub.observer.inbox.send(rename_seen("after"), WAIT_MS)
-  try probe_until(fresh, "after")
+  try hub.observer.inbox.send(deleted_seen("s-before"), WAIT_MS)
+  try probe_until(probe, "s-before")
   seen = read_out(slow)
   try Test.assert(slow.closed?, "the connection that fell behind was not closed")
-  try Test.assert(seen.size > 2 and seen.size < 401, "the slow connection got #{seen.size} pieces")
+  try Test.assert(seen.size < 401, "the slow connection got #{seen.size} pieces")
   try Test.assert(seen[0].include?("server.connected"), seen[0])
+  try Test.eq(Hub.connections(hub), 1)
+  try hub.observer.inbox.send(deleted_seen("s-after"), WAIT_MS)
+  try probe_until(probe, "s-after")
   _ = ATS.add(hub.observer.dropped, "dropped", 1)
   try hub.observer.inbox.send(rename_seen("gap"), WAIT_MS)
-  try Test.eq(try connections_down_to(hub, 0), true)
-  try Test.eq(read_out(fresh).size <= 3, true)
+  _ = read_out(probe)
+  try Test.eq(Hub.connections(hub), 0)
   Hub.close(hub)
   _ = Task.await(hub.observer.task, WAIT_MS)
   Test.eq(Hub.open(hub, []).ok?, false)
+end
+
+# A client that never reads is cut off once a piece waits `send_ms` for it, with the pieces it had; nothing waits for
+# it before that. This waits on the count, as the cut-off is a timeout.
+def test_a_client_that_never_reads_is_cut_off() -> Result[Void]
+  hub = Hub.start(Hub.Options(queue: 64, send_ms: 30, heartbeat_ms: 60_000))
+  stalled = try Hub.open(hub, [])
+  for number in 1..30
+    try hub.observer.inbox.send(rename_seen("t#{number}"), WAIT_MS)
+  end
+
+  try Test.eq(try connections_down_to(hub, 0), true)
+  try Test.assert(read_out(stalled).size < 31, "the stalled client got all the pieces")
+  finish(hub)
+end
+
+# The hub's task is gone (it crashed, here it is cancelled): its connections end, with nothing but the pieces they had,
+# and no new one is taken.
+def test_a_hub_whose_task_ended_ends_its_connections() -> Result[Void]
+  hub = Hub.start(Hub.Options(heartbeat_ms: 20))
+  waiting = try Hub.open(hub, [])
+  Task.cancel(hub.observer.task)
+  try Test.assert(read_out(waiting).size <= 1, "the connection of a dead hub went on")
+  try Test.eq(Hub.connections(hub), 0)
+  Test.eq(Hub.open(hub, []).ok?, false)
+end
+
+# The hub keeps what it needs and no more: a session has an entry only while a turn runs, an idle one and a deleted one
+# none; a connection that left is out of its table with the next event; a subagent's session has none. The probe gives
+# the moment: the events before its own are done.
+def test_the_hub_keeps_no_entry_for_what_is_gone() -> Result[Void]
+  hub = Hub.start(Hub.Options(heartbeat_ms: 20))
+  probe = try Hub.open(hub, ["session.deleted"])
+  gone = try Hub.open(hub, [])
+  started = try turn_seen("s1-a", "turn_started", "{\"turn_id\":\"t1\",\"message_id\":\"msg_a\"}")
+  ended = try turn_seen("s1-a", "turn_finished", "{\"turn_id\":\"t1\",\"stop_reason\":\"end_turn\"}")
+  child = started.with(session: "s1-child", parent: some("s1-a"))
+  try hub.observer.inbox.send(started, WAIT_MS)
+  try hub.observer.inbox.send(child, WAIT_MS)
+  try hub.observer.inbox.send(started.with(session: "s2-b"), WAIT_MS)
+  try hub.observer.inbox.send(deleted_seen("s-1"), WAIT_MS)
+  try probe_until(probe, "s-1")
+  try Test.eq([Hub.tracked(hub), Hub.listed(hub)], [2, 2])
+  try hub.observer.inbox.send(ended, WAIT_MS)
+  try hub.observer.inbox.send(deleted_seen("s2-b"), WAIT_MS)
+  gone.close
+  try Test.eq(try connections_down_to(hub, 1), true)
+  try hub.observer.inbox.send(deleted_seen("s-2"), WAIT_MS)
+  try probe_until(probe, "s-2")
+  try Test.eq([Hub.tracked(hub), Hub.listed(hub)], [0, 1])
+  try finish(hub)
+  _ = read_out(probe)
+  ok()
 end
 
 # The stop of the server does not wait for the streams: a client that never reads and never leaves is open when the

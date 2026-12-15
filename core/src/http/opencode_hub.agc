@@ -18,8 +18,9 @@ KIND_BUSY = "compat.too_many_streams"
 struct Options
   ## How long a connection may be silent before a comment goes out (the app drops a stream silent for 45 s).
   heartbeat_ms: Int = 15_000
-  ## The events a connection may be behind by.
-  queue: Int = 256
+  ## The frames a connection may be behind by. A stalled client holds at most this many (a delta frame is some 300
+  ## bytes, so about 1.2 MB) until the next event closes it, and `streams_max` of them bound the whole.
+  queue: Int = 4096
   ## The connections at once.
   streams_max: Int = 64
   ## How long a client may take to read a piece before it is cut off.
@@ -58,7 +59,8 @@ def start(options: Options) -> Hub
 end
 
 ## A new connection: the output of its stream, which starts with `server.connected`, or why it is refused (the hub
-## has stopped, or `streams_max` are open).
+## has stopped or its task is gone: `KIND_STOPPING`; `streams_max` are open, or the hub is too busy to take another:
+## `KIND_BUSY`).
 def open(hub: Hub, types: List[String]) -> Result[Channel[Bytes]]
   return error("the server is stopping", kind: KIND_STOPPING) if stopped?(hub)
 
@@ -74,7 +76,9 @@ def open(hub: Hub, types: List[String]) -> Result[Channel[Bytes]]
   _ = queue.send(connected(), 0)
   if not hub.joins.send(Join.Arrive(id, types, queue), 0).ok?
     _ = hub.counts.add(OPEN, -1)
-    return error("the server is stopping", kind: KIND_STOPPING)
+    return error("the server is stopping", kind: KIND_STOPPING) if stopped?(hub)
+
+    return error("the event hub is busy, try again", kind: KIND_BUSY)
   end
 
   Task.spawn(-> { pump(hub, id, queue, out) })
@@ -83,6 +87,12 @@ end
 
 ## The connections open now.
 def connections(hub: Hub) -> Int = hub.counts.add(OPEN, 0)
+
+## What the hub's task keeps, as of its last event: the sessions with a turn or a failure in hand, and the connections
+## in its table (the ones that left are taken out at its next event).
+def tracked(hub: Hub) -> Int = hub.counts.add(TRACKS, 0)
+
+def listed(hub: Hub) -> Int = hub.counts.add(LISTED, 0)
 
 ## Ends every connection and refuses the next: what the stop of the server does before it waits for its listener.
 def close(hub: Hub) -> Void
@@ -94,6 +104,8 @@ private
 
 OPEN = "open"
 STOPPED = "stopped"
+TRACKS = "tracks"
+LISTED = "listed"
 ## The pieces that wait for the socket of a connection.
 OUT_PIECES = 8
 
@@ -103,7 +115,20 @@ struct Conn
   queue: Channel[Bytes]
 end
 
-def stopped?(hub: Hub) -> Bool = hub.counts.add(STOPPED, 0) > 0
+# The hub is done once it was closed or its task ended, which a crash does too: no connection is kept for a task that
+# no longer gives it anything.
+def stopped?(hub: Hub) -> Bool = hub.counts.add(STOPPED, 0) > 0 or not hub.observer.task.alive?
+
+# A session's track stays only while it has a turn or a failure in hand: an idle session is the empty track, so
+# it takes
+# no entry. The tracks survive an overflow of the inbox: a turn that was running keeps its anchor, so its end is still
+# named as the read names its idle row; only a turn whose end was among the lost events keeps a stale entry, which its
+# session's next turn or its delete replaces.
+def kept(tracks: Map[String, Events.Track], session: String, track: Events.Track) -> Map[String, Events.Track]
+  return tracks.delete(session) if track.anchor.none? and track.failure.none?
+
+  tracks.put(session, track)
+end
 
 # One event after the other: the translation of each session and the table of connections are state that only this
 # task touches. The connections that came or went are read before each event, so a connection that was told it is open
@@ -124,18 +149,15 @@ def run(
       Logger.warning("the OpenCode event hub fell behind: its connections are closed so the clients read again")
       close_all(conns)
       conns = {}
-      tracks = {}
     end
 
     case inbox.recv(TICK_MS)
       ok(seen) ->
         conns = arrivals(conns, joins)
         stepped = Events.step(tracks.get(seen.session).unwrap_or(Events.Track()), seen, options.version)
-        tracks = tracks.put(seen.session, stepped.track)
-        if seen.name == "session_ended"
-          tracks = tracks.delete(seen.session)
-        end
-
+        tracks = kept(tracks, seen.session, stepped.track)
+        ATS.put(counts, TRACKS, tracks.size)
+        ATS.put(counts, LISTED, conns.size)
         for frame in stepped.frames
           serial = serial + 1
           conns = give(conns, frame, serial)
@@ -170,17 +192,18 @@ end
 # The frame to the connections that want it; one whose queue is full is closed (and forgotten): its client reads again.
 def give(conns: Map[String, Conn], frame: Events.Frame, serial: Int) -> Map[String, Conn]
   bytes = "data: #{envelope(frame, serial)}\n\n".bytes
-  kept = conns
+  table = conns
   for id in conns.keys
-    conn = conns.get(id).unwrap_or(Conn(types: [], queue: Channel.new(1)))
-    wanted = conn.types.empty? or conn.types.include?(frame.type)
-    if wanted and not conn.queue.send(bytes, 0).ok?
-      conn.queue.close
-      kept = kept.delete(id)
+    for conn in option_list(conns.get(id))
+      wanted = conn.types.empty? or conn.types.include?(frame.type)
+      if wanted and not conn.queue.send(bytes, 0).ok?
+        conn.queue.close
+        table = table.delete(id)
+      end
     end
   end
 
-  kept
+  table
 end
 
 def envelope(frame: Events.Frame, serial: Int) -> String
@@ -191,7 +214,12 @@ def envelope(frame: Events.Frame, serial: Int) -> String
   end
 
   head = "{\"id\":#{Wire.quoted(id)},\"created\":#{now},\"type\":#{Wire.quoted(frame.type)}"
-  "#{head},\"location\":{\"directory\":#{Wire.quoted(frame.directory)}},\"data\":#{frame.data}}"
+  where = ""
+  if not frame.directory.empty?
+    where = ",\"location\":{\"directory\":#{Wire.quoted(frame.directory)}}"
+  end
+
+  "#{head}#{where},\"data\":#{frame.data}}"
 end
 
 def connected() -> Bytes
@@ -203,12 +231,14 @@ def connected() -> Bytes
 end
 
 # The task of a connection: it moves frames from the queue to the socket's channel, says it is there while nothing
-# happens, and ends when its client left (the server closes `out`), could not keep up, or the hub closed the queue.
+# happens, and ends when its client left (the server closes `out`), could not take a piece in `send_ms`, the hub
+# closed the queue, or the hub's task is gone. It frees the slot before it closes `out`, so a reader that sees `out`
+# end sees the slot free.
 def pump(hub: Hub, id: String, queue: Channel[Bytes], out: Channel[Bytes]) -> Void
   wait = [hub.options.heartbeat_ms, TICK_MS].min.unwrap!
   last = Time.monotonic_ms
   alive = true
-  while alive and not out.closed?
+  while alive and not out.closed? and hub.observer.task.alive?
     case queue.recv(wait)
       ok(bytes) ->
         alive = out.send(bytes, hub.options.send_ms).ok?
@@ -225,9 +255,9 @@ def pump(hub: Hub, id: String, queue: Channel[Bytes], out: Channel[Bytes]) -> Vo
   end
 
   queue.close
-  out.close
   _ = hub.joins.send(Join.Leave(id), 0)
   _ = hub.counts.add(OPEN, -1)
+  out.close
 end
 
 def close_all(conns: Map[String, Conn]) -> Void

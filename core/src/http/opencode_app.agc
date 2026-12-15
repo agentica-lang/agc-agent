@@ -9,6 +9,7 @@ import HTTP from "std/http"
 import Bond from "pkg/bond/bond"
 import Protocol from "pkg/protocol/protocol"
 import Cli from "../config/cli"
+import EventTypes from "opencode_event_types"
 import Hub from "opencode_hub"
 import Config from "../config/config"
 import Sessions from "../session/session"
@@ -67,23 +68,32 @@ def app(
 end
 
 ## `GET /api/event`: the stream of the hub, which starts with `server.connected`. The password and the origin were
-## checked before this runs, so nothing is made for a request that is refused.
+## checked before this runs, so nothing is made for a request that is refused; the query is too, before a place is
+## taken. A `HEAD` gets the headers of the stream and no stream (OpenCode answers it so), and a `types` value that is
+## not an event type of OpenCode 2.5.1, or a query that does not decode, is its `400`.
 def event_stream(hub: Hub.Hub, conn: Bond.Conn) -> Result[Bond.Conn]
-  types: List[String] = []
-  case Bond.query_all(conn, "types")
-    ok(values) -> types = values
-    error(_) -> nil
+  types = Bond.query_all(conn, "types")
+  return ok(json(conn, 400, Wire.encode_query_error("the query string is not valid"))) if not types.ok?
+
+  case EventTypes.unknown(types.unwrap!)
+    some(name) -> return ok(json(conn, 400, EventTypes.refusal(name)))
+    none -> nil
   end
 
-  case Hub.open(hub, types)
-    ok(out) ->
-      streamed = Bond.sse(conn, out)
-      streamed = Bond.header(streamed, "cache-control", "no-cache, no-transform")
-      streamed = Bond.header(streamed, "x-accel-buffering", "no")
-      ok(Bond.header(streamed, "x-content-type-options", "nosniff"))
+  if conn.method == "HEAD"
+    return ok(stream_headers(Bond.header(Bond.text(conn, 200, ""), "content-type", "text/event-stream")))
+  end
 
+  case Hub.open(hub, types.unwrap!)
+    ok(out) -> ok(stream_headers(Bond.sse(conn, out)))
     error(e) -> ok(json(conn, 503, Wire.encode_error("ServiceUnavailableError", e.message)))
   end
+end
+
+def stream_headers(conn: Bond.Conn) -> Bond.Conn
+  headed = Bond.header(conn, "cache-control", "no-cache, no-transform")
+  headed = Bond.header(headed, "x-accel-buffering", "no")
+  Bond.header(headed, "x-content-type-options", "nosniff")
 end
 
 ## The phase 2 reads over Finn's sessions: the session list, active, one and its messages (one by id, and the

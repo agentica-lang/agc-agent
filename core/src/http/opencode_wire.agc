@@ -38,6 +38,11 @@ def encode_payload_error(message: String) -> String
   "{\"_tag\":\"InvalidRequestError\",\"message\":#{quoted(message)},\"kind\":\"Payload\"}"
 end
 
+## `InvalidRequestError` for a query that does not decode: OpenCode's `kind: "Query"`.
+def encode_query_error(message: String) -> String
+  "{\"_tag\":\"InvalidRequestError\",\"message\":#{quoted(message)},\"kind\":\"Query\"}"
+end
+
 ## `ConflictError`: `resource` is the id that is already used.
 def encode_conflict(message: String, resource: String) -> String
   "{\"_tag\":\"ConflictError\",\"message\":#{quoted(message)},\"resource\":#{quoted(resource)}}"

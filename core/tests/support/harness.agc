@@ -153,7 +153,7 @@ struct Setup
   compat_cors: List[String] = []
   ## The compat event stream: the heartbeat, the frames a connection may be behind by, the connections at once.
   compat_heartbeat_ms: Int = 15_000
-  compat_queue: Int = 256
+  compat_queue: Int = 4096
   compat_streams_max: Int = 64
   ## How long a turn waits for a catalog that still loads.
   catalog_wait_ms: Int = 1500

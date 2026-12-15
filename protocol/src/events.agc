@@ -64,7 +64,7 @@ end
 ## (the user message is in it at the start, the answer, if any, at the end); none in an event of an older server. A
 ## client that reads the session again after a `resync` prints the history from there. `source` is who sent the
 ## message when the user did not (see `MessageQueued`). `message_id` is the id of the user message that began the
-## turn, none when it has none (a wake, or an event of an older server).
+## turn (a wake's too: the server gives it one); none only in an event of an older server.
 struct TurnStarted
   turn_id: String
   history_size: Optional[Int] = none

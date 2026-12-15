@@ -19,7 +19,8 @@ struct Track
 end
 
 ## One event of the stream before its envelope: `id` is the event's own when the reads need it to be (the idle row of a
-## turn), else "" and the hub makes one; `data` is the JSON of its `data`.
+## turn), else "" and the hub makes one; `directory` is the event's `location`, "" for the events that OpenCode sends
+## without one (the executions, the usage and a delete: the app reads none there); `data` is the JSON of its `data`.
 struct Frame
   type: String
   id: String = ""
@@ -71,7 +72,7 @@ def deleted(seen: Extensions.Seen, oc_id: String) -> List[Frame]
   reason = JSON.string(JSON.get(seen.data, "reason").unwrap_or(JSON.null())).unwrap_or("")
   return [] if reason != "deleted"
 
-  [Frame(type: "session.deleted", directory: seen.root, data: "{\"sessionID\":#{Wire.quoted(oc_id)}}")]
+  [Frame(type: "session.deleted", directory: "", data: "{\"sessionID\":#{Wire.quoted(oc_id)}}")]
 end
 
 def renamed(seen: Extensions.Seen, oc_id: String) -> List[Frame]
@@ -87,7 +88,7 @@ def turn_step(track: Track, seen: Extensions.Seen, oc_id: String) -> Stepped
   case decoded.unwrap!
     Protocol.Event.TurnStarted(started) ->
       begun = Track(anchor: started.message_id, failure: none)
-      Stepped(track: begun, frames: [session_frame("session.execution.started", seen.root, oc_id, "")])
+      Stepped(track: begun, frames: [session_frame("session.execution.started", oc_id, "")])
 
     Protocol.Event.Error(failure) -> Stepped(track: track.with(failure: some(failure)), frames: [])
     Protocol.Event.Usage(usage) -> Stepped(track: track, frames: usage_frames(seen, oc_id, usage))
@@ -97,8 +98,8 @@ def turn_step(track: Track, seen: Extensions.Seen, oc_id: String) -> Stepped
   end
 end
 
-def session_frame(type: String, root: String, oc_id: String, more: String) -> Frame
-  Frame(type: type, directory: root, data: "{\"sessionID\":#{Wire.quoted(oc_id)}#{more}}")
+def session_frame(type: String, oc_id: String, more: String) -> Frame
+  Frame(type: type, directory: "", data: "{\"sessionID\":#{Wire.quoted(oc_id)}#{more}}")
 end
 
 # The session's tokens and cost as the app keeps them: the last call's input and caches, the sum of the output.
@@ -108,7 +109,7 @@ def usage_frames(seen: Extensions.Seen, oc_id: String, usage: Protocol.Usage) ->
   tokens = "{\"input\":#{usage.input},\"output\":#{usage.output},\"reasoning\":0"
   tokens = "#{tokens},\"cache\":{\"read\":#{usage.cache_read},\"write\":#{usage.cache_write}}}"
   more = ",\"cost\":#{usage.session_cost.unwrap_or(0.0)},\"tokens\":#{tokens}"
-  [session_frame("session.usage.updated", seen.root, oc_id, more)]
+  [session_frame("session.usage.updated", oc_id, more)]
 end
 
 def finished_frames(track: Track, seen: Extensions.Seen, oc_id: String, finished: Protocol.TurnFinished) -> List[Frame]
@@ -117,10 +118,10 @@ def finished_frames(track: Track, seen: Extensions.Seen, oc_id: String, finished
     id = idle_event_id(anchor)
   end
 
-  frame = session_frame("session.execution.succeeded", seen.root, oc_id, "")
+  frame = session_frame("session.execution.succeeded", oc_id, "")
   case finished.stop_reason
     Protocol.StopReason.Cancelled ->
-      frame = session_frame("session.execution.interrupted", seen.root, oc_id, ",\"reason\":\"user\"")
+      frame = session_frame("session.execution.interrupted", oc_id, ",\"reason\":\"user\"")
     Protocol.StopReason.LoopGuard -> frame = failed_frame(track, seen, oc_id, "the loop guard ended the turn")
     Protocol.StopReason.Other(name) if name == "error" -> frame = failed_frame(track, seen, oc_id, "the turn failed")
     _ -> nil
@@ -138,7 +139,7 @@ def failed_frame(track: Track, seen: Extensions.Seen, oc_id: String, fallback: S
   end
 
   problem = "{\"type\":#{Wire.quoted(kind)},\"message\":#{Wire.quoted(message)}}"
-  session_frame("session.execution.failed", seen.root, oc_id, ",\"error\":#{problem}")
+  session_frame("session.execution.failed", oc_id, ",\"error\":#{problem}")
 end
 
 def option_list[T](value: Optional[T]) -> List[T]
