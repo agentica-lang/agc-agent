@@ -308,8 +308,10 @@ def test_a_message_sent_during_a_turn_is_read_before_the_next_model_call() -> Re
       turn_id: accepted.turn_id,
       text: "Also say hi.",
       message_id: some(message_id),
+      id: accepted.id,
     )
 
+    try Test.assert(accepted.id.some?, "the 202 has the message's id")
     try Test.eq(a.seen.select { |s| s.event == Protocol.Event.MessageDelivered(delivered) }.size, 1)
     second = try H.request_messages(h, 2)
     try Test.eq(JSON.get(second.last, "role"), ok(JSON.from("user")))

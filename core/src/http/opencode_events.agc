@@ -9,10 +9,20 @@ import Translate from "opencode_sessions"
 import Wire from "opencode_wire"
 
 ## The names the hub asks the sessions for.
-NAMES = ["session_started", "session_ended", "session_renamed", "turn_started", "turn_finished", "usage", "error"]
+NAMES = [
+  "session_started",
+  "session_ended",
+  "session_renamed",
+  "turn_started",
+  "message_delivered",
+  "turn_finished",
+  "usage",
+  "error",
+]
 
-## What a session's translation remembers: the user message that began the running turn (its idle row is named from
-## it, as the reads name it) and the error that the turn met.
+## What a session's translation remembers: the user message that the running turn's idle row hangs on (the last one
+## the turn read, as the reads name it: the one that began it, then each that it delivered) and the error that the turn
+## met. `anchor` is the message's id as the app knows it.
 struct Track
   anchor: Optional[String] = none
   failure: Optional[Protocol.Failure] = none
@@ -49,11 +59,7 @@ end
 
 ## The OpenCode id of the event of a frame as the reads name an idle row (`<message>.idle`), so that the row the app
 ## makes from an event is the one a read gives.
-def idle_event_id(anchor: String) -> String
-  return "" if not anchor.start_with?(Translate.MSG_PREFIX)
-
-  "evt_#{anchor.slice(4, anchor.length - 4)}.idle"
-end
+def idle_event_id(anchor: String) -> String = "evt_#{anchor.slice(4, anchor.length - 4)}.idle"
 
 private
 
@@ -87,8 +93,16 @@ def turn_step(track: Track, seen: Extensions.Seen, oc_id: String) -> Stepped
 
   case decoded.unwrap!
     Protocol.Event.TurnStarted(started) ->
-      begun = Track(anchor: started.message_id, failure: none)
+      begun = Track(anchor: started.message_id.map { |own| Translate.app_message_id(own) }, failure: none)
       Stepped(track: begun, frames: [session_frame("session.execution.started", oc_id, "")])
+
+    Protocol.Event.MessageDelivered(delivered) ->
+      anchor = track.anchor
+      for own in option_list(delivered.id)
+        anchor = some(Translate.app_message_id(own))
+      end
+
+      Stepped(track: track.with(anchor: anchor), frames: [])
 
     Protocol.Event.Error(failure) -> Stepped(track: track.with(failure: some(failure)), frames: [])
     Protocol.Event.Usage(usage) -> Stepped(track: track, frames: usage_frames(seen, oc_id, usage))

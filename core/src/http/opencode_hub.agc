@@ -119,11 +119,10 @@ end
 # no longer gives it anything.
 def stopped?(hub: Hub) -> Bool = hub.counts.add(STOPPED, 0) > 0 or not hub.observer.task.alive?
 
-# A session's track stays only while it has a turn or a failure in hand: an idle session is the empty track, so
-# it takes
-# no entry. The tracks survive an overflow of the inbox: a turn that was running keeps its anchor, so its end is still
-# named as the read names its idle row; only a turn whose end was among the lost events keeps a stale entry, which its
-# session's next turn or its delete replaces.
+# A session's track stays only while it has a turn or a failure in hand: an idle session is the empty track, so it
+# takes no entry. The tracks survive an overflow of the inbox: a turn that was running keeps its anchor, so its end is
+# still named as the read names its idle row; only a turn whose end was among the lost events keeps a stale entry,
+# which its session's next turn or its delete replaces (a failure outside a turn stays so until the next turn).
 def kept(tracks: Map[String, Events.Track], session: String, track: Events.Track) -> Map[String, Events.Track]
   return tracks.delete(session) if track.anchor.none? and track.failure.none?
 
@@ -190,13 +189,18 @@ def arrivals(conns: Map[String, Conn], joins: Channel[Join]) -> Map[String, Conn
 end
 
 # The frame to the connections that want it; one whose queue is full is closed (and forgotten): its client reads again.
+# One whose queue is closed already is forgotten too.
 def give(conns: Map[String, Conn], frame: Events.Frame, serial: Int) -> Map[String, Conn]
   bytes = "data: #{envelope(frame, serial)}\n\n".bytes
   table = conns
   for id in conns.keys
     for conn in option_list(conns.get(id))
       wanted = conn.types.empty? or conn.types.include?(frame.type)
-      if wanted and not conn.queue.send(bytes, 0).ok?
+      if conn.queue.closed?
+        # Its pump ended and its `Leave` was lost (the joiner queue was full): a filter that never matches would
+        # keep it.
+        table = table.delete(id)
+      elsif wanted and not conn.queue.send(bytes, 0).ok?
         conn.queue.close
         table = table.delete(id)
       end
