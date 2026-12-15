@@ -123,6 +123,13 @@ A package is added by the phase that needs it, never as an empty folder.
   same credentials and rules as `smoke-anthropic`.
 - After a change of a package's dependencies: `agentica update` in that
   package's folder, and commit its `agentica.lock`.
+- `make smoke-opencode`: the same few turns on a real OpenCode 2.5.1 (`OPENCODE_BIN`, `opencode` by default; skipped when
+  missing, refused when it is another version) and on Finn's compat listener, each in its own folders, read back through
+  `/api` and compared by `core/live/opencode_test.agc`: on a fake model (free, field by field) and, with
+  `FIREWORKS_API_KEY` (the key reaches both servers by environment only), on `FIREWORKS_MODEL` (here
+  `accounts/fireworks/models/glm-5p3-flash` by default) by shape, never text. A difference that the test does not
+  list fails, and so does a listed one that no longer occurs. It costs money with the real model: only with the
+  owner's yes, never in CI (it is refused there).
 - `make docs`: builds the user guide into `docs/public` (Hugo 0.167 or later,
   Dart Sass, Node; `git submodule update --init docs/themes/docs-theme` first);
   a Hugo warning, such as a link to no page, fails it. CI runs it in the `docs`

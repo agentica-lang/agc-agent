@@ -40,13 +40,13 @@ LLAMA_MODEL ?= $(CURDIR)/.tools/models/qwen2.5-0.5b-instruct-q4_k_m.gguf
 # The model of `live-fireworks`.
 FIREWORKS_MODEL ?= accounts/fireworks/models/deepseek-v4p1-flash-1017
 
-# $(call tests,PACKAGE,FOLDER[,JOBS]): runs the .agc tests of FOLDER, JOBS files at a time (one for the tests that share
-# a real server or cost money); a run that passes no test fails, so tests that are no
-# longer found never pass in silence.
-tests = out=$$(cd $(1) && $(AGENTICA) test --jobs $(or $(3),$(JOBS)) $(2)); status=$$?; echo "$$out"; [ $$status -eq 0 ] || exit 1; \
+# $(call tests,PACKAGE,FOLDER[,JOBS[,FLAGS]]): runs the .agc tests of FOLDER, JOBS files at a time (one for the tests
+# that share a real server or cost money), with FLAGS for the test command; a run that passes no test fails, so tests
+# that are no longer found never pass in silence.
+tests = out=$$(cd $(1) && $(AGENTICA) test $(4) --jobs $(or $(3),$(JOBS)) $(2)); status=$$?; echo "$$out"; [ $$status -eq 0 ] || exit 1; \
   echo "$$out" | tail -n 1 | grep -Eq '^[1-9][0-9]* passed' || { echo "no test passed in $(1)/$(2)" >&2; exit 1; }
 
-.PHONY: install check coupling fmt-check native-source native-gen native-header native-check native-lib prebuilt-e2e prebuilt-e2e-run check-library-test unit unit-package leftovers smoke pty peer test smoke-llama smoke-monty live-fireworks smoke-anthropic live-anthropic-core
+.PHONY: install check coupling fmt-check native-source native-gen native-header native-check native-lib prebuilt-e2e prebuilt-e2e-run check-library-test unit unit-package leftovers smoke pty peer test smoke-llama smoke-monty live-fireworks smoke-anthropic live-anthropic-core smoke-opencode
 
 # The packages from outside this repository go into each package's deps/ (gitignored).
 install: native-source
@@ -247,6 +247,20 @@ live-anthropic-core:
 	fi; \
 	mkdir -p core/_build; export ANTHROPIC_LIVE_REPORT='$(CURDIR)/core/_build/anthropic-live.txt'; \
 	rm -f "$$ANTHROPIC_LIVE_REPORT"; $(call tests,core,live/anthropic_test.agc,1); cat "$$ANTHROPIC_LIVE_REPORT"
+
+# The same few turns on a real OpenCode 2.5.1 (the binary of OPENCODE_BIN, `opencode` by default; skipped when missing,
+# refused when it is another version) and on Finn's compat listener, read back through /api and compared: first on a
+# fake model (free, field by field), then, with FIREWORKS_API_KEY, on a real one (a few short turns, which cost
+# money: local only, with the owner's yes, never in CI), by shape. FIREWORKS_MODEL, exported or on the command line,
+# is its model; without one the test's own default (glm-5p3-flash) applies, not the one of `live-fireworks`. A
+# difference that `core/live/opencode_test.agc` does not list fails.
+smoke-opencode:
+	@if [ -n "$$CI" ]; then echo "smoke-opencode: refused in CI" >&2; exit 1; fi; \
+	$(if $(filter file,$(origin FIREWORKS_MODEL)),unset FIREWORKS_MODEL,export FIREWORKS_MODEL='$(FIREWORKS_MODEL)'); \
+	work=$$(mktemp -d "$${TMPDIR:-/tmp}/finn-smoke-oc.XXXXXX") || exit 1; export TMPDIR="$$work"; \
+	export SMOKE_OPENCODE_REPORT="$$work/report.txt"; \
+	( $(call tests,core,live/opencode_test.agc,1,--max-steps unlimited --test-timeout-ms 900000) ); status=$$?; \
+	cat "$$SMOKE_OPENCODE_REPORT" 2>/dev/null; rm -rf "$$work"; exit $$status
 
 # The user guide (docs/, Hugo with the docs theme, a submodule): Hugo 0.167 or later, Dart Sass on PATH (or in
 # DART_SASS) and Node for the highlighter of the agentica blocks. A Hugo warning fails it, a broken page link too.
