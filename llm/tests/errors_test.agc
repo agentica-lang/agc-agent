@@ -357,8 +357,9 @@ def test_a_stream_silent_before_any_output_is_tried_again() -> Result[Void]
   ok()
 end
 
-## A head that does not come within the whole-request timeout (`timeout_ms`, not the read timeout) also fails as a
-## network failure before any output, so it is tried again; the wait is the short timeout, not the read one.
+## A head that does not come within the whole-request timeout (`timeout_ms`, not the read timeout) fails before any
+## output, so it is tried again; the wait is the short timeout, not the read one. Here the failure surfaces while
+## opening the stream; a `timeout.request` cut from a body is mapped by `Errors.cut_kind`, pinned just below.
 def test_a_head_passing_the_request_timeout_before_any_output_is_tried_again() -> Result[Void]
   delayed = (try Fake.sse("openai_chat/text.sse")).with(head_wait_ms: 10_000)
   fake = try Fake.start([delayed, try Fake.sse("openai_chat/text.sse")])
@@ -375,6 +376,21 @@ def test_a_head_passing_the_request_timeout_before_any_output_is_tried_again() -
   try Test.eq([Ev.kind(result), "#{again}"], ["ok", "false"])
   try Test.assert(waited < 2000, "the retry waited #{waited} ms, not the request timeout")
   try Test.assert(Ev.texts(events).start_with?("Hello!"), "one answer, got #{Ev.texts(events).inspect}")
+  ok()
+end
+
+## The kind a transport cut carries: either timeout is a network failure (worth another try while nothing reached
+## the client); any other cut stays the API's protocol failure.
+def test_a_timeout_cut_is_a_network_failure() -> Result[Void]
+  try Test.eq(
+    [
+      Errors.cut_kind("http_client.timeout.request"),
+      Errors.cut_kind("http_client.timeout.read"),
+      Errors.cut_kind("http_client.closed"),
+    ],
+    ["llm.network", "llm.network", "llm.protocol"],
+  )
+
   ok()
 end
 

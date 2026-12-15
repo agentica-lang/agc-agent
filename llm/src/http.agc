@@ -629,9 +629,11 @@ end
 
 # A timeout is a network failure, so it can be retried while no output reached the client. `read_events` gates retries
 # on `is_shown`; once output was sent, retrying would duplicate part of the answer. Other cuts are protocol failures.
+# Which transports surface the whole-request timeout kind from a body varies (the HTTP/1.1 pump does not), so the
+# mapping lives in `Errors.cut_kind`, where a test pins it directly.
 def cut[T](cause: Error, read_ms: Int) -> Result[T]
   return silent(read_ms, cause) if cause.kind == "http_client.timeout.read"
-  if cause.kind == "http_client.timeout.request"
+  if Errors.cut_kind(cause.kind) == "llm.network"
     return error("llm: the stream timed out: #{cause.message}", kind: "llm.network", cause: cause)
   end
 

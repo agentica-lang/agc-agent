@@ -564,6 +564,30 @@ def usage_of_wire(wire: UsageWire) -> Result[Usage]
     end
   end
 
+  # The split comes together or not at all, and only against the output of the call it splits.
+  if usage.call_reasoning.some? and usage.call_answer.none?
+    return error("call_reasoning without call_answer", kind: Kinds.KIND_INVALID)
+  end
+
+  if usage.call_answer.some? and usage.call_reasoning.none?
+    return error("call_answer without call_reasoning", kind: Kinds.KIND_INVALID)
+  end
+
+  if usage.call_answer.some? and usage.call_output.none?
+    return error("call_answer without call_output", kind: Kinds.KIND_INVALID)
+  end
+
+  # Neither phase outlasts the whole output it is part of.
+  for output_ms in Wire.option_list(usage.output_ms)
+    for answer_ms in Wire.option_list(usage.answer_ms)
+      return error("answer_ms is over output_ms", kind: Kinds.KIND_INVALID) if answer_ms > output_ms
+    end
+
+    for reasoning_ms in Wire.option_list(usage.reasoning_ms)
+      return error("reasoning_ms is over output_ms", kind: Kinds.KIND_INVALID) if reasoning_ms > output_ms
+    end
+  end
+
   for cost in Wire.option_list(usage.cost) + Wire.option_list(usage.turn_cost) + Wire.option_list(usage.session_cost)
     # Infinity and NaN are not equal to themselves minus themselves.
     if cost < 0.0 or cost - cost != 0.0

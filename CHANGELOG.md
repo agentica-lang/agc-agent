@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-- A streamed request timeout is retried with backoff when no output reached the client; once output was shown, Finn still does not retry, avoiding duplicated partial replies.
+- Timeouts of a streamed call are network failures: waiting for its head past the request timeout is retried with backoff before any output, and a transport timeout cut is likewise retried only while nothing reached the client, so a partial reply is never duplicated.
 - The exact TUI output rate is shown only for calls with at least one second of measured output, avoiding extreme readings from very short calls.
 - When a provider reports reasoning tokens apart, the TUI rate is the answer's alone if the answer lasted at least a second, and the whole output rate otherwise (new `call_answer`, `call_reasoning`, `answer_ms` and `reasoning_ms` in `usage`); the live estimate now takes the last second streamed, or since the first piece when nothing falls outside it, instead of the whole call so far.
 

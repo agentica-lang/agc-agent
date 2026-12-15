@@ -98,6 +98,15 @@ end
 ## Whether a failure is one worth another try: its kind is in `RETRYABLE`.
 def retryable?(e: Error) -> Bool = RETRYABLE.include?(e.kind)
 
+## The kind of a failure that cut a stream: a transport timeout (the idle read, or the whole request where a
+## transport surfaces that kind) is `llm.network`, worth another try while nothing reached the client; any other
+## cut is `llm.protocol`.
+def cut_kind(cause_kind: String) -> String
+  return "llm.network" if cause_kind == "http_client.timeout.read" or cause_kind == "http_client.timeout.request"
+
+  "llm.protocol"
+end
+
 ## Calls `attempt` until it succeeds, fails with a kind that is not worth another try, or used its tries.
 def with_retry[T](retry: Retry, attempt: Fn[Result[T]]) -> Result[T] = with_retry_if(retry, attempt, &retryable?)
 

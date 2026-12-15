@@ -18,7 +18,7 @@ def test_usage_sums_the_output_of_the_session() -> Result[Void]
     H.close(a)
     try Test.eq(usages(a.seen), ["100 20 0 0 100", "22 31 0 0 22", "30 38 120 0 150"])
     try Test.eq(timings(a.seen), [some(true), some(true), some(true)])
-    try Test.eq(phases(a.seen), ["some(true) none", "some(true) none", "some(true) none"])
+    try Test.eq(phases(a.seen), ["some(true) none true", "some(true) none true", "some(true) none true"])
     last = (try H.session(h, id)).usage
     try Test.eq(
       last.map { |u| "#{u.input} #{u.output} #{u.call_output} #{u.cache_read} #{u.window}" },
@@ -46,7 +46,7 @@ def test_usage_times_the_thinking_of_a_call() -> Result[Void]
     _ = try H.send(h, id, "Read missing.txt.")
     a = try H.until(a, Protocol.EventKind.TurnFinished)
     H.close(a)
-    Test.eq(phases(a.seen), ["some(true) some(true)", "some(true) none"])
+    Test.eq(phases(a.seen), ["some(true) some(true) true", "some(true) none true"])
   end
 end
 
@@ -98,14 +98,18 @@ def usages(seen: List[H.Seen]) -> List[String]
   counts
 end
 
-# Whether each `usage` has a time of answer and of reasoning that is not negative: the tool call counts as an answer
-# piece, and none of these calls streamed thinking.
+# Whether each `usage` has a time of answer and of reasoning that is not negative, and whether neither outlasts
+# the whole output nor together do: the tool call counts as an answer piece, and none of these calls streamed thinking.
 def phases(seen: List[H.Seen]) -> List[String]
   found: List[String] = []
   for s in seen
     case s.event
       Protocol.Event.Usage(u) ->
-        found = found.push("#{u.answer_ms.map { |ms| ms >= 0 }} #{u.reasoning_ms.map { |ms| ms >= 0 }}")
+        whole = u.output_ms.unwrap_or(-1)
+        answer = u.answer_ms.unwrap_or(0)
+        reasoning = u.reasoning_ms.unwrap_or(0)
+        within = whole < 0 or (answer <= whole and reasoning <= whole and answer + reasoning <= whole)
+        found = found.push("#{u.answer_ms.map { |ms| ms >= 0 }} #{u.reasoning_ms.map { |ms| ms >= 0 }} #{within}")
       _ -> nil
     end
   end
