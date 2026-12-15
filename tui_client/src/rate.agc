@@ -9,32 +9,80 @@ struct Rate
   estimated: Bool = false
 end
 
-## The text of the call that streams: when its first piece came and the characters after that piece.
+## The text of the call that streams: when its first piece came, the characters after that piece, and a point per
+## piece counted, to take the speed of its last second.
 struct Streamed
   first_ms: Int
   chars: Int = 0
+  points: List[Point] = []
 end
 
-## The call that streams after a piece of `text` at `now_ms`.
+## A piece counted at `at_ms`, with the characters counted up to it.
+struct Point
+  at_ms: Int
+  chars: Int
+end
+
+## The call that streams after a piece of `text` at `now_ms`. The points older than the last second fall away,
+## but the newest of them stays as the start the estimate takes from.
 def streamed(so_far: Optional[Streamed], text: String, now_ms: Int) -> Streamed
   case so_far
-    some(s) -> s.with(chars: s.chars + text.length)
+    some(s) ->
+      chars = s.chars + text.length
+      cutoff = now_ms - WINDOW_MS
+      kept: List[Point] = []
+      anchor: Optional[Point] = none
+      for p in s.points
+        if p.at_ms <= cutoff
+          anchor = some(p)
+        end
+
+        if p.at_ms > cutoff
+          kept = kept.push(p)
+        end
+      end
+
+      kept = kept.push(Point(at_ms: now_ms, chars: chars))
+      points: List[Point] = []
+      case anchor
+        some(p) -> points = [p] + kept
+        none -> points = kept
+      end
+
+      s.with(chars: chars, points: points)
     none -> Streamed(first_ms: now_ms)
   end
 end
 
-## The estimate at `now_ms`, about 4 characters a token; none before the call has streamed for a while, so a burst of
-## replayed pieces shows none.
+## The estimate at `now_ms`, about 4 characters a token, over the last second streamed (since its first piece when
+## it streamed for less); none before the call has streamed for a while, so a burst of replayed pieces shows none.
 def live(s: Streamed, now_ms: Int) -> Optional[Rate]
-  elapsed = now_ms - s.first_ms
-  return none if elapsed < MIN_MS or s.chars == 0
+  start_ms = s.first_ms
+  start_chars = 0
+  for p in s.points
+    if p.at_ms <= now_ms - WINDOW_MS and p.chars < s.chars
+      start_ms = p.at_ms
+      start_chars = p.chars
+    end
+  end
 
-  some(Rate(per_s: (s.chars * 1000 + (CHARS_PER_TOKEN * elapsed) / 2) / (CHARS_PER_TOKEN * elapsed), estimated: true))
+  elapsed = now_ms - start_ms
+  delta = s.chars - start_chars
+  return none if elapsed < MIN_MS or delta == 0
+
+  some(Rate(per_s: (delta * 1000 + (CHARS_PER_TOKEN * elapsed) / 2) / (CHARS_PER_TOKEN * elapsed), estimated: true))
 end
 
-## The output tokens of the call (its reasoning included) over the time from its first output to its end; none for a
-## call whose output came in one burst (a reply not streamed, or held back on the way), which has no speed to show.
+## The answer tokens of the call over the time from its first answer piece to its end, when the provider reported
+## its reasoning apart; else its output tokens (reasoning included) over the time from its first output to its end.
+## None for a call whose measured part came in one burst (not streamed, or held back on the way).
 def exact(usage: Protocol.Usage) -> Optional[Rate]
+  answer_ms = usage.answer_ms.unwrap_or(0)
+  answer_tokens = usage.call_answer.unwrap_or(0)
+  if answer_ms >= MIN_EXACT_MS and answer_tokens > 0
+    return some(Rate(per_s: (answer_tokens * 1000 + answer_ms / 2) / answer_ms))
+  end
+
   ms = usage.output_ms.unwrap_or(0)
   tokens = usage.call_output.unwrap_or(0)
   return none if ms < MIN_EXACT_MS or tokens <= 0
@@ -55,4 +103,5 @@ private
 
 CHARS_PER_TOKEN = 4
 MIN_MS = 500
-MIN_EXACT_MS = 200
+MIN_EXACT_MS = 1000
+WINDOW_MS = 1000

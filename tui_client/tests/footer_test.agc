@@ -204,6 +204,8 @@ def test_the_rate_is_estimated_then_exact() -> Result[Void]
   try Test.eq([started.chars, later.chars], [0, 800])
   try Test.eq([Rate.live(later, 1400), Rate.live(started, 3000)], [none, none])
   try Test.eq(Rate.text(Rate.live(later, 3000)), "~100 tok/s")
+  # The estimate takes its last second: a slow second after a fast one reads slow, not the average of the call.
+  try Test.eq(Rate.text(Rate.live(Rate.streamed(some(later), "x" * 40, 3000), 3000)), "~10 tok/s")
   call = Protocol.Usage(input: 1, output: 9000, cache_read: 0, cache_write: 0, context: 1, call_output: some(300))
   try Test.eq(Rate.text(Rate.exact(call.with(output_ms: some(1500)))), "200 tok/s")
   try Test.eq(
@@ -211,6 +213,19 @@ def test_the_rate_is_estimated_then_exact() -> Result[Void]
     [none, none, none],
   )
 
-  try Test.eq(Rate.text(Rate.exact(call.with(output_ms: some(200)))), "1500 tok/s")
+  try Test.eq(Rate.exact(call.with(output_ms: some(999))), none)
+  try Test.eq(Rate.text(Rate.exact(call.with(output_ms: some(1000)))), "300 tok/s")
+  # With the reasoning reported apart, the exact rate is the answer's alone; too short an answer falls back to all
+  # of it.
+  try Test.eq(
+    Rate.text(Rate.exact(call.with(output_ms: some(1500), call_answer: some(100), answer_ms: some(1000)))),
+    "100 tok/s",
+  )
+
+  try Test.eq(
+    Rate.text(Rate.exact(call.with(output_ms: some(1500), call_answer: some(100), answer_ms: some(999)))),
+    "200 tok/s",
+  )
+
   Test.eq(Rate.text(none), "")
 end

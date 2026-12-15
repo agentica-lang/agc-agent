@@ -18,6 +18,7 @@ def test_usage_sums_the_output_of_the_session() -> Result[Void]
     H.close(a)
     try Test.eq(usages(a.seen), ["100 20 0 0 100", "22 31 0 0 22", "30 38 120 0 150"])
     try Test.eq(timings(a.seen), [some(true), some(true), some(true)])
+    try Test.eq(phases(a.seen), ["some(true) none", "some(true) none", "some(true) none"])
     last = (try H.session(h, id)).usage
     try Test.eq(
       last.map { |u| "#{u.input} #{u.output} #{u.call_output} #{u.cache_read} #{u.window}" },
@@ -32,6 +33,20 @@ def test_usage_sums_the_output_of_the_session() -> Result[Void]
       H.close(b)
       Test.eq(usages(b.seen), ["22 49 0 0 22"])
     end
+  end
+end
+
+# A call that streams thinking and then answers times both: `reasoning_ms` to its first answer piece, and an
+# `answer_ms` from there; the next call, text only, has no reasoning time.
+def test_usage_times_the_thinking_of_a_call() -> Result[Void]
+  setup = H.Setup(replies: ["think_read.sse", "text_length.sse"])
+  H.using(setup) do |h|
+    id = try H.new_session(h)
+    a = try H.subscribe(h, id)
+    _ = try H.send(h, id, "Read missing.txt.")
+    a = try H.until(a, Protocol.EventKind.TurnFinished)
+    H.close(a)
+    Test.eq(phases(a.seen), ["some(true) some(true)", "some(true) none"])
   end
 end
 
@@ -81,6 +96,21 @@ def usages(seen: List[H.Seen]) -> List[String]
   end
 
   counts
+end
+
+# Whether each `usage` has a time of answer and of reasoning that is not negative: the tool call counts as an answer
+# piece, and none of these calls streamed thinking.
+def phases(seen: List[H.Seen]) -> List[String]
+  found: List[String] = []
+  for s in seen
+    case s.event
+      Protocol.Event.Usage(u) ->
+        found = found.push("#{u.answer_ms.map { |ms| ms >= 0 }} #{u.reasoning_ms.map { |ms| ms >= 0 }}")
+      _ -> nil
+    end
+  end
+
+  found
 end
 
 # Whether each `usage` has a time of output that is not negative.

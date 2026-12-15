@@ -348,7 +348,11 @@ def test_sessions_round_trip_idle_and_mid_turn() -> Result[Void]
     session_cost: some(0.5),
     window: some(100),
     call_output: some(2),
+    call_reasoning: some(1),
+    call_answer: some(1),
     output_ms: some(1500),
+    answer_ms: some(1000),
+    reasoning_ms: some(500),
   )
 
   try Test.eq(
@@ -356,7 +360,17 @@ def test_sessions_round_trip_idle_and_mid_turn() -> Result[Void]
     ok(idle.with(usage: some(used))),
   )
 
-  plain = used.with(session_cost: none, window: none, call_output: none, output_ms: none)
+  plain = used.with(
+    session_cost: none,
+    window: none,
+    call_output: none,
+    call_reasoning: none,
+    call_answer: none,
+    output_ms: none,
+    answer_ms: none,
+    reasoning_ms: none,
+  )
+
   try Test.eq(Protocol.encode_session(idle.with(usage: some(plain), history: [])).include?("null}"), false)
   try Test.eq(
     Protocol.decode_session(Protocol.encode_session(idle.with(usage: some(plain)))),
@@ -442,6 +456,11 @@ def test_negative_numbers_are_refused() -> Result[Void]
   try Test.eq(error_kind(Protocol.decode_event("usage", usage)), "protocol.invalid")
   timed = "{\"input\": 1, \"output\": 1, \"cache_read\": 1, \"cache_write\": 1, \"context\": 1, \"output_ms\": -1}"
   try Test.eq(error_kind(Protocol.decode_event("usage", timed)), "protocol.invalid")
+  for field in ["call_reasoning", "call_answer", "answer_ms", "reasoning_ms"]
+    negative = "{\"input\": 1, \"output\": 1, \"cache_read\": 1, \"cache_write\": 1, \"context\": 1, \"#{field}\": -1}"
+    try Test.eq([field, error_kind(Protocol.decode_event("usage", negative))], [field, "protocol.invalid"])
+  end
+
   for cost in ["-0.5", "1e999"]
     costly = (
       "{\"input\": 1, \"output\": 1, \"cache_read\": 1, \"cache_write\": 1, \"context\": 1, \"session_cost\": #{cost}}"

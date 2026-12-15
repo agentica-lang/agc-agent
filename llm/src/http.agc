@@ -627,9 +627,13 @@ def body_refused?(e: Error) -> Bool
   end
 end
 
-# A stream that the API left silent for `read_ms` is a network failure; any other cut is the API's.
+# A timeout is a network failure, so it can be retried while no output reached the client. `read_events` gates retries
+# on `is_shown`; once output was sent, retrying would duplicate part of the answer. Other cuts are protocol failures.
 def cut[T](cause: Error, read_ms: Int) -> Result[T]
   return silent(read_ms, cause) if cause.kind == "http_client.timeout.read"
+  if cause.kind == "http_client.timeout.request"
+    return error("llm: the stream timed out: #{cause.message}", kind: "llm.network", cause: cause)
+  end
 
   error("llm: the stream was cut: #{cause.message}", kind: "llm.protocol", cause: cause)
 end
