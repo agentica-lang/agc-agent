@@ -119,6 +119,8 @@ jobs:
             runner: windows-2025
             agentica_sha256: a1abe7545bd943e669a634878febdbb191a421cdcdb73ce4d6cfdfbd9071412a
     runs-on: ${{ matrix.runner }}
+    # GitHub often has no macOS arm64 runner free: on a pull request that build only informs. A release needs it.
+    continue-on-error: ${{ matrix.target == 'macos-arm64' && github.event_name == 'pull_request' }}
     timeout-minutes: 20
     env:
       # As the release of Agentica builds its binaries: Linux with zig against glibc 2.28, macOS for 12.0 on.
