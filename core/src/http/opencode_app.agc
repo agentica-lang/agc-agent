@@ -648,7 +648,6 @@ def preflight?(conn: Bond.Conn) -> Bool
   not Auth.header(conn, "access-control-request-method").empty?
 end
 
-## The body as text; one that is not UTF-8 reads as no JSON, which the writes answer as a payload error.
 def server_folder() -> Optional[String]
   case Path.cwd()
     ok(folder) -> some(folder)
@@ -656,6 +655,7 @@ def server_folder() -> Optional[String]
   end
 end
 
+## The body as text; one that is not UTF-8 reads as no JSON, which the writes answer as a payload error.
 def text_of_body(conn: Bond.Conn) -> String = String.from_bytes(conn.body).unwrap_or("{")
 
 ## A failed write as the OpenCode error it is. The messages that reach here name what the app sent (an id, a title, a

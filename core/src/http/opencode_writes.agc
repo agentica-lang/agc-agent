@@ -39,7 +39,8 @@ end
 ## body is checked before the session exists.
 def create(sessions: Sessions.Sessions, body_text: String, fallback: Optional[String]) -> Result[Created]
   body = try object_of(body_text)
-  try unsupported(body, ["parentID", "permissions"])
+  try unsupported(body, ["parentID"])
+  try unsupported(body, ["permissions"], true)
   given = try text_of(body, "id")
   id: Optional[String] = none
   for named in option_list(given)
@@ -283,7 +284,7 @@ end
 # What a refused folder says: the one the app sent, never a path the server resolved it to; the server's own folder is
 # not named at all.
 def folder_message(e: Error, directory: Directory) -> String
-  return e.message if not e.message.start_with?("cwd:")
+  return e.message if not e.message.start_with?(Sessions.CWD_ERROR)
   return "location.directory is not a folder the server can use: #{directory.path}" if directory.given
 
   "the server's own folder cannot be used: send location.directory"

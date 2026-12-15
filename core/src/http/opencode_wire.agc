@@ -43,12 +43,12 @@ def encode_conflict(message: String, resource: String) -> String
   "{\"_tag\":\"ConflictError\",\"message\":#{quoted(message)},\"resource\":#{quoted(resource)}}"
 end
 
-## The answer of a prompt: the user item that the inbox holds.
 ## SessionBusyError: a write that needs the session idle came while it runs.
 def encode_session_busy(session_id: String, message: String) -> String
   "{\"_tag\":\"SessionBusyError\",\"sessionID\":#{quoted(session_id)},\"message\":#{quoted(message)}}"
 end
 
+## The answer of a prompt: the user item that the inbox holds.
 def encode_prompted(session_id: String, message_id: String, text: String, created_ms: Int) -> String
   head = (
     "{\"data\":{\"id\":#{quoted(message_id)},\"sessionID\":#{quoted(session_id)},\"time\":{\"created\":#{created_ms}}"

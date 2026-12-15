@@ -212,7 +212,7 @@ end
 def test_the_writes_refuse_what_they_must_and_start_nothing() -> Result[Void]
   H.using(H.Setup(replies: ["text.sse"], compat_password: "secret")) do |h|
     _ = try made(h, "ses_safe1")
-    here = "{\"location\":{\"directory\":\"#{h.work}\"}}"
+    here = "{\"permissions\":[],\"location\":{\"directory\":\"#{h.work}\"}}"
     evil = HTTP.Header(name: "Origin", value: "https://evil.example")
     cases = [
       Refused(headers: [JSON_TYPE], body: here, status: 401),
@@ -248,6 +248,7 @@ def test_the_writes_refuse_what_they_must_and_start_nothing() -> Result[Void]
 
     bad = [
       ["/api/session", "{\"parentID\":\"ses_x\"}", "parentID is not supported"],
+      ["/api/session", "{\"permissions\":[{\"action\":\"read\"}]}", "permissions is not supported"],
       ["/api/session", "{\"id\":\"chat\"}", "Expected a string starting with \"ses_\""],
       ["/api/session", "{\"location\":{\"directory\":\"#{h.work}/nope\"}}", "not a folder the server can use"],
       ["/api/session", "{\"agent\":\"plan\"}", "agent plan is not offered"],
@@ -428,7 +429,21 @@ def test_a_draining_server_starts_no_work_on_the_compat_listener() -> Result[Voi
       try Test.eq(text_of(body, "message"), "the server is stopping")
     end
 
+    # Spellings that still route are the same work; the ones that do not route start none.
+    routed = ["/api/session/", "//api/session", "/api/%73ession", "/api/session?x=1", "/api//session"]
+    routed = routed + ["/api/session/ses_drain1/prompt/", "/api/session/ses_drain1//prompt"]
+    routed = routed + ["/api/session/ses_drain1/%70rompt", "/api/session/%73es_drain1/prompt"]
+    for path in routed
+      got = try write(h, "POST", path, "{\"id\":\"ses_drain3\",\"text\":\"Go\"}")
+      try Test.eq([path, "#{got.status}"], [path, "503"])
+    end
+
+    for path in ["/api/session;x", "/API/session", "/api/session/ses_drain1/prompt;x"]
+      try Test.eq((try write(h, "POST", path, "{\"text\":\"Go\"}")).status, 404)
+    end
+
     try Test.eq((try call(h, "GET", "/api/session/ses_drain2", "", [AUTH])).status, 404)
+    try Test.eq((try call(h, "GET", "/api/session/ses_drain3", "", [AUTH])).status, 404)
     try Test.eq((try H.session(h, "ses_drain1")).history.size, 0)
     try Test.eq((try write(h, "POST", "/api/session/ses_drain1/interrupt", "")).status, 200)
     try Test.eq((try write(h, "PATCH", "/api/session/ses_drain1", "{\"title\":\"Last\"}")).status, 204)
