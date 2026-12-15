@@ -6,7 +6,6 @@ import SSE from "pkg/sse/sse"
 import Exchange from "../../src/providers/exchange"
 import Fake from "../../tests/support/fake_llm"
 
-PASSWORD = "throwaway-smoke-pw"
 VERSION = "2.5.1"
 # Variables with which OpenCode would read files of its owner: the run refuses to start with one of them set.
 OWNER_VARIABLES = ["OPENCODE_CONFIG", "OPENCODE_CONFIG_DIR", "OPENCODE_DB", "OPENCODE_CLI_CONFIG_CONTENT"]
@@ -25,6 +24,13 @@ end
 struct Oc
   process: Process
   url: String
+  password: String
+end
+
+## What the OpenCode server is started with besides its folders.
+struct Launch
+  password: String
+  hidden: List[String]
 end
 
 struct Job
@@ -41,6 +47,7 @@ end
 struct Feed
   stream: HTTP.Stream
   parser: SSE.Parser
+  pending: List[SSE.Event]
 end
 
 def start_model() -> Result[Model]
@@ -149,6 +156,8 @@ end
 def oc_version(binary: String) -> Result[String]
   process = try Process.spawn_captured(binary, ["--version"], Process.Options(timeout_ms: 20_000))
   said = (try Process.output(process, 20_000)).stdout.strip
+  return error("#{binary} --version said nothing") if said.empty?
+
   word = said.split(" ").last
   return ok(word.slice(1, word.length - 1)) if word.start_with?("v")
 
@@ -158,7 +167,7 @@ end
 ## Starts OpenCode with its own HOME and XDG folders under `base`, in `work`, with `config` as its whole config. The
 ## password and the key (`FIREWORKS_API_KEY`, if the config names it) reach it by environment only; `hidden` names
 ## variables that it must not see.
-def start_oc(binary: String, base: String, work: String, config: String, hidden: List[String]) -> Result[Oc]
+def start_oc(binary: String, base: String, work: String, config: String, run: Launch) -> Result[Oc]
   for name in OWNER_VARIABLES
     return error("#{name} is set: the smoke would read the owner's OpenCode files, unset it") if System.env(name).ok?
   end
@@ -174,28 +183,31 @@ def start_oc(binary: String, base: String, work: String, config: String, hidden:
     "XDG_DATA_HOME": "#{home}/data",
     "XDG_STATE_HOME": "#{home}/state",
     "XDG_CACHE_HOME": "#{home}/cache",
-    "OPENCODE_PASSWORD": PASSWORD,
+    "OPENCODE_PASSWORD": run.password,
     "OPENCODE_CONFIG_CONTENT": config,
   }
 
   # What it has no use for is blanked: the key of a fake run.
-  for name in hidden
+  for name in run.hidden
     env = env.put(name, "")
   end
 
   options = Process.Options(timeout_ms: START_MS, chdir: work, env: env, pgroup: true, err: "#{base}/oc.err")
   process = try Process.spawn(binary, ["serve", "--hostname", "127.0.0.1", "--port", "0"], options)
   line = Process.read_line(process, START_MS)
+  oc = Oc(process: process, url: "", password: run.password)
   if not line.ok?
-    Process.close(process)
+    stop_oc(oc)
     return error("opencode did not start: #{line.message}")
   end
 
   at = line.unwrap!.index_of("http://")
-  return error("opencode said no address") if at.none?
+  if at.none?
+    stop_oc(oc)
+    return error("opencode said no address")
+  end
 
-  url = line.unwrap!.slice(at.unwrap!, line.unwrap!.length - at.unwrap!).strip
-  ok(Oc(process: process, url: url))
+  ok(oc.with(url: line.unwrap!.slice(at.unwrap!, line.unwrap!.length - at.unwrap!).strip))
 end
 
 def stop_oc(oc: Oc) -> Void
@@ -203,13 +215,13 @@ def stop_oc(oc: Oc) -> Void
   Process.close(oc.process)
 end
 
-def basic() -> List[HTTP.Header]
-  [HTTP.Header(name: "Authorization", value: "Basic #{Base64.strict_encode64("opencode:#{PASSWORD}".bytes)}")]
+def basic(password: String) -> List[HTTP.Header]
+  [HTTP.Header(name: "Authorization", value: "Basic #{Base64.strict_encode64("opencode:#{password}".bytes)}")]
 end
 
 ## One call of the compat API (`/api`) of the server at `url`: its status and body.
-def call(url: String, method: String, path: String, body: String) -> Result[Answer]
-  headers = basic().push(type_of("application/json"))
+def call(url: String, password: String, method: String, path: String, body: String) -> Result[Answer]
+  headers = basic(password).push(type_of("application/json"))
   got = try Exchange.whole(method, "#{url}#{path}", body.bytes, headers, HTTP.ClientOptions(timeout_ms: 30_000))
   ok(Answer(status: got.status, text: try String.from_bytes(got.body)))
 end
@@ -217,9 +229,13 @@ end
 ## An open event stream and what it read of it.
 def open_feed(url: String, path: String, headers: List[HTTP.Header]) -> Result[Feed]
   stream = try HTTP.open("GET", "#{url}#{path}", "".bytes, headers, HTTP.ClientOptions(timeout_ms: 30_000))
-  return error("#{path}: #{stream.status}") if stream.status != 200
+  feed = Feed(stream: stream, parser: SSE.parser(), pending: [])
+  if stream.status != 200
+    close_feed(feed)
+    return error("#{path}: #{stream.status}")
+  end
 
-  ok(Feed(stream: stream, parser: SSE.parser()))
+  ok(feed)
 end
 
 def close_feed(feed: Feed) -> Void
@@ -227,17 +243,33 @@ def close_feed(feed: Feed) -> Void
   Task.cancel(feed.stream.done)
 end
 
-## Reads the stream until an event for which `done` is true, within `ms`.
+## The events after the first one for which `done` is true, if there is one.
+def after(events: List[SSE.Event], done: Fn[SSE.Event, Bool]) -> Optional[List[SSE.Event]]
+  for at in (0...events.size).to_a
+    return some(events.drop(at + 1)) if done.call(events[at])
+  end
+
+  none
+end
+
+## Reads the stream until an event for which `done` is true, within `ms`. What came after it in the same read is kept
+## in the feed, for the next call.
 def until(feed: Feed, done: Fn[SSE.Event, Bool], ms: Int) -> Result[Feed]
   parser = feed.parser
+  queued = feed.pending
   deadline = Time.monotonic_ms + ms
   while true
+    case after(queued, done)
+      some(rest) -> return ok(feed.with(parser: parser, pending: rest))
+      none -> queued = []
+    end
+
     left = deadline - Time.monotonic_ms
     return error("no end of the turn within #{ms} ms") if left <= 0
 
     fed = try SSE.feed(parser, try feed.stream.body.recv(left))
     parser = fed.parser
-    return ok(feed.with(parser: parser)) if fed.events.any? { |event| done.call(event) }
+    queued = fed.events
   end
 
   ok(feed)

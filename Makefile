@@ -40,9 +40,9 @@ LLAMA_MODEL ?= $(CURDIR)/.tools/models/qwen2.5-0.5b-instruct-q4_k_m.gguf
 # The model of `live-fireworks`.
 FIREWORKS_MODEL ?= accounts/fireworks/models/deepseek-v4p1-flash-1017
 
-# $(call tests,PACKAGE,FOLDER[,JOBS[,FLAGS]]): runs the .agc tests of FOLDER, JOBS files at a time, with FLAGS of the test command (one for the tests that share
-# a real server or cost money); a run that passes no test fails, so tests that are no
-# longer found never pass in silence.
+# $(call tests,PACKAGE,FOLDER[,JOBS[,FLAGS]]): runs the .agc tests of FOLDER, JOBS files at a time (one for the tests
+# that share a real server or cost money), with FLAGS for the test command; a run that passes no test fails, so tests
+# that are no longer found never pass in silence.
 tests = out=$$(cd $(1) && $(AGENTICA) test $(4) --jobs $(or $(3),$(JOBS)) $(2)); status=$$?; echo "$$out"; [ $$status -eq 0 ] || exit 1; \
   echo "$$out" | tail -n 1 | grep -Eq '^[1-9][0-9]* passed' || { echo "no test passed in $(1)/$(2)" >&2; exit 1; }
 
@@ -251,12 +251,12 @@ live-anthropic-core:
 # The same few turns on a real OpenCode 2.5.1 (the binary of OPENCODE_BIN, `opencode` by default; skipped when missing,
 # refused when it is another version) and on Finn's compat listener, read back through /api and compared: first on a
 # fake model (free, field by field), then, with FIREWORKS_API_KEY, on a real one (a few short turns, which cost
-# money: local only, with the owner's yes, never in CI), by shape. FIREWORKS_MODEL is its own here. A difference that
-# `core/live/opencode_test.agc` does not list fails.
-smoke-opencode: FIREWORKS_MODEL = accounts/fireworks/models/glm-5p3-flash
+# money: local only, with the owner's yes, never in CI), by shape. FIREWORKS_MODEL, exported or on the command line,
+# is its model; without one the test's own default (glm-5p3-flash) applies, not the one of `live-fireworks`. A
+# difference that `core/live/opencode_test.agc` does not list fails.
 smoke-opencode:
 	@if [ -n "$$CI" ]; then echo "smoke-opencode: refused in CI" >&2; exit 1; fi; \
-	export FIREWORKS_MODEL='$(FIREWORKS_MODEL)'; \
+	$(if $(filter file,$(origin FIREWORKS_MODEL)),unset FIREWORKS_MODEL,export FIREWORKS_MODEL='$(FIREWORKS_MODEL)'); \
 	work=$$(mktemp -d "$${TMPDIR:-/tmp}/finn-smoke-oc.XXXXXX") || exit 1; export TMPDIR="$$work"; \
 	export SMOKE_OPENCODE_REPORT="$$work/report.txt"; \
 	( $(call tests,core,live/opencode_test.agc,1,--max-steps unlimited --test-timeout-ms 900000) ); status=$$?; \

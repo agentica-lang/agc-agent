@@ -19,6 +19,7 @@ FIREWORKS_URL = "https://api.fireworks.ai/inference/v1"
 FIREWORKS_MODEL = "accounts/fireworks/models/glm-5p3-flash"
 MAX_TOKENS = 400
 # The strings that a real model's shape comparison keeps: what the servers say about a turn, not what the model said.
+VARIES = "\nA real model may vary (skip the tool, answer at length): run it again before blaming Finn."
 ENUMS = ["type", "finish", "outcome", "status", "_tag", "name", "role", "agent", "kind"]
 
 struct Prompts
@@ -32,6 +33,7 @@ struct Run
   real: Bool
   base: String
   key: String
+  password: String
   model_url: String
   model: String
   prompts: Prompts
@@ -42,6 +44,7 @@ end
 struct Driver
   name: String
   url: String
+  password: String
   create: Fn[Result[String]]
   turn: Fn[String, String, Result[Void]]
   interrupt: Fn[String, String, Result[Void]]
@@ -96,10 +99,12 @@ end
 def run(real: Bool) -> Result[Void]
   binary = System.env("OPENCODE_BIN").unwrap_or("opencode")
   version = Oc.oc_version(binary)
-  if not version.ok?
+  if not version.ok? and version.message.include?("unavailable")
     say("smoke-opencode: no OpenCode (#{binary}), skipped")
     return ok()
   end
+
+  return error("smoke-opencode: #{binary} --version failed: #{version.message}") if not version.ok?
 
   return error("smoke-opencode: OpenCode #{version.unwrap!} is not #{Oc.VERSION}") if version.unwrap! != Oc.VERSION
 
@@ -109,7 +114,7 @@ def run(real: Bool) -> Result[Void]
   result = with_model(real, binary, try Path.real(base), key)
   _ = Path.remove(base)
   case result
-    error(e) -> error(redacted(e.message, key))
+    error(e) -> error(redacted("#{e.message}#{if_text(real, VARIES, "")}", key))
     ok(_) -> ok()
   end
 end
@@ -135,6 +140,7 @@ def with_model(real: Bool, binary: String, base: String, key: String) -> Result[
     real: real,
     base: base,
     key: key,
+    password: OpenSSL.Random.hex(16),
     model_url: FIREWORKS_URL,
     model: System.env("FIREWORKS_MODEL").unwrap_or(FIREWORKS_MODEL),
     prompts: prompts(real),
@@ -163,7 +169,14 @@ def servers(binary: String, run: Run) -> Result[Void]
     try File.write_text("#{work}/note.txt", "pelican is the secret word\n")
   end
 
-  oc = try Oc.start_oc(binary, "#{run.base}/oc", "#{run.base}/oc/work", oc_config(run), hidden(run))
+  oc = try Oc.start_oc(
+    binary,
+    "#{run.base}/oc",
+    "#{run.base}/oc/work",
+    oc_config(run),
+    Oc.Launch(password: run.password, hidden: hidden(run)),
+  )
+
   result = with_finn(oc, run)
   Oc.stop_oc(oc)
   result
@@ -216,12 +229,18 @@ def finn(run: Run) -> Result[H.Harness]
     env: ->(_name: String) { error("not set") },
     context_window: some(32_000),
     max_tokens: some(MAX_TOKENS),
-    compat_password: some(Oc.PASSWORD),
+    compat_password: some(run.password),
     compat_port: 0,
   )
 
   fake = try Fake.start([])
-  server = try Server.start(options)
+  started = Server.start(options)
+  if not started.ok?
+    _ = Fake.stop(fake)
+    return error(started.message)
+  end
+
+  server = started.unwrap!
   ok(
     H.Harness(
       server: server,
@@ -243,7 +262,7 @@ def both(h: H.Harness, oc: Oc.Oc, run: Run) -> Result[Void]
   mine = try script(finn_driver(h, run), run)
   theirs = try script(oc_driver(oc, run), run)
   try compare(mine, theirs, run)
-  try probe_gaps(h.compat_url)
+  try probe_gaps(h.compat_url, run.password)
   say("smoke-opencode: tokens of the session, finn #{tokens(mine)}, opencode #{tokens(theirs)}")
   say("smoke-opencode #{if_text(run.real, "real", "fake")}: #{mine.size} steps compared")
   ok()
@@ -255,6 +274,7 @@ def finn_driver(h: H.Harness, run: Run) -> Driver
   Driver(
     name: "finn",
     url: h.compat_url,
+    password: run.password,
     create: -> { finn_create(h) },
     turn: ->(sid: String, text: String) { finn_run(h, sid, text, false, run.turn_ms) },
     interrupt: ->(sid: String, text: String) { finn_run(h, sid, text, true, run.turn_ms) },
@@ -266,7 +286,7 @@ def finn_create(h: H.Harness) -> Result[String] = ok(Translate.session_id(try H.
 def finn_run(h: H.Harness, sid: String, text: String, interrupt: Bool, ms: Int) -> Result[Void]
   id = Translate.finn_session_id(sid)
   sub = try H.subscribe(h, id)
-  result = finn_events(h, id, Oc.Feed(stream: sub.stream, parser: sub.parser), text, interrupt, ms)
+  result = finn_events(h, id, Oc.Feed(stream: sub.stream, parser: sub.parser, pending: []), text, interrupt, ms)
   H.close(sub)
   result
 end
@@ -292,6 +312,7 @@ def oc_driver(oc: Oc.Oc, run: Run) -> Driver
   Driver(
     name: "opencode",
     url: oc.url,
+    password: oc.password,
     create: -> { oc_create(oc, work) },
     turn: ->(sid: String, text: String) { oc_turn(oc, sid, text, false, run.turn_ms) },
     interrupt: ->(sid: String, text: String) { oc_turn(oc, sid, text, true, run.turn_ms) },
@@ -300,7 +321,7 @@ end
 
 def oc_create(oc: Oc.Oc, work: String) -> Result[String]
   body = JSON.encode(JSON.object({"location": JSON.object({"directory": JSON.from(work)})}))
-  made = try Oc.call(oc.url, "POST", "/api/session", body)
+  made = try Oc.call(oc.url, oc.password, "POST", "/api/session", body)
   return error("opencode: create answered #{made.status}") if made.status != 200
 
   data = try JSON.get(try JSON.parse(made.text), "data")
@@ -313,7 +334,7 @@ def oc_type?(event: SSE.Event, names: List[String]) -> Bool
 end
 
 def oc_turn(oc: Oc.Oc, sid: String, text: String, interrupt: Bool, ms: Int) -> Result[Void]
-  feed = try Oc.open_feed(oc.url, "/api/event", Oc.basic())
+  feed = try Oc.open_feed(oc.url, "/api/event", Oc.basic(oc.password))
   result = oc_run(oc, feed, sid, text, interrupt, ms)
   Oc.close_feed(feed)
   result
@@ -321,12 +342,19 @@ end
 
 def oc_run(oc: Oc.Oc, feed: Oc.Feed, sid: String, text: String, interrupt: Bool, ms: Int) -> Result[Void]
   next = try Oc.until(feed, ->(e: SSE.Event) { oc_type?(e, ["server.connected"]) }, ms)
-  sent = try Oc.call(oc.url, "POST", "/api/session/#{sid}/prompt", JSON.encode(JSON.object({"text": JSON.from(text)})))
+  sent = try Oc.call(
+    oc.url,
+    oc.password,
+    "POST",
+    "/api/session/#{sid}/prompt",
+    JSON.encode(JSON.object({"text": JSON.from(text)})),
+  )
+
   return error("opencode: prompt answered #{sent.status}") if sent.status != 200
 
   if interrupt
     next = try Oc.until(next, ->(e: SSE.Event) { oc_type?(e, ["session.text.delta"]) }, ms)
-    _ = try Oc.call(oc.url, "POST", "/api/session/#{sid}/interrupt", "")
+    _ = try Oc.call(oc.url, oc.password, "POST", "/api/session/#{sid}/interrupt", "")
   end
 
   ended = ["session.execution.succeeded", "session.execution.failed", "session.execution.interrupted"]
@@ -367,7 +395,7 @@ def during(d: Driver, what: String, result: Result[Void]) -> Result[Void]
 end
 
 def read(d: Driver, name: String, path: String) -> Result[Step]
-  got = try Oc.call(d.url, "GET", path, "")
+  got = try Oc.call(d.url, d.password, "GET", path, "")
   ok(Step(name: name, status: got.status, body: try JSON.parse(got.text)))
 end
 
@@ -595,14 +623,14 @@ def compare(mine: List[Step], theirs: List[Step], run: Run) -> Result[Void]
 end
 
 # The routes that Finn does not have yet and the OpenCode side of the script uses, which a probe finds still absent.
-def probe_gaps(url: String) -> Result[Void]
-  feed = Oc.open_feed(url, "/api/event", Oc.basic())
+def probe_gaps(url: String, password: String) -> Result[Void]
+  feed = Oc.open_feed(url, "/api/event", Oc.basic(password))
   if feed.ok?
     Oc.close_feed(feed.unwrap!)
     return error("smoke-opencode: Finn has GET /api/event now: drop it from the gaps")
   end
 
-  made = try Oc.call(url, "POST", "/api/session", "{}")
+  made = try Oc.call(url, password, "POST", "/api/session", "{}")
   if made.status != 404 and made.status != 405
     return error("smoke-opencode: Finn has POST /api/session now: drop it from the gaps")
   end
