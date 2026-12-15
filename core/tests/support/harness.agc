@@ -628,7 +628,7 @@ def new_session_in(
 
   answer = try post(h, Protocol.SESSIONS_PATH, Protocol.encode_new_session(asked))
 
-  return error("POST /v1/sessions: #{answer.status} #{answer.text}") if answer.status != 201
+  return error("POST /v1/sessions: #{answer.status} #{answer.text}") if answer.status != 201 and answer.status != 200
 
   ok((try Protocol.decode_session_created(answer.text)).id)
 end

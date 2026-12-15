@@ -6,7 +6,6 @@ import Protocol from "pkg/protocol/protocol"
 import Types from "opencode_types"
 import Wire from "opencode_wire"
 
-SES_PREFIX = "ses_"
 MSG_PREFIX = "msg_"
 PRJ_PREFIX = "prj_"
 
@@ -50,16 +49,25 @@ struct MessageGroup
   anchor: Optional[String] = none
 end
 
-## The OpenCode id of a Finn session; already-prefixed ids pass through.
+## The OpenCode id of a Finn session, and one id for each: a server-made id (`s3-1a2b3c4d`) gets `ses_` before it, any
+## other id that does not start with `ses_` gets `ses_x_`, and an id that starts with `ses_` is its own (a client may
+## not pick one that would be another's: `Protocol.valid_session_id?`).
 def session_id(finn_id: String) -> String
-  return finn_id if finn_id.start_with?(SES_PREFIX)
+  return finn_id if finn_id.start_with?(Protocol.SESSION_ID_PREFIX)
+  return "#{Protocol.SESSION_ID_PREFIX}#{finn_id}" if Protocol.server_session_id?(finn_id)
 
-  "#{SES_PREFIX}#{finn_id}"
+  "#{Protocol.SESSION_ID_PREFIX}#{Protocol.OTHER_PREFIX}#{finn_id}"
 end
 
-## The Finn id behind an OpenCode session id.
+## The Finn id behind an OpenCode session id, the inverse of `session_id`.
 def finn_session_id(oc_id: String) -> String
-  return oc_id.slice(SES_PREFIX.length, oc_id.length - SES_PREFIX.length) if oc_id.start_with?(SES_PREFIX)
+  return oc_id if not oc_id.start_with?(Protocol.SESSION_ID_PREFIX)
+
+  rest = oc_id.slice(Protocol.SESSION_ID_PREFIX.length, oc_id.length - Protocol.SESSION_ID_PREFIX.length)
+  return rest if Protocol.server_session_id?(rest)
+  if rest.start_with?(Protocol.OTHER_PREFIX)
+    return rest.slice(Protocol.OTHER_PREFIX.length, rest.length - Protocol.OTHER_PREFIX.length)
+  end
 
   oc_id
 end
@@ -223,7 +231,7 @@ def id_of(group: MessageGroup, session_key: String) -> String
     some(anchor) if group.kind == "assistant" -> "#{anchor}.a"
     some(anchor) if group.kind == "idle" -> "#{anchor}.idle"
     some(anchor) -> anchor
-    none if group.kind == "idle" -> "#{message_id(session_key, group.first_index)}_idle"
+    none if group.kind == "idle" -> "#{message_id(session_key, group.first_index)}.idle"
     none -> message_id(session_key, group.first_index)
   end
 end
@@ -397,7 +405,9 @@ def padded(index: Int) -> String
   "#{"000000".slice(0, 6 - digits.length)}#{digits}"
 end
 
-def message_id(session_key: String, index: Int) -> String = "#{MSG_PREFIX}#{session_key}_#{padded(index)}"
+## The id of a message saved before ids, from its place: the app orders messages by id and these are older than any
+## minted one, so they begin with zeros, which sort before the time of a minted id.
+def message_id(session_key: String, index: Int) -> String = "#{MSG_PREFIX}#{padded(index)}_#{session_key}"
 
 ## From the last model call: `input` and caches are that call's, `output` is the session sum, and
 ## `reasoning` stays 0: OpenCode's `output` excludes reasoning, Finn's session `output` includes it, and Finn keeps

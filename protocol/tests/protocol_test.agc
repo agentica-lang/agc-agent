@@ -255,15 +255,36 @@ def test_requests_round_trip() -> Result[Void]
 
   try Test.eq(new_session, expected)
   try Test.eq(Protocol.decode_new_session(Protocol.encode_new_session(new_session)), ok(new_session))
-  for bad in ["", "Work-1", "../x", "a.b", "con", "x" * 65]
+  for bad in ["", "../x", "a.b", "con", "LPT1", "x" * 65, "ses_s1-0123abcd", "ses_x_a"]
     try Test.assert(not Protocol.valid_session_id?(bad), "a session id: #{bad}")
     try Test.assert(not Protocol.decode_new_session("{\"cwd\":\"/w\",\"id\":\"#{bad}\"}").ok?, "decoded: #{bad}")
   end
 
-  try Test.assert(Protocol.valid_session_id?("ses_a-1"), "a good session id")
+  for good in ["ses_a-1", "Work-1", "ses_Ab0Cd", "ses_s1-0123ABCD", "s1-0123abcd", "x_a"]
+    try Test.assert(Protocol.valid_session_id?(good), "a good session id: #{good}")
+  end
+
+  try Test.assert(
+    Protocol.server_session_id?("s12-0123abcd") and not Protocol.server_session_id?("s1-0123ABCD"),
+    "made",
+  )
+
   try Test.assert(Protocol.valid_message_id?("msg_Ab-1") and not Protocol.valid_message_id?("msg.a"), "message ids")
   try Test.eq(Protocol.title_problem("A fine title"), none)
-  for bad in ["", "  ", "two\nlines", "tab\there", "x" * 201]
+  zwj = [0x1F468, 0x200D, 0x1F469].map { |code| String.from_code(code) }.join("")
+  try Test.eq(Protocol.title_problem("Family #{zwj}"), none)
+  blank = [
+    [0xA0],
+    [0x3000, 0x20, 0x2003],
+    [0x200B],
+    [0xFEFF, 0x78],
+    [0x61, 0x202E, 0x62],
+    [0x61, 0x2060],
+    [0x61, 0x2028],
+  ]
+
+  invisible = blank.map { |codes| codes.map { |code| String.from_code(code) }.join("") }
+  for bad in ["", "  ", "two\nlines", "tab\there", "x" * 201] + invisible
     try Test.assert(Protocol.title_problem(bad).some?, "a title: #{bad}")
   end
 

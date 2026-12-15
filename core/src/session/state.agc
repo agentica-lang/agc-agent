@@ -273,6 +273,8 @@ struct Running
   queued: Int = 0
   ## The size of the display when the turn started: what it shows of the turn after that, the events give again.
   shown: Int = 0
+  ## The place in the display of the turn's first user message: those from there on, queued ones too, are the turn's.
+  first_item: Int = 0
 end
 
 ## A command a client runs in the session folder.

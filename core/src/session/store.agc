@@ -119,6 +119,12 @@ struct Saved
   job_receipts: List[String] = []
 end
 
+## One of the messages that a turn started from together (`next_turn`): its id and what it said.
+struct Part
+  id: String
+  text: String
+end
+
 ## A wake parked for the next user message: its text and who sent it (`child:ID` or `extension`).
 struct Parked
   text: String
@@ -271,10 +277,19 @@ def append_user(
   parked: List[Parked] = [],
   pending_taken: List[Parked] = [],
   id: Optional[String] = none,
+  parts: List[Part] = [],
 ) -> Result[Void]
   fields = {"type": JSON.from("user"), "text": JSON.from(text)}
   for given in option_list(id)
     fields = fields.put("id", JSON.from(given))
+  end
+
+  # Several messages that started one turn: the model has them as one text, and the display one item each.
+  if parts.size > 1
+    fields = fields.put(
+      "parts",
+      JSON.array(parts.map { |part| JSON.object({"id": JSON.from(part.id), "text": JSON.from(part.text)}) }),
+    )
   end
 
   if typed != "" and typed != text
@@ -379,11 +394,15 @@ def append_settings(file: Ref, settings: Choice) -> Result[Void]
 end
 
 ## The name of the session in the lists, also in the file beside it (replaced whole, like the model's). It belongs to
-## the whole file, whatever branch the session is on. The record goes first: the side file only feeds the list.
+## the whole file, whatever branch the session is on. The record goes first, and a failed side file is an error too, so
+## no one is told of a title that the lists do not show; a load writes the side file again from the record.
 def append_title(file: Ref, title: String) -> Result[Void]
   try append(file, {"type": JSON.from("title"), "title": JSON.from(title)})
-  _ = file.port.replace.call(title_file(file.path), JSON.encode(JSON.object({"title": JSON.from(title)})))
-  ok()
+  write_title(file, title)
+end
+
+def write_title(file: Ref, title: String) -> Result[Void]
+  file.port.replace.call(title_file(file.path), JSON.encode(JSON.object({"title": JSON.from(title)})))
 end
 
 def save_prompt(file: Ref, prompt: Prompt) -> Result[Void]
@@ -589,7 +608,14 @@ def load(file: Ref, leaf: Optional[Int] = none) -> Result[Saved]
     end
   end
 
-  ok(totals(saved, entries))
+  whole = totals(saved, entries)
+  for title in option_list(whole.title)
+    if side_field(side_json(file, title_file(file.path)), "title") != some(title)
+      _ = write_title(file, title)
+    end
+  end
+
+  ok(whole)
 end
 
 ## The records of the branch the file is on now, in order, as JSON.
@@ -1108,11 +1134,23 @@ def added(saved: Saved, json: JSON.Value) -> Result[Saved]
       )
     "user" ->
       text = try field(json, "text")
-      shown = Protocol.Message(
-        role: Protocol.Role.User,
-        text: optional_string(json, "typed").unwrap_or(text),
-        id: optional_string(json, "id"),
-      )
+      shown_items = [
+        Protocol.Message(
+          role: Protocol.Role.User,
+          text: optional_string(json, "typed").unwrap_or(text),
+          id: optional_string(json, "id"),
+        ),
+      ]
+
+      parts = parts_of(json)
+      for at in (0...parts.size).to_a
+        item = Protocol.Message(role: Protocol.Role.User, text: parts[at].text, id: some(parts[at].id), queued: at > 0)
+        if at == 0
+          shown_items = [item]
+        else
+          shown_items = shown_items.push(item)
+        end
+      end
 
       if JSON.bool(JSON.get(json, "shells").unwrap_or(JSON.from(false))).unwrap_or(false)
         text = with_shells(saved.shells, text)
@@ -1154,7 +1192,7 @@ def added(saved: Saved, json: JSON.Value) -> Result[Saved]
       ok(
         saved.with(
           history: saved.history.push(message),
-          shown: saved.shown.push(shown),
+          shown: saved.shown + shown_items,
           users: users,
           open_user: true,
           folded: none,
@@ -1351,6 +1389,16 @@ end
 
 # The wakes a user record took, under `key` (`parked` it took, `pending` it took from its queue); a missing
 # or broken list is none.
+def parts_of(json: JSON.Value) -> List[Part]
+  parts: List[Part] = []
+  none_listed: List[JSON.Value] = []
+  for item in JSON.list(JSON.get(json, "parts").unwrap_or(JSON.null())).unwrap_or(none_listed)
+    parts = parts.push(Part(id: field(item, "id").unwrap_or(""), text: field(item, "text").unwrap_or("")))
+  end
+
+  parts
+end
+
 def wakes_of(json: JSON.Value, key: String) -> List[Parked]
   case JSON.get(json, key)
     ok(value) ->
@@ -1530,8 +1578,10 @@ def option_list[T](value: Optional[T]) -> List[T]
 end
 
 # An empty object when the file is missing or broken.
-def side_settings(file: Ref) -> JSON.Value
-  JSON.parse(file.port.read_text.call(settings_file(file.path)).unwrap_or("")).unwrap_or(JSON.object({}))
+def side_settings(file: Ref) -> JSON.Value = side_json(file, settings_file(file.path))
+
+def side_json(file: Ref, path: String) -> JSON.Value
+  JSON.parse(file.port.read_text.call(path).unwrap_or("")).unwrap_or(JSON.object({}))
 end
 
 def settings_file(path: String) -> String = "#{path.slice(0, path.length - EXTENSION.length)}#{SETTINGS_EXTENSION}"

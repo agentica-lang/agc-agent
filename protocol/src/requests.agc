@@ -3,6 +3,7 @@
 
 import Regex from "std/regex"
 import Kinds from "kinds"
+import Text from "text"
 import Wire from "wire"
 
 ## The thinking levels a session takes (`effort`), lowest first.
@@ -10,14 +11,22 @@ EFFORTS = ["low", "medium", "high"]
 ## The effort of `UpdateSession` that goes back to the model's own default.
 EFFORT_DEFAULT = "default"
 
-## An id a client picks for a session: it becomes the file name, so lowercase letters, digits, `_` and `-` only (no
-## case or dot collisions, no path), starting with a letter or digit, up to 64 characters, and never a name that
-## Windows reserves for a device.
-SESSION_ID = /\A[a-z0-9][a-z0-9_-]{0,63}\z/
-RESERVED_NAMES = [
-  "con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8", "com9", "lpt1", "lpt2",
-  "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
-]
+## An id a client picks for a session: it becomes the file name, so letters, digits, `_` and `-` only (no path or dot),
+## starting with a letter or digit, up to 64 characters, and never a name that Windows reserves for a device, in any
+## case. Upper case is allowed, as the OpenCode app makes its ids, so two ids that differ only in case name one file on
+## some systems: the server refuses the second (`session.exists`).
+SESSION_ID = /\A[A-Za-z0-9][A-Za-z0-9_-]{0,63}\z/
+RESERVED_NAMES = ["con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8", "com9"]
+RESERVED_LPT = ["lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9"]
+## The ids the server makes (`s3-1a2b3c4d`): a client never picks the shape, and the OpenCode compat id of one is
+## `ses_` before it.
+SERVER_ID = /\As[0-9]+-[0-9a-f]{8}\z/
+## The OpenCode compat id of a session: its own when it starts with `SESSION_ID_PREFIX`; `SESSION_ID_PREFIX` before a
+## server-made id; `SESSION_ID_PREFIX` and `OTHER_PREFIX` before any other id. So a client id that starts with the
+## prefix may not have the shape of either, and the map from the ids of the server to the compat ids has no clash.
+SESSION_ID_PREFIX = "ses_"
+OTHER_PREFIX = "x_"
+
 ## An id a client picks for a message. It has no `.`, which the ids derived from a message's own (a reply's) contain.
 MESSAGE_ID = /\A[A-Za-z0-9][A-Za-z0-9_-]{0,127}\z/
 ## The most characters of a session's title.
@@ -144,24 +153,39 @@ end
 
 def parse_decision(name: String) -> Result[Decision] = Wire.lookup(decisions(), &decision_name, "decision", name)
 
-def valid_session_id?(id: String) -> Bool = Regex.match?(id, SESSION_ID) and not RESERVED_NAMES.include?(id)
+def server_session_id?(id: String) -> Bool = Regex.match?(id, SERVER_ID)
+
+def valid_session_id?(id: String) -> Bool
+  return false if not Regex.match?(id, SESSION_ID)
+
+  folded = id.downcase
+  return false if RESERVED_NAMES.include?(folded) or RESERVED_LPT.include?(folded)
+  return true if not id.start_with?(SESSION_ID_PREFIX)
+
+  rest = id.slice(SESSION_ID_PREFIX.length, id.length - SESSION_ID_PREFIX.length)
+  not (server_session_id?(rest) or rest.start_with?(OTHER_PREFIX))
+end
 
 def valid_message_id?(id: String) -> Bool = Regex.match?(id, MESSAGE_ID)
 
-## Why `title` cannot name a session, none when it can: it must have a character, at most `MAX_TITLE_CHARS`, and no
-## control character (a line break included).
+## Why `title` cannot name a session, none when it can: it must show a character (not only spaces), have at
+## most `MAX_TITLE_CHARS`, and no control character, bidi control, zero-width space, or line break.
 def title_problem(title: String) -> Optional[String]
   text = title.strip
   return some("title is empty") if text.empty?
   return some("title is over #{MAX_TITLE_CHARS} characters") if text.length > MAX_TITLE_CHARS
 
+  shown = false
   for c in text.split("")
-    bytes = c.bytes.to_a
-    controlled = bytes[0] < 32 or bytes[0] == 127
-    c1 = bytes.size == 2 and bytes[0] == 194 and bytes[1] >= 128 and bytes[1] < 160
-    separator = bytes.size == 3 and bytes[0] == 226 and bytes[1] == 128 and (bytes[2] == 168 or bytes[2] == 169)
-    return some("title has a control character") if controlled or c1 or separator
+    code = c.code
+    if Text.control?(code) or Text.invisible?(code) or code == 0x2028 or code == 0x2029
+      return some("title has a control character")
+    end
+
+    shown = shown or not Text.space?(code)
   end
+
+  return some("title is empty") if not shown
 
   none
 end

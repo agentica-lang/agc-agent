@@ -185,7 +185,7 @@ def app(token: String, sessions: Sessions.Sessions, control: Control, host: Stri
     |> Bond.get("#{Protocol.MCP_PATH}/:name/log", ->(conn) { reply(conn, 200, mcp_log(sessions, conn)) })
     |> Bond.post(Protocol.RELOAD_PATH, ->(conn) { reply(conn, 200, reload(sessions)) })
     |> Bond.post(Protocol.SERVER_STOP_PATH, ->(conn) { reply(conn, 200, stop_route(control, conn)) })
-    |> Bond.post(all, ->(conn) { reply(conn, 201, create(sessions, conn)) })
+    |> Bond.post(all, ->(conn) { created(sessions, conn) })
     |> Bond.get(all, ->(conn) { reply(conn, 200, list(sessions)) })
     |> Bond.get(Protocol.PROVIDERS_PATH, ->(conn) { reply(conn, 200, providers(sessions)) })
     |> Bond.post(Protocol.PROVIDERS_PATH, ->(conn) { reply(conn, 200, refreshed_models(sessions)) })
@@ -224,6 +224,11 @@ end
 private
 
 STATUS_WAIT_MS = 55_000
+
+struct Created
+  body: String
+  existed: Bool
+end
 
 def status_reply(sessions: Sessions.Sessions, conn: Bond.Conn, slots: Channel[Bool]) -> Result[Bond.Conn]
   if not slots.send(true, 0).ok?
@@ -436,9 +441,24 @@ def running?(sessions: Sessions.Sessions) -> Bool
   end
 end
 
-def create(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[String]
+# `201` for a new session, `200` for the session that the id of the request already was.
+def created(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.Conn]
+  case create(sessions, conn)
+    ok(made) -> ok(json(conn, ok_status(made), made.body))
+    error(e) -> ok(failure(conn, e))
+  end
+end
+
+def ok_status(made: Created) -> Int
+  return 200 if made.existed
+
+  201
+end
+
+def create(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Created]
   request = try Protocol.decode_new_session(try String.from_bytes(conn.body))
-  id = try Sessions.create(sessions, request)
+  made = try Sessions.create(sessions, request)
+  id = made.id
   profile = case Sessions.snapshot(sessions, id)
     ok(session) ->
       if request.remember == some(true) and (request.provider.some? or request.model.some?)
@@ -449,7 +469,8 @@ def create(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[String]
     error(_) -> none
   end
 
-  ok(Protocol.encode_session_created(Protocol.SessionCreated(id: id, profile: profile)))
+  body = Protocol.encode_session_created(Protocol.SessionCreated(id: id, profile: profile))
+  ok(Created(body: body, existed: made.existed))
 end
 
 def list(sessions: Sessions.Sessions) -> Result[String]
@@ -883,6 +904,7 @@ def status_of(kind: String) -> Int
 
   if [
     Protocol.KIND_SESSION_BUSY,
+    Protocol.KIND_SESSION_EXISTS,
     Protocol.KIND_APPROVAL_RESOLVED,
     Protocol.KIND_RELOAD_BUSY,
     Protocol.KIND_MCP_STARTING,

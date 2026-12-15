@@ -431,7 +431,7 @@ end
 def printable(text: String) -> String = text.split("").map { |c| shown(c) }.join("")
 
 ## A control character (C0, C1) or a bidi control, which could reorder what a screen shows.
-def control?(code: Int) -> Bool = code < 0x20 or (code >= 0x7f and code < 0xa0) or Protocol.BIDI.include?(code)
+def control?(code: Int) -> Bool = Protocol.control?(code)
 
 ## What a client says of a session's profile: its name and where it comes from, unless it is the built-in `build`,
 ## then each warning of the server about it, printable.
