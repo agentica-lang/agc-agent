@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+- A transport timeout that cuts a streamed call's body is a network failure, retried with backoff only while nothing reached the client, so a partial reply is never duplicated.
+- The exact TUI output rate is shown only for calls with at least one second of measured output, avoiding extreme readings from very short calls.
+- When a provider reports reasoning tokens apart, the TUI rate is the answer's alone if the answer lasted at least a second, and the whole output rate otherwise (new `call_answer`, `call_reasoning`, `answer_ms` and `reasoning_ms` in `usage`); the live estimate now takes the last second streamed, or since the first piece when nothing falls outside it, instead of the whole call so far.
+
 - `agent_send` to a subagent whose turn runs is no longer refused for retained children: the message queues into the child's turn like a user message landing mid-turn, is delivered at its next step boundary steering the running turn without cancelling it, and takes no cap slot (`agent_stop` remains the interrupt). It runs under that turn's timeout deadline; a turn the parent did not start (a job note's), or the next turn the message starts when it lands as the turn ends, gets a full timeout of its own.
 - A session that had a client attached and then has none for at least `FINN_DISCONNECT_GRACE_MS` (default 30 s, `disconnect_grace_ms` in the config file; 0 disables) now has its running subagent turns stopped by the server: the parent turn itself continues, the children stay open (retained history preserved), and starting a subagent or sending to one is refused until a client reconnects. A subagent's answer that would start a turn past the grace parks until the next user message (a reconnect alone does not resume it); detached work (`finn -p --detach`) is exempt while its turn runs, and so are the subagents it reaches and their answers. The grace counts only from a client leaving: a session no client has attached to since the server loaded it is not subject to it.
 - `POST /v1/sessions/ID/messages` takes `"detach": true` for detached work, which `finn -p --detach` sends; a message without it is never detached work.

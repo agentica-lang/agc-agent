@@ -743,7 +743,8 @@ end
 ## An event with no time of output, which changes from run to run.
 def untimed(event: Protocol.Event) -> Protocol.Event
   case event
-    Protocol.Event.Usage(usage) -> Protocol.Event.Usage(usage.with(output_ms: none))
+    Protocol.Event.Usage(usage) ->
+      Protocol.Event.Usage(usage.with(output_ms: none, answer_ms: none, reasoning_ms: none))
     _ -> event
   end
 end

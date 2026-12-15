@@ -266,9 +266,12 @@ def test_the_footer_shows_the_rate_of_the_output() -> Result[Void]
   model = model_of(100, 8).with(generation: 1, id: "s1", serving: "local/m")
   try Test.assert(not rows(model).last.include?("tok/s"), rows(model).last)
   event = ->(n: Int, e: Protocol.Event) { App.Msg.Stream(1, [Client.Item.Event(some(n), e)]) }
-  # The call began streaming ten seconds ago.
-  streaming = model.with(streamed: some(Rate.Streamed(first_ms: Time.monotonic_ms - 10_000)))
-  text = Protocol.Event.TextDelta(Protocol.TextDelta(text: "x" * 400))
+  # The call began streaming ten seconds ago; 360 chars were counted 900 ms ago, inside the last second, so this
+  # piece's estimate takes the time since the first piece (no point falls outside that second).
+  began = Time.monotonic_ms - 10_000
+  counted = Rate.Streamed(first_ms: began, chars: 360, points: [Rate.Point(at_ms: began + 9_100, chars: 360)])
+  streaming = model.with(streamed: some(counted))
+  text = Protocol.Event.TextDelta(Protocol.TextDelta(text: "x" * 40))
   live = App.update(streaming, event.call(1, text)).model
   try Test.assert(rows(live).last.include?("~10 tok/s"), rows(live).last)
   used = Protocol.Usage(input: 1, output: 300, cache_read: 0, cache_write: 0, context: 1)

@@ -537,10 +537,20 @@ def call_model(turn: Turn, messages: List[LLM.Message], shown: ATS[String, Bool]
 
   stream = try RequestBudget.stream(turn.provider, history, ->(kept) { request.with(messages: kept) }, turn.artifacts)
   first: Optional[Int] = none
+  answer_first: Optional[Int] = none
+  thinking_first: Optional[Int] = none
   while true
     event = stream.events.recv(60000)
     if first.none? and output?(event)
       first = some(Time.monotonic_ms)
+    end
+
+    if answer_first.none? and answer?(event)
+      answer_first = some(Time.monotonic_ms)
+    end
+
+    if thinking_first.none? and thinking?(event)
+      thinking_first = some(Time.monotonic_ms)
     end
 
     case event
@@ -557,7 +567,20 @@ def call_model(turn: Turn, messages: List[LLM.Message], shown: ATS[String, Bool]
 
   ended = Time.monotonic_ms
   response = try LLM.response(stream)
-  used = usage(response.usage, turn.listed).with(output_ms: first.map { |at| ended - at })
+  reasoning_ms: Optional[Int] = none
+  for at in option_list(thinking_first)
+    phase_end = answer_first.unwrap_or(ended)
+    if phase_end >= at
+      reasoning_ms = some(phase_end - at)
+    end
+  end
+
+  used = usage(response.usage, turn.listed).with(
+    output_ms: first.map { |at| ended - at },
+    answer_ms: answer_first.map { |at| ended - at },
+    reasoning_ms: reasoning_ms,
+  )
+
   turn.link.emit.call(Protocol.Event.Usage(used))
   ok(response)
 end
@@ -588,10 +611,36 @@ def output?(event: Result[LLM.Event]) -> Bool
   end
 end
 
+# A piece of the answer that is not thinking: text or a tool call.
+def answer?(event: Result[LLM.Event]) -> Bool
+  case event
+    ok(LLM.Event.TextDelta(_)) -> true
+    ok(LLM.Event.ToolUseStart(_)) -> true
+    ok(LLM.Event.ToolInputDelta(_)) -> true
+    _ -> false
+  end
+end
+
+# A piece of thinking.
+def thinking?(event: Result[LLM.Event]) -> Bool
+  case event
+    ok(LLM.Event.ThinkingDelta(_)) -> true
+    _ -> false
+  end
+end
+
 def usage(u: LLM.Usage, listed: Optional[Catalog.Model]) -> Protocol.Usage
   cost: Optional[Float] = none
   for model in option_list(listed)
     cost = Catalog.cost(model, u)
+  end
+
+  # The answer apart from the reasoning, only when the provider reported the reasoning within its output.
+  reasoning: Optional[Int] = none
+  answer: Optional[Int] = none
+  if u.reasoning > 0 and u.reasoning <= u.output
+    reasoning = some(u.reasoning)
+    answer = some(u.output - u.reasoning)
   end
 
   Protocol.Usage(
@@ -601,6 +650,8 @@ def usage(u: LLM.Usage, listed: Optional[Catalog.Model]) -> Protocol.Usage
     cache_write: u.cache_write,
     context: u.input + u.cache_read + u.cache_write,
     cost: cost,
+    call_reasoning: reasoning,
+    call_answer: answer,
   )
 end
 

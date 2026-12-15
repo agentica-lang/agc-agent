@@ -140,8 +140,17 @@ struct Usage
   window: Optional[Int] = none
   ## The output tokens of this call alone (`output` is the session's).
   call_output: Optional[Int] = none
+  ## The reasoning tokens within `call_output`, when the provider reports them apart from the rest of its output.
+  call_reasoning: Optional[Int] = none
+  ## The output tokens of this call without its reasoning (`call_output` less `call_reasoning`); none with it.
+  call_answer: Optional[Int] = none
   ## The milliseconds from the call's first output (text, thinking or a tool call) to its end; none when it gave none.
   output_ms: Optional[Int] = none
+  ## The milliseconds from the call's first answer piece (text or a tool call) to its end; none when it gave none.
+  answer_ms: Optional[Int] = none
+  ## The milliseconds from the call's first thinking piece to its first answer piece, or to its end when it gave
+  ## none; none when it gave no thinking.
+  reasoning_ms: Optional[Int] = none
   ## The child session whose call it prices; none for a call of the session itself.
   session: Optional[String] = none
 end
@@ -194,7 +203,11 @@ struct UsageWire
   session_cost: JSON.Field[Float]
   window: JSON.Field[Int]
   call_output: JSON.Field[Int]
+  call_reasoning: JSON.Field[Int]
+  call_answer: JSON.Field[Int]
   output_ms: JSON.Field[Int]
+  answer_ms: JSON.Field[Int]
+  reasoning_ms: JSON.Field[Int]
   session: JSON.Field[String]
 end
 
@@ -495,7 +508,11 @@ def usage_wire(usage: Usage) -> UsageWire
     session_cost: Wire.field(usage.session_cost),
     window: Wire.field(usage.window),
     call_output: Wire.field(usage.call_output),
+    call_reasoning: Wire.field(usage.call_reasoning),
+    call_answer: Wire.field(usage.call_answer),
     output_ms: Wire.field(usage.output_ms),
+    answer_ms: Wire.field(usage.answer_ms),
+    reasoning_ms: Wire.field(usage.reasoning_ms),
     session: text_field(usage.session),
   )
 end
@@ -513,14 +530,77 @@ def usage_of_wire(wire: UsageWire) -> Result[Usage]
     session_cost: Wire.optional(wire.session_cost),
     window: Wire.optional(wire.window),
     call_output: Wire.optional(wire.call_output),
+    call_reasoning: Wire.optional(wire.call_reasoning),
+    call_answer: Wire.optional(wire.call_answer),
     output_ms: Wire.optional(wire.output_ms),
+    answer_ms: Wire.optional(wire.answer_ms),
+    reasoning_ms: Wire.optional(wire.reasoning_ms),
     session: Wire.optional(wire.session),
   )
 
   counts = [usage.input, usage.output, usage.cache_read, usage.cache_write, usage.context]
-  optional = Wire.option_list(usage.window) + Wire.option_list(usage.call_output) + Wire.option_list(usage.output_ms)
+  optional = (
+    Wire.option_list(usage.window) +
+    Wire.option_list(usage.call_output) +
+    Wire.option_list(usage.call_reasoning) +
+    Wire.option_list(usage.call_answer) +
+    Wire.option_list(usage.output_ms) +
+    Wire.option_list(usage.answer_ms) +
+    Wire.option_list(usage.reasoning_ms)
+  )
+
   for value in counts + optional
     try Wire.non_negative("usage", value)
+  end
+
+  # The reasoning and answer apart add up to the output of the call, when all three come.
+  for output in Wire.option_list(usage.call_output)
+    for reasoning in Wire.option_list(usage.call_reasoning)
+      for answer in Wire.option_list(usage.call_answer)
+        if reasoning > output or answer + reasoning != output
+          return error("call_answer and call_reasoning do not add up to call_output", kind: Kinds.KIND_INVALID)
+        end
+      end
+    end
+  end
+
+  # The split comes together or not at all, and only against the output of the call it splits.
+  if usage.call_reasoning.some? and usage.call_answer.none?
+    return error("call_reasoning without call_answer", kind: Kinds.KIND_INVALID)
+  end
+
+  if usage.call_answer.some? and usage.call_reasoning.none?
+    return error("call_answer without call_reasoning", kind: Kinds.KIND_INVALID)
+  end
+
+  if usage.call_answer.some? and usage.call_output.none?
+    return error("call_answer without call_output", kind: Kinds.KIND_INVALID)
+  end
+
+  # A phase time comes with the whole output time it is part of.
+  if usage.answer_ms.some? and usage.output_ms.none?
+    return error("answer_ms without output_ms", kind: Kinds.KIND_INVALID)
+  end
+
+  if usage.reasoning_ms.some? and usage.output_ms.none?
+    return error("reasoning_ms without output_ms", kind: Kinds.KIND_INVALID)
+  end
+
+  # Neither phase, nor both together, outlasts the whole output it is part of.
+  for output_ms in Wire.option_list(usage.output_ms)
+    for answer_ms in Wire.option_list(usage.answer_ms)
+      return error("answer_ms is over output_ms", kind: Kinds.KIND_INVALID) if answer_ms > output_ms
+
+      for reasoning_ms in Wire.option_list(usage.reasoning_ms)
+        if answer_ms + reasoning_ms > output_ms
+          return error("answer_ms and reasoning_ms are over output_ms", kind: Kinds.KIND_INVALID)
+        end
+      end
+    end
+
+    for reasoning_ms in Wire.option_list(usage.reasoning_ms)
+      return error("reasoning_ms is over output_ms", kind: Kinds.KIND_INVALID) if reasoning_ms > output_ms
+    end
   end
 
   for cost in Wire.option_list(usage.cost) + Wire.option_list(usage.turn_cost) + Wire.option_list(usage.session_cost)
