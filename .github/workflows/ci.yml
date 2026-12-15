@@ -16,8 +16,8 @@ concurrency:
 env:
   # Each job has a GitHub-hosted runner of its own with 4 vCPUs, so each runs four things at once.
   JOBS: 4
-  AGENTICA_VERSION: 0.42.1
-  AGENTICA_SHA256: 817185f56170eef8aa3ef6a5187aead839b40867d4c1d5826368910091eba54f
+  AGENTICA_VERSION: 0.45.2
+  AGENTICA_SHA256: 555c458f50780e3edbec2b52cd1f12d37e143191dbca2e8f145d75db4d0b322a
 
 jobs:
   # What a pull request changed decides which jobs run: `code` is every file but the user guide and the top-level .md
