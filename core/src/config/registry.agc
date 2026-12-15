@@ -376,6 +376,17 @@ def publish(observers: List[Observer], seen: Spec.Seen) -> Void
   end
 end
 
+## How many events an observer lost since it asked last (its inbox was full; `dropped` is the table of its `Observer`),
+## and forgets them: an observer that cannot go on with a gap asks after each event.
+def take_dropped(dropped: ATS[String, Int]) -> Int
+  lost = dropped.add(DROPPED, 0)
+  if lost > 0
+    _ = dropped.add(DROPPED, -lost)
+  end
+
+  lost
+end
+
 ## Closes the inboxes of the observers without waiting for their tasks: each still gets the events in its inbox.
 def close_observers(observers: List[Observer]) -> Void
   for observer in observers

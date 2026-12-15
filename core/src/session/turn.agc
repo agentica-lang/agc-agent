@@ -342,7 +342,13 @@ def start_turn(
   )
 
   answer(reply, ok(Protocol.MessageAccepted(turn_id: turn_id, id: some(id))))
-  begun = Protocol.TurnStarted(turn_id: turn_id, history_size: some(started.display.size), source: source)
+  begun = Protocol.TurnStarted(
+    turn_id: turn_id,
+    history_size: some(started.display.size),
+    source: source,
+    message_id: items[items.size - 1].id,
+  )
+
   Stream.emit(noted(started, source), Protocol.Event.TurnStarted(begun))
 end
 
@@ -752,7 +758,7 @@ def commit(
       ok(_) ->
         message = Protocol.Message(role: Protocol.Role.User, text: queued.typed, id: some(user_id), queued: true)
         shown = shown.with(display: shown.display.push(message), queued: shown.queued.drop(1))
-        shown = delivered(shown, queued.id, queued.typed)
+        shown = delivered(shown, queued.id, queued.typed, user_id)
         return shown if shown.broken.some?
       error(e) -> return Stream.broke(shown, e)
     end
@@ -768,9 +774,9 @@ def commit(
 end
 
 ## The running turn sends the queued message `id` with its next call: the clients show it as a user message.
-def delivered(state: Session.State, id: String, typed: String) -> Session.State
+def delivered(state: Session.State, id: String, typed: String, user_id: String) -> Session.State
   for running in option_list(state.turn)
-    event = Protocol.MessageDelivered(turn_id: running.id, text: typed, message_id: some(id))
+    event = Protocol.MessageDelivered(turn_id: running.id, text: typed, message_id: some(id), id: some(user_id))
     return Stream.emit(state, Protocol.Event.MessageDelivered(event))
   end
 
@@ -1143,7 +1149,7 @@ def next_turn(state: Session.State) -> Session.State
   # delivered now. A client that attaches meanwhile gets the history without them, and draws them from the events.
   started = started.with(turn: started.turn.map { |t| t.with(shown: t.shown - state.queued.size) })
   for waiting in state.queued
-    started = delivered(started, waiting.id, waiting.text)
+    started = delivered(started, waiting.id, waiting.text, waiting.user_id)
   end
 
   started

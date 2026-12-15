@@ -9,6 +9,8 @@ import HTTP from "std/http"
 import Bond from "pkg/bond/bond"
 import Protocol from "pkg/protocol/protocol"
 import Cli from "../config/cli"
+import EventTypes from "opencode_event_types"
+import Hub from "opencode_hub"
 import Config from "../config/config"
 import Sessions from "../session/session"
 import Auth from "opencode_auth"
@@ -43,6 +45,7 @@ def app(
   tmp: String,
   sessions: Optional[Sessions.Sessions] = none,
   draining: Optional[Fn[Bool]] = none,
+  hub: Optional[Hub.Hub] = none,
 ) -> Bond.App
   built = Bond.app()
   built = built |> Bond.before(->(conn) { ok(guard(password, cors, draining, conn)) })
@@ -56,7 +59,41 @@ def app(
     none -> nil
   end
 
+  case hub
+    some(events) -> built = built |> Bond.get("/api/event", ->(conn) { event_stream(events, conn) })
+    none -> nil
+  end
+
   built |> Bond.not_found(->(conn) { ok(no_route(conn)) })
+end
+
+## `GET /api/event`: the stream of the hub, which starts with `server.connected`. The password and the origin were
+## checked before this runs, so nothing is made for a request that is refused; the query is too, before a place is
+## taken. A `HEAD` gets the headers of the stream and no stream (OpenCode answers it so), and a `types` value that is
+## not an event type of OpenCode 2.5.1, or a query that does not decode, is its `400`.
+def event_stream(hub: Hub.Hub, conn: Bond.Conn) -> Result[Bond.Conn]
+  types = Bond.query_all(conn, "types")
+  return ok(json(conn, 400, Wire.encode_query_error("the query string is not valid"))) if not types.ok?
+
+  case EventTypes.unknown(types.unwrap!)
+    some(name) -> return ok(json(conn, 400, EventTypes.refusal(name)))
+    none -> nil
+  end
+
+  if conn.method == "HEAD"
+    return ok(stream_headers(Bond.header(Bond.text(conn, 200, ""), "content-type", "text/event-stream")))
+  end
+
+  case Hub.open(hub, types.unwrap!)
+    ok(out) -> ok(stream_headers(Bond.sse(conn, out)))
+    error(e) -> ok(json(conn, 503, Wire.encode_error("ServiceUnavailableError", e.message)))
+  end
+end
+
+def stream_headers(conn: Bond.Conn) -> Bond.Conn
+  headed = Bond.header(conn, "cache-control", "no-cache, no-transform")
+  headed = Bond.header(headed, "x-accel-buffering", "no")
+  Bond.header(headed, "x-content-type-options", "nosniff")
 end
 
 ## The phase 2 reads over Finn's sessions: the session list, active, one and its messages (one by id, and the

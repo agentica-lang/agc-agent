@@ -1,0 +1,5 @@
+{"case":"f2_provider_500","server":"finn core","timeline":[
+{"kind":"frame","event":"turn_started","id":1,"data":{"turn_id":"turn-1-fx000002","history_size":1}},
+{"kind":"frame","event":"error","id":2,"data":{"kind":"llm.server","message":"llm: HTTP 500: fake provider exploded"}},
+{"kind":"frame","event":"turn_finished","id":3,"data":{"turn_id":"turn-1-fx000002","stop_reason":"error","history_size":2}}
+]}

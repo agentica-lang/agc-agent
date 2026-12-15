@@ -119,6 +119,11 @@ struct Options
   compat_host: String = "127.0.0.1"
   compat_port: Int = 4096
   compat_cors: List[String] = []
+  ## The event stream of the compat listener: how long a quiet one waits before a heartbeat, the frames a connection
+  ## may be behind by, and the connections at once.
+  compat_heartbeat_ms: Int = 15_000
+  compat_queue: Int = 4096
+  compat_streams_max: Int = 64
   keep_events: Int = 1000
   approval_timeout_ms: Int = 90000
   ## How long a stop of the server waits for the running turns before it cancels them.

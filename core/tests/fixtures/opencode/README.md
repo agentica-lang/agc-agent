@@ -53,3 +53,7 @@ Sanitized as above: `ses_`/`msg_` ids become `*_fixture0001` in order of first a
 | `cors.preflight.json` | `OPTIONS` preflights from the app's origins: the requested headers are reflected and `Vary` names `Origin, Access-Control-Request-Headers` |
 | `prompt.idempotency.json` | `POST session` with an id (and again), the prompt, the same prompt id again, the same id in another session (`409` `ConflictError`), a bad id, a missing text and a bad body (`400` `InvalidRequestError`, `kind:"Payload"`), an unknown session (`404`), the rename (`204`) and the delete (`204`); the writes test compares the keys of the answers |
 | `turn.interrupt.json` | `POST interrupt` with no turn (`{"interrupted":false}`) and during one (`true`); the writes test reads the idle answer |
+
+## `events/` (phase 3c)
+
+Only the frames the event stream's tests compare, cut from the phase 3 recordings of OpenCode 2.5.1 (`oc.*.json`: the `session.*` and `session.execution.*` events, their data as sent, without the times) and of Finn's own events for the same turns (`finn.*.json`: `turn_started`, `usage`, `error` and `turn_finished`, as the observers get them). Nothing else of the recordings is kept.

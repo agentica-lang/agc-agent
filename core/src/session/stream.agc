@@ -205,6 +205,19 @@ def unsent(state: Session.State) -> Session.State
   state.with(queued: [], subscribers: live)
 end
 
+## Tells the observers of something about the session that is no event of its stream (`session_renamed`).
+def announce(state: Session.State, name: String, data: Map[String, JSON.Value]) -> Void
+  observers = state.setup.observers
+  return if not Extensions.wanted?(observers, name)
+
+  setup = state.setup
+  body = JSON.object(data.put("id", JSON.from(setup.id)))
+  Extensions.publish(
+    observers,
+    Extensions.Seen(session: setup.id, root: setup.ctx.root, name: name, data: body, parent: setup.parent),
+  )
+end
+
 private
 
 # A call's usage added to the session's sums: the output, the cost and, when `to_turn`, the turn's cost; `counted` is

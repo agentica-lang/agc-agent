@@ -89,7 +89,13 @@ end
 # The fields of a child's provenance: each event with them encodes and decodes back the same, and JSON
 # without them still reads, with none.
 def test_child_session_fields_round_trip() -> Result[Void]
-  started = Protocol.TurnStarted(turn_id: "t1", history_size: some(2), source: some("child:s2"))
+  started = Protocol.TurnStarted(
+    turn_id: "t1",
+    history_size: some(2),
+    source: some("child:s2"),
+    message_id: some("msg_a"),
+  )
+
   try Test.eq(
     Protocol.decode_event("turn_started", Protocol.encode_event(Protocol.Event.TurnStarted(started))),
     ok(Protocol.Event.TurnStarted(started)),

@@ -176,8 +176,8 @@ def groups_of(history: List[Protocol.Message], first_index: Int, running: Bool =
       groups = List.concat(groups, turn_of(first_at, items, finish, anchor, true, not item.queued))
       items = []
       finish = none
-      anchor = item.id
-      groups = groups.push(MessageGroup(kind: "user", first_index: absolute, items: [item], anchor: item.id))
+      anchor = item.id.map { |own| app_message_id(own) }
+      groups = groups.push(MessageGroup(kind: "user", first_index: absolute, items: [item], anchor: anchor))
     else
       if items.empty? and finish.none?
         first_at = absolute
@@ -228,6 +228,15 @@ def encode_group(
   head = "{\"id\":#{Wire.quoted(id)},\"time\":#{time},\"type\":\"assistant\""
   head = "#{head},\"agent\":#{Wire.quoted(agent)}#{model_text},\"content\":[#{parts.join(",")}]"
   EncodedMessage(text: "#{head}#{finish_text}}")
+end
+
+## The id that the app knows a user message by: its own when it is an `msg_` id, else `msg_~` and the id (the schema of
+## the app needs `msg_`, and `~` is in no id that a client may send, so no real id is taken). The ids of an idle row and
+## of the end event of its turn are made from it, so the read and the event give one.
+def app_message_id(id: String) -> String
+  return id if id.start_with?(MSG_PREFIX)
+
+  "#{MSG_PREFIX}~#{id}"
 end
 
 ## The id every read of a message answers to, whatever its kind: a user message's own, and a reply's and an idle

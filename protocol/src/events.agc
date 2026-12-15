@@ -63,11 +63,14 @@ end
 ## `history_size` in `turn_started` and `turn_finished` is the size of the session's `history` once the event happened
 ## (the user message is in it at the start, the answer, if any, at the end); none in an event of an older server. A
 ## client that reads the session again after a `resync` prints the history from there. `source` is who sent the
-## message when the user did not (see `MessageQueued`).
+## message when the user did not (see `MessageQueued`). `message_id` is the id of the user message that the turn's
+## idle row is named after when it starts: the one that began it, a wake's too (the server gives it one), or the last
+## of the messages that it started from together; none only in an event of an older server.
 struct TurnStarted
   turn_id: String
   history_size: Optional[Int] = none
   source: Optional[String] = none
+  message_id: Optional[String] = none
 end
 
 struct TextDelta
@@ -163,6 +166,14 @@ struct MessageQueuedWire
   source: JSON.Field[String]
 end
 
+## A delivered message without an `id` has no `id` key, as an older server sent it.
+struct MessageDeliveredWire
+  turn_id: String
+  text: String
+  message_id: Optional[String] = none
+  id: JSON.Field[String]
+end
+
 ## A call without a child session has no `session` key, as an older server sent it.
 struct ToolStartedWire
   call_id: String
@@ -224,11 +235,13 @@ end
 
 ## The turn `turn_id` read the queued message `message_id` and sent it with the call it is making, after the answer and
 ## the tool results so far: a client shows it as a user message from here. A turn that ended before it read the message
-## starts the next one with it, and this event comes after that turn's `turn_started`.
+## starts the next one with it, and this event comes after that turn's `turn_started`. `id` is the id of the user message
+## that it became (the `id` of the `202` of its sender, which the history keeps), none in an event of an older server.
 struct MessageDelivered
   turn_id: String
   text: String
   message_id: Optional[String] = none
+  id: Optional[String] = none
 end
 
 ## A command a client ran with `POST /v1/sessions/ID/shell`. With `context`, its output goes to the model before the
@@ -387,6 +400,7 @@ def encode_event(event: Event) -> String
         turn_id: data.turn_id,
         history_size: field(data.history_size),
         source: text_field(data.source),
+        message_id: text_field(data.message_id),
       )
 
       JSON.encode(wire)
@@ -416,7 +430,7 @@ def encode_event(event: Event) -> String
     Event.Error(data) -> Errors.encode_failure(data)
     Event.Resync -> "{}"
     Event.MessageQueued(data) -> encode_queued(data)
-    Event.MessageDelivered(data) -> JSON.encode(data)
+    Event.MessageDelivered(data) -> encode_delivered(data)
     Event.ShellStarted(data) -> JSON.encode(data)
     Event.ShellFinished(data) -> JSON.encode(data)
     Event.Todos(data) -> JSON.encode(data)
@@ -439,7 +453,7 @@ def decode_event(name: String, data: String) -> Result[Event]
     EventKind.Error -> ok(Event.Error(try Errors.decode_failure(data)))
     EventKind.Resync -> decode_resync(data)
     EventKind.MessageQueued -> decode_queued(data)
-    EventKind.MessageDelivered -> ok(Event.MessageDelivered(try Wire.decode(data, MessageDelivered.codec)))
+    EventKind.MessageDelivered -> decode_delivered(data)
     EventKind.ShellStarted -> ok(Event.ShellStarted(try Wire.decode(data, ShellStarted.codec)))
     EventKind.ShellFinished -> decode_shell_finished(data)
     EventKind.Todos -> decode_todos(data)
@@ -471,6 +485,7 @@ def shape() -> List[String]
     Wire.record("UsageWire", UsageWire.members),
     Wire.record("MessageQueued", MessageQueued.members),
     Wire.record("MessageQueuedWire", MessageQueuedWire.members),
+    Wire.record("MessageDeliveredWire", MessageDeliveredWire.members),
     Wire.record("ToolStartedWire", ToolStartedWire.members),
     Wire.record("ToolFinishedWire", ToolFinishedWire.members),
     Wire.record("ApprovalRequestedWire", ApprovalRequestedWire.members),
@@ -697,6 +712,7 @@ struct TurnStartedWire
   turn_id: String
   history_size: JSON.Field[Int]
   source: JSON.Field[String]
+  message_id: JSON.Field[String]
 end
 
 struct TurnFinishedWire
@@ -794,6 +810,7 @@ def decode_turn_started(data: String) -> Result[Event]
     turn_id: wire.turn_id,
     history_size: try history_size(wire.history_size),
     source: Wire.optional(wire.source),
+    message_id: Wire.optional(wire.message_id),
   )
 
   ok(Event.TurnStarted(started))
@@ -820,6 +837,31 @@ def decode_queued(data: String) -> Result[Event]
         text: wire.text,
         message_id: wire.message_id,
         source: Wire.optional(wire.source),
+      ),
+    ),
+  )
+end
+
+def encode_delivered(delivered: MessageDelivered) -> String
+  wire = MessageDeliveredWire(
+    turn_id: delivered.turn_id,
+    text: delivered.text,
+    message_id: delivered.message_id,
+    id: text_field(delivered.id),
+  )
+
+  JSON.encode(wire)
+end
+
+def decode_delivered(data: String) -> Result[Event]
+  wire = try Wire.decode(data, MessageDeliveredWire.codec)
+  ok(
+    Event.MessageDelivered(
+      MessageDelivered(
+        turn_id: wire.turn_id,
+        text: wire.text,
+        message_id: wire.message_id,
+        id: Wire.optional(wire.id),
       ),
     ),
   )
