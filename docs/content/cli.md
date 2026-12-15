@@ -97,6 +97,7 @@ Type them in either client:
 | `/jobs` | [background jobs](#the-jobs-panel) of this session in the side panel of `finn`: read output or kill a running job |
 | `/agents` | the session's [subagents](tools.md#sub-agents) in a centered dialog of `finn` (or `F4`), with their states, models, profiles and places; Enter opens a read-only transcript of the selected child and `s` stops a running one |
 | `/profile [NAME]` | change the [profile](tools.md#profiles) between turns (Tab completes it in `finn`); alone, list them (in the side panel of `finn`) |
+| `/rename TITLE` | name the session: the lists show the title in place of the first message |
 | `/compact` | fold the history into a summary now |
 | `/login [PROVIDER]` | set up a provider (`finn`) |
 | `/logout [PROVIDER]` | remove a stored key; alone, every one |

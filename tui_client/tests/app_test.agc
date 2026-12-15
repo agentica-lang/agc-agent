@@ -488,6 +488,25 @@ def test_the_profile_command_changes_the_footer() -> Result[Void]
   Test.assert(refused.include?("change the profile after it"), refused)
 end
 
+# `/rename TITLE` sends the title for the session and says so; a refusal of the server is shown.
+def test_the_rename_command_sends_the_title() -> Result[Void]
+  backend = Client.unreachable_backend().with(
+    update_session: ->(_id: String, change: Protocol.UpdateSession) {
+      return ok() if change.title == some("Fix it")
+
+      error("the title was #{change.title}")
+    },
+  )
+
+  done = App.update(
+    model_of(60, 12).with(backend: backend, id: "s1", prompt: "/rename Fix it", cursor: 14),
+    enter(),
+  ).model
+
+  drawn = rows(done).join("\n")
+  Test.assert(drawn.include?("session named Fix it"), drawn)
+end
+
 # The status line names the session's profile, unless it is the built-in `build`.
 # The session's slash commands are suggested after `/` with the clients' own, and Tab completes one; `/help` reads
 # them again.

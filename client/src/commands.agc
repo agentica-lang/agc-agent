@@ -55,6 +55,11 @@ COMMANDS = [
   ),
   Usage(name: "/jobs", about: "background jobs in finn: Enter reads output, Delete then y kills"),
   Usage(name: "/agents", about: "the session's subagents"),
+  Usage(
+    name: "/rename",
+    args: "TITLE",
+    about: "name the session: the lists show the title in place of the first message",
+  ),
   Usage(name: "/compact", about: "fold the history into a summary now"),
   Usage(
     name: "/login",
@@ -111,6 +116,8 @@ enum Command
   Mcp(Optional[String], Bool)
   Jobs
   Agents
+  ## Names the session; the title is the rest of the line.
+  Rename(String)
   Compact
   ## The last lines of the server log.
   Logs(Int)
@@ -424,7 +431,7 @@ end
 def printable(text: String) -> String = text.split("").map { |c| shown(c) }.join("")
 
 ## A control character (C0, C1) or a bidi control, which could reorder what a screen shows.
-def control?(code: Int) -> Bool = code < 0x20 or (code >= 0x7f and code < 0xa0) or Protocol.BIDI.include?(code)
+def control?(code: Int) -> Bool = Protocol.control?(code)
 
 ## What a client says of a session's profile: its name and where it comes from, unless it is the built-in `build`,
 ## then each warning of the server about it, printable.
@@ -574,6 +581,7 @@ def command(name: String, argument: String) -> Result[Command]
     "/mcp" -> mcp(argument)
     "/jobs" -> bare(Command.Jobs, name, argument)
     "/agents" -> bare(Command.Agents, name, argument)
+    "/rename" -> renaming(argument)
     "/compact" -> bare(Command.Compact, name, argument)
     "/logs" -> logs(argument)
     "/reload" -> bare(Command.Reload, name, argument)
@@ -610,6 +618,17 @@ def mcp(argument: String) -> Result[Command]
   end
 
   ok(Command.Mcp(some(name), reconnecting))
+end
+
+def renaming(argument: String) -> Result[Command]
+  return error("/rename takes the new title, as in /rename Fix the login", kind: KIND_COMMAND) if argument == ""
+
+  case Protocol.title_problem(argument)
+    some(problem) -> return error("/rename: #{problem}", kind: KIND_COMMAND)
+    none -> nil
+  end
+
+  ok(Command.Rename(argument.strip))
 end
 
 def logs(argument: String) -> Result[Command]

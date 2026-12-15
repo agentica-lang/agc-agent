@@ -48,6 +48,7 @@ def on_command(app: State.Model, command: Client.Command) -> State.Model
     Client.Command.Mcp(name, reconnecting) -> mcp_command(app, name, reconnecting)
     Client.Command.Jobs -> JobsPanel.opened(app)
     Client.Command.Agents -> AgentsPanel.opened(app)
+    Client.Command.Rename(title) -> State.tried(app, rename_command(app, title))
     Client.Command.Compact -> compact_command(app)
     Client.Command.Logs(count) -> logs_command(app, count)
     Client.Command.Reload -> State.tried(app, reload_command(app))
@@ -253,6 +254,11 @@ def profile_command(app: State.Model, name: Optional[String]) -> Result[State.Mo
   current = (try app.backend.session.call(app.id)).profile.map { |p| p.name }.unwrap_or("")
   lines = Client.profile_listing(try app.backend.list_profiles.call(app.id), current)
   ok(Sides.shown(app, Side.of("Profiles", lines)))
+end
+
+def rename_command(app: State.Model, title: String) -> Result[State.Model]
+  try app.backend.update_session.call(app.id, Protocol.UpdateSession(title: some(title)))
+  ok(State.noted(app, "session named #{Client.printable(title)}"))
 end
 
 # `/mcp` lists the servers, `/mcp NAME` its tools, and `/mcp reconnect NAME` starts it again in a task (the

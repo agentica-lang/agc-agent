@@ -51,9 +51,15 @@ The new session keeps the folder, the system prompt, the provider, the model and
 
 The file is `ID.md` in the folder the client runs in unless you give a path. With `/export` the path is the rest of the line, spaces kept; a relative path is from the client's folder, and `~` is your home folder. A file that exists is refused; `--force`, given first, replaces it in one step, so a failure keeps the old file. A link or a folder is never replaced. The file is made readable by you alone, and it holds what the session holds, with nothing hidden: the tool summaries are copied as they are, bash commands and MCP arguments included, so check the file before you share it. Each message is in a code fence, so its text cannot pass for a heading, and a control or bidi character is written as its code (`\u001b`), so the file shows nothing a terminal would act on. A line marks where the history was compacted.
 
+## Name a session
+
+`/rename TITLE` names the session: the lists of `finn`, `finn chat` and the web page show the title in place of the first message. The title is kept in the session file, up to 200 characters with something to show, and no control character, bidi control, line break or zero-width space, and it survives a restart, a fork and a compaction. `PATCH /v1/sessions/ID` takes it as `{"title": "..."}`, also while a turn runs.
+
 ## Send while a turn runs
 
 A message you send while the model works waits in the turn's queue: the turn reads it before its next model call, so you can steer it. The full screen shows the message above the prompt until then, and draws it as a user message when the turn reads it. The queue holds 20 messages at most.
+
+Every user message has an id, kept in the session file. `POST /v1/sessions/ID/messages` takes one as `"id"` (letters, digits, `_` and `-`, up to 128 characters) and answers the id the message has. Sending the same id to the session again starts no turn and answers the same id (whatever its text, as OpenCode does), so a client can repeat a send it is not sure of. Messages that wait while a turn runs and start the next one together keep one id each. A `PATCH` that names a `title` and other fields checks them together before anything is written. A message id from a branch you have left (after `/tree` or a rewind) can be sent again and starts a turn.
 
 In `finn`, Alt+Enter sends a message after the turn ends instead.
 

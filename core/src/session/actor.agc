@@ -90,9 +90,14 @@ end
 
 ## Starts a turn or queues the message into the running one; `session.busy` when it cannot. `detached` marks it as
 ## detached work, which the disconnect grace leaves alone.
-def send(address: Address[Session.Msg], text: String, detached: Bool = false) -> Result[Protocol.MessageAccepted]
+def send(
+  address: Address[Session.Msg],
+  text: String,
+  detached: Bool = false,
+  id: Optional[String] = none,
+) -> Result[Protocol.MessageAccepted]
   sent: Result[Result[Protocol.MessageAccepted]] = Actor.call(address, Session.CALL_MS) do |reply|
-    Session.Msg.Send(text, detached, reply)
+    Session.Msg.Send(text, detached, id, reply)
   end
 
   ok(try try sent)
@@ -351,8 +356,8 @@ def handle(state: Session.State, msg: Session.Msg) -> Actor.Step[Session.State]
       Actor.reply(reply, Session.Load(running: running, asking: running and not state.pending.empty?))
       Actor.continue(state)
     Session.Msg.Subscribe(last, reply) -> Actor.continue(Stream.attach(state, last, reply))
-    Session.Msg.Send(text, detached, reply) ->
-      Actor.continue(Turn.start_turn(state, text, some(reply), detached: detached))
+    Session.Msg.Send(text, detached, id, reply) ->
+      Actor.continue(Turn.start_turn(state, text, some(reply), detached: detached, user_id: id))
     Session.Msg.Steer(_, expected, reply) if state.turn.map { |turn| turn.id } != some(expected) ->
       Actor.reply(reply, ok(Protocol.MessageAccepted(turn_id: "")))
       Actor.continue(state)
@@ -547,6 +552,7 @@ def session(state: Session.State) -> Protocol.Session
     usage: state.usage,
     todos: state.todos,
     profile: state.setup.profile,
+    title: state.title,
   )
 end
 
@@ -555,44 +561,86 @@ def update_setup(
   change: Protocol.UpdateSession,
   reply: Actor.Reply[Result[Void]],
 ) -> Session.State
+  # Everything is checked before anything is written, so a refused change applies none of its fields.
+  for title in option_list(change.title)
+    for problem in option_list(Protocol.title_problem(title))
+      Actor.reply(reply, error(problem, kind: Protocol.KIND_INVALID))
+      return state
+    end
+  end
+
+  setup = state.setup
+  if changes_setup?(change)
+    case prepared(state, change)
+      ok(next) -> setup = next
+      error(e) ->
+        Actor.reply(reply, error(e.message, kind: e.kind))
+        return state
+    end
+  end
+
+  saved = state
+  if changes_setup?(change)
+    case Stream.save(state, -> { Store.append_settings(state.setup.file, Session.choice(setup)) })
+      ok(_) -> saved = state.with(setup: setup, broken: none)
+      error(e) -> return write_failed(state, reply, e.message)
+    end
+  end
+
+  for title in option_list(change.title)
+    text = title.strip
+    case Stream.save(saved, -> { Store.append_title(state.setup.file, text) })
+      ok(_) -> saved = saved.with(title: some(text), broken: none)
+      error(e) -> return write_failed(saved, reply, e.message)
+    end
+  end
+
+  Actor.reply(reply, ok())
+  saved
+end
+
+def write_failed(state: Session.State, reply: Actor.Reply[Result[Void]], message: String) -> Session.State
+  Actor.reply(reply, error("the session file cannot be written: #{message}", kind: Protocol.KIND_SESSION_STORAGE))
+  state.with(broken: some(message))
+end
+
+def changes_setup?(change: Protocol.UpdateSession) -> Bool
+  others = [change.provider.some?, change.model.some?, change.effort.some?]
+  others = others + [change.accept_edits.some?, change.confine.some?, change.profile.some?]
+  others.any? { |set| set }
+end
+
+# The setup that `change` makes, or why it cannot.
+def prepared(state: Session.State, change: Protocol.UpdateSession) -> Result[Session.Setup]
   asking = state.setup.approver.map { |a| a.asking }.unwrap_or(false)
   if change.accept_edits.some? and not asking
-    Actor.reply(reply, error("accept_edits needs the approvals on (FINN_APPROVALS=1)", kind: Protocol.KIND_INVALID))
-
-    return state
+    return error("accept_edits needs the approvals on (FINN_APPROVALS=1)", kind: Protocol.KIND_INVALID)
   end
 
   if change.profile.some? and Session.busy?(state)
     busy = "#{Session.busy_reason(state)}: change the profile after it"
-    Actor.reply(reply, error(busy, kind: Protocol.KIND_SESSION_BUSY))
-    return state
+    return error(busy, kind: Protocol.KIND_SESSION_BUSY)
   end
 
   setup = state.setup
   for name in option_list(change.profile)
     case profiled(setup, name)
       ok(found) -> setup = found
-      error(e) ->
-        Actor.reply(reply, error(e.message, kind: Protocol.KIND_INVALID))
-        return state
+      error(e) -> return error(e.message, kind: Protocol.KIND_INVALID)
     end
   end
 
   for name in option_list(change.provider)
     case resolve_endpoint(setup, name)
       ok(endpoint) -> setup = switched(setup, endpoint)
-      error(e) ->
-        Actor.reply(reply, error(e.message, kind: Protocol.KIND_INVALID))
-        return state
+      error(e) -> return error(e.message, kind: Protocol.KIND_INVALID)
     end
   end
 
   setup = setup.with(model: change.model.unwrap_or(setup.model))
   if change.model.some? or change.provider.some?
     case Turn.route(setup)
-      error(e) ->
-        Actor.reply(reply, error(e.message, kind: Protocol.KIND_INVALID))
-        return state
+      error(e) -> return error(e.message, kind: Protocol.KIND_INVALID)
       ok(_) -> nil
     end
   end
@@ -611,18 +659,7 @@ def update_setup(
     none -> nil
   end
 
-  case Stream.save(state, -> { Store.append_settings(state.setup.file, Session.choice(setup)) })
-    ok(_) ->
-      Actor.reply(reply, ok())
-      state.with(setup: setup, broken: none)
-    error(e) ->
-      Actor.reply(
-        reply,
-        error("the session file cannot be written: #{e.message}", kind: Protocol.KIND_SESSION_STORAGE),
-      )
-
-      state.with(broken: some(e.message))
-  end
+  ok(setup)
 end
 
 # The setup with what a reload read again; the accept-edits mode stays, the answers of "allow" do not. A session that
@@ -845,6 +882,7 @@ def restore(setup: Session.Setup, saved: Store.Saved) -> Session.State
     marks: saved.marks,
     stripped: saved.stripped,
     display: saved.shown,
+    title: saved.title,
     shells: saved.shells,
     parked: (saved.parked + saved.pending).map { |p| Session.Parked(text: p.text, source: p.source) },
     job_receipts: Turn.job_receipts_of(saved.job_receipts, saved.parked.map { |p| p.source }),

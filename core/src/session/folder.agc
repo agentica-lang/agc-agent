@@ -88,8 +88,7 @@ end
 
 ## A control character (C0, C1) or a bidi control becomes a space, as `Client.printable` does.
 def printable(c: String) -> String
-  code = c.code
-  return " " if code < 0x20 or (code >= 0x7f and code < 0xa0) or Protocol.BIDI.include?(code)
+  return " " if Protocol.control?(c.code)
 
   c
 end

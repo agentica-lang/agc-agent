@@ -1,14 +1,14 @@
 {
-  "new_session": {"cwd": "/home/ana/project", "model": "qwen2.5-0.5b", "api": "openai_responses", "provider": "fireworks", "profile": "plan", "remember": true},
-  "new_session_default_model": {"cwd": "/home/ana/project", "model": null, "api": null, "provider": null, "profile": null, "remember": null},
-  "send_message": {"text": "Write hello.txt, then run it.", "detach": null},
-  "send_message_detached": {"text": "Write hello.txt, then run it.", "detach": true},
+  "new_session": {"cwd": "/home/ana/project", "id": "work-1", "model": "qwen2.5-0.5b", "api": "openai_responses", "provider": "fireworks", "profile": "plan", "remember": true},
+  "new_session_default_model": {"cwd": "/home/ana/project", "id": null, "model": null, "api": null, "provider": null, "profile": null, "remember": null},
+  "send_message": {"text": "Write hello.txt, then run it.", "id": "msg_1", "detach": null},
+  "send_message_detached": {"text": "Write hello.txt, then run it.", "id": null, "detach": true},
   "approve": {"decision": "allow"},
   "health": {"version": "0.0.1", "wire": "5d41402abc4b2a76b9719d911017c592"},
   "server_info": {"port": 41234, "token": "3f9a0c", "pid": 4242},
   "session_created": {"id": "s1", "profile": {"name": "plan", "source": "built-in", "description": "", "warnings": []}},
-  "message_accepted": {"turn_id": "t1", "message_id": null},
-  "message_queued_accepted": {"turn_id": "t1", "message_id": "t1.1"},
+  "message_accepted": {"turn_id": "t1", "message_id": null, "id": null},
+  "message_queued_accepted": {"turn_id": "t1", "message_id": "t1.1", "id": "msg_2"},
   "session_list": {"sessions": [{"id": "s1", "cwd": "/home/ana/project", "model": "qwen2.5-0.5b", "api": "openai", "provider": "local", "updated_s": 1790000000, "title": "Fix the failing test.", "empty": false}, {"id": "s2", "cwd": "/home/ana/project", "model": "qwen2.5-0.5b", "api": "openai", "provider": "local", "updated_s": 1790000100, "title": "", "empty": true}]},
   "provider_list": {"provider": "local", "providers": [{"name": "local", "api": "openai", "models": ["qwen2.5-0.5b"]}, {"name": "fireworks", "api": "openai", "models": []}]},
   "session": {
@@ -24,16 +24,18 @@
     "shell_id": null,
     "pending_approvals": [],
     "history": [
-      {"role": "user", "text": "Write hello.txt."},
+      {"role": "user", "text": "Write hello.txt.", "id": "msg_1"},
       {"role": "assistant", "text": "I should write it.", "thinking": true},
       {"role": "assistant", "text": "", "tool": {"call_id": "c1", "name": "write_file", "summary": "hello.txt"}, "done": {"call_id": "c1", "ok": true, "summary": "wrote 1 line", "duration_ms": 3, "output": null, "diff": null}},
       {"role": "assistant", "text": "", "stop": "max_tokens", "turn_id": "t1", "max_tokens": 8192},
-      {"role": "assistant", "text": "Done."}
+      {"role": "assistant", "text": "Done."},
+      {"role": "user", "text": "And run it.", "id": "msg_2", "queued": true}
     ],
     "accept_edits": false,
     "confine": false,
     "cost": 0.42,
-    "todos": []
+    "todos": [],
+    "title": "Hello files"
   },
   "session_mid_turn": {
     "id": "s1",
@@ -57,7 +59,8 @@
     "accept_edits": true,
     "confine": true,
     "todos": [{"content": "Delete the build folder", "status": "in_progress"}],
-    "profile": {"name": "ro", "source": "user", "description": "Reads", "warnings": ["profile ro: no tool is named gerp"]}
+    "profile": {"name": "ro", "source": "user", "description": "Reads", "warnings": ["profile ro: no tool is named gerp"]},
+    "title": null
   },
   "failure": {"kind": "approval.resolved", "message": "the approval was answered already"}
 }

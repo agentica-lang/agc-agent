@@ -18,6 +18,10 @@ KIND_SESSION_NOT_FOUND = "session.not_found"
 ## A message sent while a turn runs and its queue is full (`409`).
 KIND_SESSION_BUSY = "session.busy"
 
+## A session id that is taken: by another session whose id differs only in case, by a file the server does not know,
+## or by a session with another profile than the request names (`409`).
+KIND_SESSION_EXISTS = "session.exists"
+
 ## The `error` event of a turn that ended before it read the messages queued for it: they were not sent to the model.
 KIND_QUEUE_DROPPED = "session.queue_dropped"
 
@@ -64,6 +68,7 @@ def shape() -> List[String]
     KIND_FORBIDDEN,
     KIND_SESSION_NOT_FOUND,
     KIND_SESSION_BUSY,
+    KIND_SESSION_EXISTS,
     KIND_QUEUE_DROPPED,
     KIND_SESSION_STORAGE,
     KIND_SESSION_UNAVAILABLE,

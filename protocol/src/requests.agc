@@ -1,13 +1,36 @@
 ## The bodies the clients send. A decoder here refuses a key it does not know and an empty required string; the replies
 ## and events do not (see `Wire`).
 
+import Regex from "std/regex"
 import Kinds from "kinds"
+import Text from "text"
 import Wire from "wire"
 
 ## The thinking levels a session takes (`effort`), lowest first.
 EFFORTS = ["low", "medium", "high"]
 ## The effort of `UpdateSession` that goes back to the model's own default.
 EFFORT_DEFAULT = "default"
+
+## An id a client picks for a session: it becomes the file name, so letters, digits, `_` and `-` only (no path or dot),
+## starting with a letter or digit, up to 64 characters, and never a name that Windows reserves for a device, in any
+## case. Upper case is allowed, as the OpenCode app makes its ids, so two ids that differ only in case name one file on
+## some systems: the server refuses the second (`session.exists`).
+SESSION_ID = /\A[A-Za-z0-9][A-Za-z0-9_-]{0,63}\z/
+RESERVED_NAMES = ["con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8", "com9"]
+RESERVED_LPT = ["lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9"]
+## The ids the server makes (`s3-1a2b3c4d`): a client never picks the shape, and the OpenCode compat id of one is
+## `ses_` before it.
+SERVER_ID = /\As[0-9]+-[0-9a-f]{8}\z/
+## The OpenCode compat id of a session: its own when it starts with `SESSION_ID_PREFIX`; `SESSION_ID_PREFIX` before a
+## server-made id; `SESSION_ID_PREFIX` and `OTHER_PREFIX` before any other id. So a client id that starts with the
+## prefix may not have the shape of either, and the map from the ids of the server to the compat ids has no clash.
+SESSION_ID_PREFIX = "ses_"
+OTHER_PREFIX = "x_"
+
+## An id a client picks for a message. It has no `.`, which the ids derived from a message's own (a reply's) contain.
+MESSAGE_ID = /\A[A-Za-z0-9][A-Za-z0-9_-]{0,127}\z/
+## The most characters of a session's title.
+MAX_TITLE_CHARS = 200
 
 ## How a client answers an approval request. `AllowSession` also allows the same call again in the session,
 ## `AllowPrefix` the `bash` commands that start with the request's `prefix` (the same call when it has none), and
@@ -24,6 +47,9 @@ end
 ## server's; `api` to the provider's own.
 struct NewSession
   cwd: String
+  ## The id of the session, which names its file: see `valid_session_id?`. A session with that id is answered as it
+  ## is, never overwritten.
+  id: Optional[String] = none
   model: Optional[String]
   api: Optional[String] = none
   provider: Optional[String] = none
@@ -36,6 +62,8 @@ end
 ## `POST /v1/sessions/ID/messages`.
 struct SendMessage
   text: String
+  ## The id of the message, see `valid_message_id?`. The session keeps it; the same id again starts no turn.
+  id: Optional[String] = none
   ## Detached work (`finn -p --detach`): no client reads its turn, so the disconnect grace leaves that turn and the
   ## subagents it reaches alone. Left out, the message is never detached work, whoever is attached.
   detach: Optional[Bool] = none
@@ -48,6 +76,8 @@ end
 
 ## `PATCH /v1/sessions/ID`: what to change from the next turn on; a field left out stays.
 struct UpdateSession
+  ## The name of the session in the lists, see `title_problem`; it applies at once, also while a turn runs.
+  title: Optional[String] = none
   ## Another provider takes its own model API, and its default model unless `model` names one.
   provider: Optional[String] = none
   model: Optional[String] = none
@@ -123,6 +153,43 @@ end
 
 def parse_decision(name: String) -> Result[Decision] = Wire.lookup(decisions(), &decision_name, "decision", name)
 
+def server_session_id?(id: String) -> Bool = Regex.match?(id, SERVER_ID)
+
+def valid_session_id?(id: String) -> Bool
+  return false if not Regex.match?(id, SESSION_ID)
+
+  folded = id.downcase
+  return false if RESERVED_NAMES.include?(folded) or RESERVED_LPT.include?(folded)
+  return true if not id.start_with?(SESSION_ID_PREFIX)
+
+  rest = id.slice(SESSION_ID_PREFIX.length, id.length - SESSION_ID_PREFIX.length)
+  not (server_session_id?(rest) or rest.start_with?(OTHER_PREFIX))
+end
+
+def valid_message_id?(id: String) -> Bool = Regex.match?(id, MESSAGE_ID)
+
+## Why `title` cannot name a session, none when it can: it must show a character (not only spaces), have at
+## most `MAX_TITLE_CHARS`, and no control character, bidi control, zero-width space, or line break.
+def title_problem(title: String) -> Optional[String]
+  text = title.strip
+  return some("title is empty") if text.empty?
+  return some("title is over #{MAX_TITLE_CHARS} characters") if text.length > MAX_TITLE_CHARS
+
+  shown = false
+  for c in text.split("")
+    code = c.code
+    if Text.control?(code) or Text.invisible?(code) or code == 0x2028 or code == 0x2029
+      return some("title has a control character")
+    end
+
+    shown = shown or not Text.space?(code)
+  end
+
+  return some("title is empty") if not shown
+
+  none
+end
+
 def encode_new_session(body: NewSession) -> String = JSON.encode(body)
 
 def decode_new_session(text: String) -> Result[NewSession]
@@ -132,6 +199,12 @@ def decode_new_session(text: String) -> Result[NewSession]
   try Wire.non_empty_if_present("api", body.api)
   try Wire.non_empty_if_present("provider", body.provider)
   try Wire.non_empty_if_present("profile", body.profile)
+  for id in Wire.option_list(body.id)
+    if not valid_session_id?(id)
+      return error("id is not a session id: letters, digits, _ and -, up to 64", kind: Kinds.KIND_INVALID)
+    end
+  end
+
   ok(body)
 end
 
@@ -140,6 +213,12 @@ def encode_send_message(body: SendMessage) -> String = JSON.encode(body)
 def decode_send_message(text: String) -> Result[SendMessage]
   body = try Wire.decode_strict(text, SendMessage.codec)
   try Wire.non_empty("text", body.text)
+  for id in Wire.option_list(body.id)
+    if not valid_message_id?(id)
+      return error("id is not a message id: letters, digits, _ and -, up to 128", kind: Kinds.KIND_INVALID)
+    end
+  end
+
   ok(body)
 end
 
@@ -157,6 +236,12 @@ def decode_update_session(text: String) -> Result[UpdateSession]
   try Wire.non_empty_if_present("model", body.model)
   try Wire.non_empty_if_present("provider", body.provider)
   try Wire.non_empty_if_present("profile", body.profile)
+  for title in Wire.option_list(body.title)
+    for problem in Wire.option_list(title_problem(title))
+      return error(problem, kind: Kinds.KIND_INVALID)
+    end
+  end
+
   for effort in Wire.option_list(body.effort)
     known = EFFORTS.include?(effort) or effort == EFFORT_DEFAULT
     return error("unknown effort: #{effort}", kind: Kinds.KIND_UNKNOWN) if not known

@@ -209,8 +209,24 @@ def providers(sessions: Sessions) -> Protocol.ProviderList
   Protocol.ProviderList(provider: Config.now(sessions.options).provider, providers: infos)
 end
 
-## A new session: its id.
-def create(sessions: Sessions, request: Protocol.NewSession) -> Result[String]
+## An id that `make` gives and `taken` does not hold in any case (a client's id is its own, and two ids that differ
+## only in case are one file on some systems); `make` takes the number of the sessions, and one more for each id it
+## gave that was taken.
+def unused_id(taken: List[String], make: Fn[Int, String]) -> String
+  folded = taken.map { |id| id.downcase }
+  count = taken.size
+  id = make.call(count)
+  while folded.include?(id.downcase)
+    count = count + 1
+    id = make.call(count)
+  end
+
+  id
+end
+
+## A new session: its id. A request that names the id of a session that exists finds it, and changes nothing but
+## answers `session.exists` when the request names another profile than the session has or the id is a child's.
+def create(sessions: Sessions, request: Protocol.NewSession) -> Result[Made]
   created_at(sessions.registry.address, sessions.options, request, none, false)
 end
 
@@ -423,8 +439,18 @@ def subscribe(sessions: Sessions, id: String, last: Optional[Int]) -> Result[Cha
 end
 
 ## Starts a turn or queues the message into the running one; `detached` marks it as detached work (`detach`).
-def send(sessions: Sessions, id: String, text: String, detached: Bool = false) -> Result[Protocol.MessageAccepted]
-  SessionActor.send(try find(sessions, id), text, detached)
+def send(
+  sessions: Sessions,
+  id: String,
+  text: String,
+  detached: Bool = false,
+  message_id: Optional[String] = none,
+) -> Result[Protocol.MessageAccepted]
+  for given in option_list(message_id)
+    return error("not a message id: #{given}", kind: Protocol.KIND_INVALID) if not Protocol.valid_message_id?(given)
+  end
+
+  SessionActor.send(try find(sessions, id), text, detached, message_id)
 end
 
 def update(sessions: Sessions, id: String, change: Protocol.UpdateSession) -> Result[Void]
@@ -615,7 +641,7 @@ def fork(sessions: Sessions, id: String, entry: Optional[Int]) -> Result[Protoco
   # A fork is a session of its own, even of a child: it keeps neither the parent nor what the parent gave
   # the child (its retained marker and its tool ceiling).
   header = source.header.with(
-    id: new_id(listed.size),
+    id: unused_id(listed.map { |e| e.summary.id }, &new_id),
     created_ms: Time.now_ms,
     parent: none,
     retained: false,
@@ -680,6 +706,13 @@ end
 private
 
 TITLE_CHARS = 200
+
+## The session that a create answers: `existed` when the id it named was a session already, which a create changes
+## nothing of.
+struct Made
+  id: String
+  existed: Bool = false
+end
 
 struct Entry
   summary: Protocol.SessionSummary
@@ -749,7 +782,7 @@ enum Msg
   ## ceiling of its tools (the parent's effective profile then; none without a parent). The ceiling is a snapshot:
   ## a later change of the parent's profile leaves the child's tools alone. `retain` keeps a child's conversation
   ## on disk as a retained subagent of its parent; without it a child's file lives in memory.
-  Create(Protocol.NewSession, Optional[String], Optional[String], Optional[Address[SessionActor.Msg]], Bool, Actor.Reply[Result[String]])
+  Create(Protocol.NewSession, Optional[String], Optional[String], Optional[Address[SessionActor.Msg]], Bool, Actor.Reply[Result[Made]])
   Find(String, Actor.Reply[Result[Found]])
   ## The address of a child `id` of the session `parent`; the session itself and any other session are not found.
   FindChild(String, String, Actor.Reply[Result[Found]])
@@ -888,9 +921,29 @@ def handle(registry: Registry, msg: Msg) -> Actor.Step[Registry]
         end
       end
 
+      for given in option_list(request.id)
+        if not Protocol.valid_session_id?(given)
+          Actor.reply(reply, error("not a session id: #{given}", kind: Protocol.KIND_INVALID))
+          return Actor.continue(registry)
+        end
+
+        # The registry takes one create at a time, so two of the same id find one session, and a session already
+        # there is answered as it is. A child's id is not the client's to take, and an id that differs from another
+        # only in case would be the same file on some systems.
+        for there in registry.sessions.select { |entry| entry.summary.id.downcase == given.downcase }
+          if there.header.parent.some? or there.summary.id != given
+            Actor.reply(reply, error("session id #{given} is in use", kind: Protocol.KIND_SESSION_EXISTS))
+          else
+            Actor.reply(reply, ok(Made(id: given, existed: true)))
+          end
+
+          return Actor.continue(registry)
+        end
+      end
+
       case open_session(registry, request, parent, ceiling, parent_at, retain)
         ok(entry) ->
-          Actor.reply(reply, ok(entry.summary.id))
+          Actor.reply(reply, ok(Made(id: entry.summary.id)))
           Actor.continue(registry.with(sessions: registry.sessions.push(entry)))
         error(e) ->
           Actor.reply(reply, error(e))
@@ -1063,7 +1116,7 @@ end
 # A session with its model now (a `PATCH` changes it after the header), when it last changed and its first message
 # without control or bidi characters.
 def summary_now(found: Cached) -> Protocol.SessionSummary
-  title = found.listing.title
+  title = found.listing.named.unwrap_or(found.listing.title)
   cut = title.slice(0, [title.length, TITLE_CHARS].min.unwrap!)
   found.summary.with(
     model: found.listing.model.unwrap_or(found.summary.model),
@@ -1133,7 +1186,7 @@ def open_session(
   claimed: ATS[String, String] = ATS.new()
 
   header = Store.Header(
-    id: new_id(registry.sessions.size),
+    id: request.id.unwrap_or(unused_id(registry.sessions.map { |entry| entry.summary.id }, &new_id)),
     cwd: context.root,
     model: model,
     created_ms: Time.now_ms,
@@ -1154,7 +1207,14 @@ def open_session(
     port = Store.memory([folder(options)])
   end
 
-  file = try Store.create(port, folder(options), header)
+  made = Store.create(port, folder(options), header)
+  case made
+    error(e) -> return refused_create(header.id, e)
+    ok(_) -> nil
+  end
+
+  file = try made
+
   saving = Agents.Saving(port: none, wanted: wanted, timers: timers, steered: some(steered), claimed: some(claimed))
   if parent.none?
     saving = Agents.Saving(
@@ -1184,6 +1244,13 @@ def open_session(
   )
 
   entry(options, header, opened(context, approver, registry.address), file, none, ceiling, parent_at)
+end
+
+# A file that a session id names and the registry does not know: its path stays out of the answer.
+def refused_create(id: String, e: Error) -> Result[Entry]
+  return error("session id #{id} is in use", kind: Protocol.KIND_SESSION_EXISTS) if e.kind == "io.exists"
+
+  error(e)
 end
 
 def new_id(count: Int) -> String = "s#{count + 1}-#{OpenSSL.Random.hex(4)}"
@@ -1959,12 +2026,26 @@ def created_at(
   ceiling: Optional[String] = none,
   parent_at: Optional[Address[SessionActor.Msg]] = none,
   retain: Bool = false,
-) -> Result[String]
-  created: Result[Result[String]] = Actor.call(at, CALL_MS) do |reply|
+) -> Result[Made]
+  created: Result[Result[Made]] = Actor.call(at, CALL_MS) do |reply|
     Msg.Create(request, parent, ceiling, parent_at, retain, reply)
   end
 
-  id = try try created
+  made = try try created
+  id = made.id
+  if made.existed
+    # A session that exists is not changed, and one with another profile than the request names is refused, so
+    # no one gets a wider tool set than they asked for.
+    for name in option_list(request.profile)
+      current = (try SessionActor.snapshot(try find_at(at, id))).profile.map { |p| p.name }
+      if current != some(name)
+        return error("session #{id} exists with another profile", kind: Protocol.KIND_SESSION_EXISTS)
+      end
+    end
+
+    return ok(made)
+  end
+
   for name in option_list(request.profile)
     address = try find_at(at, id)
     found = try Profiles.find(profiles_of(options, (try SessionActor.snapshot(address)).cwd), name)
@@ -1980,7 +2061,7 @@ def created_at(
     end
   end
 
-  ok(id)
+  ok(made)
 end
 
 # The children of the session `id`.
@@ -2103,7 +2184,7 @@ def child_created(
   ceiling = some(parent.profile.map { |shown| shown.name }.unwrap_or(Profiles.DEFAULT))
   parent_address = try find_at(at, header.id)
   retain = child.retain.unwrap_or(false)
-  id = try created_at(at, options, request, some(header.id), true, ceiling, some(parent_address), retain)
+  id = (try created_at(at, options, request, some(header.id), true, ceiling, some(parent_address), retain)).id
   # The confinement of the file tools is a setting of the session, like the fork's: the child inherits the parent's
   # effective confinement now (a `PATCH` before this call counts), never the server's default, and a child that is
   # not as confined as its parent must not stay.
