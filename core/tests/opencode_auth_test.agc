@@ -189,6 +189,69 @@ def test_cors_preflight_and_cross_site_refusal() -> Result[Void]
   Test.eq(Testing.request(app, "GET", "/api/session", basic(GOOD)).status, 404)
 end
 
+def preflight_headers(origin: String, requested: String) -> List[HTTP.Header]
+  [
+    HTTP.Header(name: "Origin", value: origin),
+    HTTP.Header(name: "Access-Control-Request-Method", value: "POST"),
+    HTTP.Header(name: "Access-Control-Request-Headers", value: requested),
+  ]
+end
+
+def field(json: JSON.Value, key: String) -> JSON.Value = JSON.get(json, key).unwrap_or(JSON.object({}))
+
+def text_of(json: JSON.Value, key: String) -> String = JSON.string(field(json, key)).unwrap_or("")
+
+def array_items(json: JSON.Value) -> List[JSON.Value]
+  case JSON.node(json)
+    JSON.Node.Array(items) -> items
+    _ -> []
+  end
+end
+
+# The preflight answers for the app's origins match the recorded OpenCode 2.5.1 ones: the requested headers are
+# reflected and `Vary` names what the answer depends on. Only a plain list of header names is reflected, and only
+# for an allowed origin.
+def test_preflight_reflects_the_requested_headers_as_the_recording() -> Result[Void]
+  app = OpencodeApp.app("secret", [], "/tmp")
+  recorded = try JSON.parse(try File.read_text("tests/fixtures/opencode/cors.preflight.json"))
+  items = array_items(field(recorded, "timeline"))
+  answers = items.select { |item| text_of(item, "kind") == "response" }
+  asked = items.select { |item| text_of(item, "kind") == "request" }
+  try Test.assert(asked.size >= 4, "the recorded preflights: #{asked.size}")
+  for item in asked
+    sent = field(item, "headers")
+    origin = text_of(sent, "Origin")
+    requested = text_of(sent, "Access-Control-Request-Headers")
+    got = Testing.request(app, "OPTIONS", "/api/session/ses_x/prompt", preflight_headers(origin, requested))
+    heard = field(answers.select { |answer| text_of(answer, "label") == text_of(item, "label") }[0], "headers")
+    try Test.eq(got.status, 204)
+    for name in ["access-control-allow-origin", "access-control-allow-headers", "access-control-allow-methods", "vary"]
+      try Test.eq(header_value(got, name), [text_of(heard, name)])
+    end
+  end
+
+  for hostile in ["authorization, bad header", "x-a,", "a" * 2000, "authorization;x=y", ""]
+    refused = Testing.request(app, "OPTIONS", "/api/info", preflight_headers("https://app.opencode.ai", hostile))
+    try Test.eq(header_value(refused, "access-control-allow-headers"), ["authorization"])
+  end
+
+  stranger = Testing.request(app, "OPTIONS", "/api/info", preflight_headers("https://evil.example", "x-secret"))
+  try Test.eq(header_value(stranger, "access-control-allow-origin"), [])
+  try Test.eq(header_value(stranger, "access-control-allow-headers"), [])
+  try Test.eq(header_value(stranger, "vary"), ["Origin, Access-Control-Request-Headers"])
+  simple = Testing.request(
+    app,
+    "GET",
+    "/api/info",
+    [
+      HTTP.Header(name: "Origin", value: "https://app.opencode.ai"),
+      HTTP.Header(name: "Authorization", value: "Basic #{GOOD}"),
+    ],
+  )
+
+  Test.eq(header_value(simple, "vary"), ["Origin"])
+end
+
 # With a password the harness server also listens on the compat port, and `/v1` answers on its own as before.
 def test_the_compat_listener_starts_with_the_server() -> Result[Void]
   H.using(H.Setup(replies: [], compat_password: "secret")) do |h|

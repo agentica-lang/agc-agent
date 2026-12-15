@@ -8,20 +8,44 @@ import Wire from "opencode_wire"
 
 SES_PREFIX = "ses_"
 MSG_PREFIX = "msg_"
-PRT_PREFIX = "prt_"
 PRJ_PREFIX = "prj_"
+
+## The tool names the app renders, for the Finn tools that have one; any other tool keeps its own name.
+TOOL_NAMES = {
+  "bash": "shell",
+  "read_file": "read",
+  "write_file": "write",
+  "edit_file": "edit",
+  "glob": "glob",
+  "grep": "grep",
+  "apply_patch": "patch",
+  "web_fetch": "webfetch",
+}
+
+## The input key the app reads for what Finn's summary of a call names: the command, the path or the URL.
+TOOL_INPUT_KEYS = {
+  "bash": "command",
+  "read_file": "path",
+  "write_file": "path",
+  "edit_file": "path",
+  "glob": "path",
+  "grep": "path",
+  "web_fetch": "url",
+}
 
 ## One encoded message, for paging by the routes.
 struct EncodedMessage
   text: String
 end
 
-## One turn's worth of history items before encoding: grouping first lets a page encode only its slice.
+## One message before encoding: grouping first lets a page encode only its slice. `kind` is `user`, `assistant`
+## (a turn's items) or `idle`, the row that closes a turn; `completed` is false for the turn still running.
 struct MessageGroup
   kind: String
   first_index: Int
   items: List[Protocol.Message]
   finish: Optional[Protocol.StopReason] = none
+  completed: Bool = true
 end
 
 ## The OpenCode id of a Finn session; already-prefixed ids pass through.
@@ -112,16 +136,16 @@ def snapshot_info(
     updated_ms: updated_s * 1000,
     directory: snapshot.cwd,
     title: title_of(first_user_text(snapshot.history)),
+    outcome: last_outcome(snapshot.history, snapshot.turn_id.some?),
   )
 end
 
-## The messages of a history slice, encoded: user items of their own, assistant items grouped per turn
-## into one message whose content holds text, reasoning and tool parts in order. `first_index` is the
-## slice's offset in the whole history, so ids stay stable across pages. Times are the fallback given:
-## Finn's history items carry none.
-def groups_of(history: List[Protocol.Message], first_index: Int) -> List[MessageGroup]
+## The messages of a history: user items of their own, the assistant items of a turn as one message whose content
+## holds text, reasoning and tool parts in order, and after each finished turn its idle row. `first_index` is the
+## slice's offset in the whole history, so ids stay stable across pages. Finn marks no turn end but a stop item, so
+## a turn ends where the next user item begins, or with the history unless `running`.
+def groups_of(history: List[Protocol.Message], first_index: Int, running: Bool = false) -> List[MessageGroup]
   groups: List[MessageGroup] = []
-  kind = ""
   first_at = 0
   items: List[Protocol.Message] = []
   finish: Optional[Protocol.StopReason] = none
@@ -130,16 +154,12 @@ def groups_of(history: List[Protocol.Message], first_index: Int) -> List[Message
     item = history[position]
     absolute = first_index + position
     if item.role == Protocol.Role.User
-      if not items.empty? or finish.some?
-        groups = groups.push(MessageGroup(kind: kind, first_index: first_at, items: items, finish: finish))
-        items = []
-        finish = none
-      end
-
+      groups = List.concat(groups, turn_of(first_at, items, finish, true))
+      items = []
+      finish = none
       groups = groups.push(MessageGroup(kind: "user", first_index: absolute, items: [item]))
     else
       if items.empty? and finish.none?
-        kind = "assistant"
         first_at = absolute
       end
 
@@ -152,11 +172,7 @@ def groups_of(history: List[Protocol.Message], first_index: Int) -> List[Message
     position = position + 1
   end
 
-  if not items.empty? or finish.some?
-    groups = groups.push(MessageGroup(kind: kind, first_index: first_at, items: items, finish: finish))
-  end
-
-  groups
+  List.concat(groups, turn_of(first_at, items, finish, not running))
 end
 
 def encode_group(
@@ -168,25 +184,17 @@ def encode_group(
   fallback_ms: Int,
 ) -> EncodedMessage
   if group.kind == "user"
-    return encode_user(
-      message_id(session_key, group.first_index),
-      session_id(session_key),
-      group.items[0].text,
-      fallback_ms,
-    )
+    return encode_user(message_id(session_key, group.first_index), group.items[0].text, fallback_ms)
   end
 
-  parts: List[String] = []
-  position = 0
-  while position < group.items.size
-    item = group.items[position]
-    parts = parts.push(encode_part(item, part_id(session_key, group.first_index + position), fallback_ms))
-    position = position + 1
+  if group.kind == "idle"
+    return encode_idle(idle_id(session_key, group.first_index), outcome_of(group.finish), fallback_ms)
   end
 
+  parts = group.items.map { |item| encode_part(item, group.completed, fallback_ms) }
   finish_text = ""
-  case group.finish
-    some(reason) -> finish_text = ",\"finish\":#{Wire.quoted(finish_of(reason))}"
+  case finish_text_of(group)
+    some(text) -> finish_text = ",\"finish\":#{Wire.quoted(text)}#{error_field(group.finish)}"
     none -> nil
   end
 
@@ -196,59 +204,96 @@ def encode_group(
     none -> nil
   end
 
-  id = message_id(session_key, group.first_index)
-  head = "{\"id\":#{Wire.quoted(id)},\"sessionID\":#{Wire.quoted(session_id(session_key))}"
-  head = "#{head},\"time\":{\"created\":#{fallback_ms}},\"type\":\"assistant\""
+  time = "{\"created\":#{fallback_ms}}"
+  if group.completed
+    time = "{\"created\":#{fallback_ms},\"completed\":#{fallback_ms}}"
+  end
+
+  head = "{\"id\":#{Wire.quoted(message_id(session_key, group.first_index))},\"time\":#{time},\"type\":\"assistant\""
   head = "#{head},\"agent\":#{Wire.quoted(agent)}#{model_text},\"content\":[#{parts.join(",")}]"
   EncodedMessage(text: "#{head}#{finish_text}}")
 end
 
-def encode_user(id: String, session_ref: String, text: String, created_ms: Int) -> EncodedMessage
-  body = "{\"id\":#{Wire.quoted(id)},\"sessionID\":#{Wire.quoted(session_ref)}"
-  body = "#{body},\"time\":{\"created\":#{created_ms}},\"type\":\"user\",\"text\":#{Wire.quoted(text)}}"
+## The id every read of a message answers to, whatever its kind.
+def id_of(group: MessageGroup, session_key: String) -> String
+  return idle_id(session_key, group.first_index) if group.kind == "idle"
 
-  EncodedMessage(text: body)
+  message_id(session_key, group.first_index)
 end
 
-def encode_part(item: Protocol.Message, id: String, fallback_ms: Int) -> String
+def encode_user(id: String, text: String, created_ms: Int) -> EncodedMessage
+  body = "{\"id\":#{Wire.quoted(id)},\"time\":{\"created\":#{created_ms}}"
+  EncodedMessage(text: "#{body},\"text\":#{Wire.quoted(text)},\"type\":\"user\"}")
+end
+
+def encode_idle(id: String, outcome: String, created_ms: Int) -> EncodedMessage
+  body = "{\"id\":#{Wire.quoted(id)},\"time\":{\"created\":#{created_ms}},\"type\":\"idle\""
+  EncodedMessage(text: "#{body},\"outcome\":#{Wire.quoted(outcome)}}")
+end
+
+def encode_part(item: Protocol.Message, settled: Bool, fallback_ms: Int) -> String
   case item.tool
-    some(tool) -> return encode_tool_part(item, tool, id, fallback_ms)
+    some(tool) -> return encode_tool_part(item, tool, settled, fallback_ms)
     none -> nil
   end
 
+  kind = "text"
   if item.thinking
-    time = "\"time\":{\"created\":#{fallback_ms}}"
-    return "{\"type\":\"reasoning\",\"id\":#{Wire.quoted(id)},\"text\":#{Wire.quoted(item.text)},#{time}}"
+    kind = "reasoning"
   end
 
-  "{\"type\":\"text\",\"id\":#{Wire.quoted(id)},\"text\":#{Wire.quoted(item.text)}}"
+  "{\"type\":\"#{kind}\",\"text\":#{Wire.quoted(item.text)}}"
 end
 
-def encode_tool_part(item: Protocol.Message, tool: Protocol.ToolStarted, id: String, fallback_ms: Int) -> String
-  state = "{\"status\":\"running\",\"input\":{},\"metadata\":{\"summary\":#{Wire.quoted(tool.summary)}}}"
+def encode_tool_part(item: Protocol.Message, tool: Protocol.ToolStarted, settled: Bool, fallback_ms: Int) -> String
+  input = tool_input(tool.name, tool.summary)
+  metadata = "\"metadata\":{\"summary\":#{Wire.quoted(tool.summary)}}"
+  state = "{\"status\":\"running\",\"input\":#{input},#{metadata}}"
+  if settled
+    state = unfinished_state(input, metadata)
+  end
+
   case item.done
-    some(done) -> state = tool_state(done, tool.summary)
+    some(done) -> state = tool_state(done, input, metadata)
     none -> nil
   end
 
-  base = "{\"type\":\"tool\",\"id\":#{Wire.quoted(id)},\"name\":#{Wire.quoted(tool.name)}"
-  base = "#{base},\"time\":{\"created\":#{fallback_ms}},\"state\":#{state}}"
-  base
+  base = "{\"type\":\"tool\",\"id\":#{Wire.quoted(tool.call_id)},\"name\":#{Wire.quoted(tool_name(tool.name))}"
+  "#{base},\"state\":#{state},\"time\":{\"created\":#{fallback_ms}}}"
 end
 
-def tool_state(done: Protocol.ToolFinished, summary: String) -> String
+## The tool's name for the app.
+def tool_name(name: String) -> String = TOOL_NAMES.get(name).unwrap_or(name)
+
+## The call's input as far as Finn's summary says it: the summary is the command, path or URL the call is on,
+## except when naming it failed (it is then the tool's name) or the URL carries a method and a digest after a tab.
+def tool_input(name: String, summary: String) -> String
+  key = TOOL_INPUT_KEYS.get(name).unwrap_or("")
+  return "{}" if key.empty? or summary.empty? or summary == name or summary.include?("\t")
+
+  "{#{Wire.quoted(key)}:#{Wire.quoted(summary)}}"
+end
+
+## A call with no result in a turn that is over: it never finished, which the app would otherwise show as running.
+def unfinished_state(input: String, metadata: String) -> String
+  error_body = "{\"type\":\"tool.execution\",\"message\":\"The call did not finish before the turn ended\"}"
+  "{\"status\":\"error\",\"input\":#{input},\"error\":#{error_body},#{metadata}}"
+end
+
+def tool_state(done: Protocol.ToolFinished, input: String, metadata: String) -> String
   text = done.output.unwrap_or(done.summary)
   case done.diff
     some(diff) -> text = "#{text}\n#{diff}"
     none -> nil
   end
 
-  content = "[{\"type\":\"text\",\"text\":#{Wire.quoted(text)}}]"
-  metadata = "\"metadata\":{\"summary\":#{Wire.quoted(summary)}}"
-  return "{\"status\":\"completed\",\"input\":{},\"content\":#{content},#{metadata}}" if done.ok
+  if done.ok
+    content = "[{\"type\":\"text\",\"text\":#{Wire.quoted(text)}}]"
+    return "{\"status\":\"completed\",\"input\":#{input},\"content\":#{content},#{metadata}}"
+  end
 
-  error_body = "{\"type\":\"tool_error\",\"message\":#{Wire.quoted(done.summary)}}"
-  "{\"status\":\"error\",\"input\":{},\"error\":#{error_body},\"content\":#{content},#{metadata}}"
+  error_body = "{\"type\":\"tool.execution\",\"message\":#{Wire.quoted(text)}}"
+  "{\"status\":\"error\",\"input\":#{input},\"error\":#{error_body},#{metadata}}"
 end
 
 ## Finn's stop reason as an OpenCode `finish`.
@@ -260,7 +305,69 @@ def finish_of(reason: Protocol.StopReason) -> String
     Protocol.StopReason.Refusal -> "content-filter"
     Protocol.StopReason.Cancelled -> "error"
     Protocol.StopReason.LoopGuard -> "error"
+    Protocol.StopReason.Other(name) if name == "error" -> "error"
     Protocol.StopReason.Other(_) -> "unknown"
+  end
+end
+
+## How a turn ended: stopped by the user, failed, or ended on its own.
+def outcome_of(reason: Optional[Protocol.StopReason]) -> String
+  case reason
+    some(Protocol.StopReason.Cancelled) -> "interrupted"
+    some(Protocol.StopReason.LoopGuard) -> "failed"
+    some(Protocol.StopReason.Other(name)) if name == "error" -> "failed"
+    _ -> "succeeded"
+  end
+end
+
+## The outcome of the last finished turn of a history, none before one.
+def last_outcome(history: List[Protocol.Message], running: Bool) -> Optional[String]
+  outcome: Optional[String] = none
+  for group in groups_of(history, 0, running)
+    if group.kind == "idle"
+      outcome = some(outcome_of(group.finish))
+    end
+  end
+
+  outcome
+end
+
+## The assistant message of a turn's items and, once it is over, its idle row.
+def turn_of(
+  first_at: Int,
+  items: List[Protocol.Message],
+  finish: Optional[Protocol.StopReason],
+  over: Bool,
+) -> List[MessageGroup]
+  return [] if items.empty? and finish.none?
+
+  assistant = MessageGroup(kind: "assistant", first_index: first_at, items: items, finish: finish, completed: over)
+  return [assistant] if not over
+
+  [assistant, MessageGroup(kind: "idle", first_index: first_at, items: [], finish: finish)]
+end
+
+## The `finish` of a message: the turn's stop reason, else for a finished turn how its last item ended a step.
+def finish_text_of(group: MessageGroup) -> Optional[String]
+  case group.finish
+    some(reason) -> return some(finish_of(reason))
+    none -> nil
+  end
+
+  return none if not group.completed or group.items.empty?
+
+  if group.items[group.items.size - 1].tool.some?
+    some("tool-calls")
+  else
+    some("stop")
+  end
+end
+
+## An interrupted step carries the error the real server records for it; Finn's other stops say no more than `finish`.
+def error_field(finish: Optional[Protocol.StopReason]) -> String
+  case finish
+    some(Protocol.StopReason.Cancelled) -> ",\"error\":{\"type\":\"aborted\",\"message\":\"Step interrupted\"}"
+    _ -> ""
   end
 end
 
@@ -273,7 +380,7 @@ end
 
 def message_id(session_key: String, index: Int) -> String = "#{MSG_PREFIX}#{session_key}_#{padded(index)}"
 
-def part_id(session_key: String, index: Int) -> String = "#{PRT_PREFIX}#{session_key}_#{padded(index)}"
+def idle_id(session_key: String, index: Int) -> String = "#{message_id(session_key, index)}_idle"
 
 ## From the last model call: `input` and caches are that call's, `output` is the session sum, and
 ## `reasoning` stays 0 because Finn's usage has no reasoning split.

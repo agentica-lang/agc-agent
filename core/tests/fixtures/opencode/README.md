@@ -36,3 +36,18 @@ A prompt with no provider configured is still accepted with 200; its execution f
 
 From a static pass over `packages/app` (its `runtime/server` sync and session screens), on top of what is captured above: session inbox list/update/cancel, background and wait; file list/read/find/write/watch; MCP list/connect/disconnect and app-resource calls; plugin list/check/update; shell list/get/output; VCS status/branch/diff; worktree list/create/remove; project update; integration list/connect/oauth (connect, status, cancel) and command connect; credential list/create/update/activate/remove; experimental secret list/set/remove and flag get; job list/cancel; session form list/reply/cancel and a permission reply; config shells and the experimental config update; machine file list/read/ticket; and the terminal (PTY) endpoints the desktop app uses.
 Each of those closes during its own phase by comparing Finn's answer with the generated client (`packages/client/src/promise/generated/`) decoding it, and adding its fixture here then.
+
+## Phase 3 recordings (messages and CORS)
+
+Recorded on 2026-12-15 from `opencode serve` v2.5.1 (the binary and `.references/opencode` at `d98c6c18`) on 127.0.0.1, isolated HOME/XDG, an empty git workdir, a throwaway `OPENCODE_PASSWORD`, and one custom provider pointing at a local fake OpenAI chat-completions server: no paid call, no real key.
+Each file keeps the requests and responses of the case that a test reads, in the recorder's format: `{case, server, timeline[]}`, where an item is a `request` (label, method, path, headers without `Authorization`, body) or its `response` (status, the few headers that matter, body).
+Sanitized as above: `ses_`/`msg_` ids become `*_fixture0001` in order of first appearance, epoch times start at `1700000000000`, paths are `/fixture-work`, `/fixture-data`, `/fixture-home`, and `tool_call` ids are the fake model's own (`call_fake_1`).
+
+| Fixture | Case |
+|---|---|
+| `message.tool.json` | `GET message?order=asc` after a turn with reasoning, text, a `shell` call that runs, then text: two assistant messages (one per model step) and the closing `idle` row |
+| `message.tool_failed.json` | the same after a `read` of a missing file fails at run time: `state.status:"error"`, `error.type:"tool.execution"` |
+| `message.interrupt.json` | `GET message?order=asc` after an interrupt mid text and mid tool call (`finish:"error"`, `error.type:"aborted"`, `idle` with `outcome:"interrupted"`), and `GET session/:id` with its `outcome` and `time.busy`/`time.idle` |
+| `inbox.json` | `GET inbox` with a steered and a queued prompt waiting, then empty after the turn |
+| `message.not_found.json` | the `MessageNotFoundError` body (404) |
+| `cors.preflight.json` | `OPTIONS` preflights from the app's origins: the requested headers are reflected and `Vary` names `Origin, Access-Control-Request-Headers` |

@@ -48,14 +48,16 @@ def app(password: String, cors: List[String], tmp: String, sessions: Optional[Se
   built |> Bond.not_found(->(conn) { ok(no_route(conn)) })
 end
 
-## The phase 2 reads over Finn's sessions: the session list, active, one and its messages, and the
-## model, provider, agent, location, project and config reads.
+## The phase 2 reads over Finn's sessions: the session list, active, one and its messages (one by id, and the
+## inbox), and the model, provider, agent, location, project and config reads.
 def with_reads(app: Bond.App, sessions: Sessions.Sessions) -> Bond.App
   app
     |> Bond.get("/api/session", ->(conn) { list_sessions(sessions, conn) })
     |> Bond.get("/api/session/active", ->(conn) { active_sessions(sessions, conn) })
     |> Bond.get("/api/session/:sessionID", ->(conn) { get_session(sessions, conn) })
     |> Bond.get("/api/session/:sessionID/message", ->(conn) { list_messages(sessions, conn) })
+    |> Bond.get("/api/session/:sessionID/message/:messageID", ->(conn) { get_message(sessions, conn) })
+    |> Bond.get("/api/session/:sessionID/inbox", ->(conn) { list_inbox(sessions, conn) })
     |> Bond.get("/api/model", ->(conn) { list_models(sessions, conn) })
     |> Bond.get("/api/model/default", ->(conn) { default_model(sessions, conn) })
     |> Bond.get("/api/provider", ->(conn) { list_providers(sessions, conn) })
@@ -264,6 +266,37 @@ def list_messages(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.C
   end
 end
 
+def get_message(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.Conn]
+  oc_id = try Bond.param(conn, "sessionID")
+  message_id = try Bond.param(conn, "messageID")
+  case Sessions.snapshot(sessions, Translate.finn_session_id(oc_id))
+    ok(snapshot) ->
+      return ok(session_not_found(conn, oc_id)) if not in_named_location(conn, snapshot.cwd)
+
+      groups = Translate.groups_of(snapshot.history, 0, snapshot.turn_id.some?)
+      found = groups.select { |group| Translate.id_of(group, snapshot.id) == message_id }
+      return ok(json(conn, 404, Wire.encode_message_not_found(oc_id, message_id))) if found.empty?
+
+      ok(json(conn, 200, "{\"data\":#{encoded_groups(sessions, snapshot, found)[0]}}"))
+
+    error(e) -> ok(session_error(conn, oc_id, e))
+  end
+end
+
+## Finn keeps a message sent during a turn in the session's own state until the turn reads it, and no snapshot
+## lists it, so the inbox is always empty here: the message shows in the history once read.
+def list_inbox(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.Conn]
+  oc_id = try Bond.param(conn, "sessionID")
+  case Sessions.snapshot(sessions, Translate.finn_session_id(oc_id))
+    ok(snapshot) ->
+      return ok(session_not_found(conn, oc_id)) if not in_named_location(conn, snapshot.cwd)
+
+      ok(json(conn, 200, "{\"data\":[]}"))
+
+    error(e) -> ok(session_error(conn, oc_id, e))
+  end
+end
+
 def messages_answer(sessions: Sessions.Sessions, conn: Bond.Conn, snapshot: Protocol.Session) -> Bond.Conn
   limit = 50
   limit_text = query_text(conn, "limit")
@@ -294,11 +327,7 @@ def messages_answer(sessions: Sessions.Sessions, conn: Bond.Conn, snapshot: Prot
     return invalid_request(conn, "type is not a message type", "type")
   end
 
-  provider = Translate.provider_of(snapshot.provider, snapshot.api)
-  model_id = resolved_model_id(sessions, snapshot.model, snapshot.provider, snapshot.api)
-  fallback_ms = updated_s_of(sessions, snapshot.id) * 1000
-  # The catalog offers only `build` in this phase, so messages name it whatever Finn profile the session has.
-  groups = Translate.groups_of(snapshot.history, 0)
+  groups = Translate.groups_of(snapshot.history, 0, snapshot.turn_id.some?)
   filtered = filter_groups(groups, state.kind)
   ordered = filtered
   if state.order != "asc"
@@ -307,14 +336,23 @@ def messages_answer(sessions: Sessions.Sessions, conn: Bond.Conn, snapshot: Prot
 
   return invalid_cursor(conn) if state.start > 0 and state.start >= ordered.size
 
-  page_groups = page_of(ordered, state.start, limit)
-  page = page_groups.map { |group|
-    Translate.encode_group(group, snapshot.id, "build", model_id, provider, fallback_ms).text
-  }
+  page = encoded_groups(sessions, snapshot, page_of(ordered, state.start, limit))
 
   previous = messages_cursor_at(state, previous_start(state.start, limit))
   next = messages_cursor_at(state, next_start(state.start, limit, ordered.size))
   json(conn, 200, "{\"data\":[#{page.join(",")}],\"cursor\":#{Wire.encode_cursor(previous, next)}}")
+end
+
+# The catalog offers only `build` in this phase, so messages name it whatever Finn profile the session has.
+def encoded_groups(
+  sessions: Sessions.Sessions,
+  snapshot: Protocol.Session,
+  groups: List[Translate.MessageGroup],
+) -> List[String]
+  provider = Translate.provider_of(snapshot.provider, snapshot.api)
+  model_id = resolved_model_id(sessions, snapshot.model, snapshot.provider, snapshot.api)
+  fallback_ms = updated_s_of(sessions, snapshot.id) * 1000
+  groups.map { |group| Translate.encode_group(group, snapshot.id, "build", model_id, provider, fallback_ms).text }
 end
 
 def list_models(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.Conn]
@@ -451,22 +489,30 @@ def refuse(conn: Bond.Conn, status: Int, tag: String, message: String) -> Bond.C
   typed.with(halted: true)
 end
 
-## The CORS headers of an allowed origin, on every answer; the preflight ones only on an `OPTIONS`.
+## The CORS headers of an allowed origin, on every answer, and `Vary` on any answer to a request with an `Origin`;
+## the preflight ones only on an `OPTIONS`, which reflects the headers it asks for.
 def cors_headers(cors: List[String], conn: Bond.Conn) -> Bond.Conn
   origin = Auth.header(conn, "origin")
   return conn if origin.empty?
 
-  return conn if not Auth.allowed_origin?(conn, cors)
+  answered = Bond.header(conn, "vary", vary_of(conn))
+  return answered if not Auth.allowed_origin?(conn, cors)
 
-  answered = Bond.header(conn, "access-control-allow-origin", origin)
-  answered = Bond.header(answered, "vary", "Origin")
+  answered = Bond.header(answered, "access-control-allow-origin", origin)
   if conn.method == "OPTIONS"
+    allowed = Auth.requested_headers(conn).unwrap_or("authorization")
     answered = Bond.header(answered, "access-control-allow-methods", "GET, HEAD, PUT, PATCH, POST, DELETE")
-    answered = Bond.header(answered, "access-control-allow-headers", "authorization")
+    answered = Bond.header(answered, "access-control-allow-headers", allowed)
     answered = Bond.header(answered, "access-control-max-age", "86400")
   end
 
   answered
+end
+
+def vary_of(conn: Bond.Conn) -> String
+  return "Origin, Access-Control-Request-Headers" if preflight?(conn)
+
+  "Origin"
 end
 
 ## A real CORS preflight: `OPTIONS` to the API with an `Origin` and a requested method. Any other

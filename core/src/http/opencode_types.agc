@@ -16,6 +16,7 @@ struct SessionInfo
   updated_ms: Int = 0
   directory: String = ""
   agent: Optional[String] = none
+  outcome: Optional[String] = none
   busy_ms: Optional[Int] = none
   idle_ms: Optional[Int] = none
   title: Optional[String] = none

@@ -1,0 +1,157 @@
+{
+ "case": "c_tool_fails",
+ "server": "opencode 2.5.1",
+ "timeline": [
+  {
+   "t": 1894,
+   "kind": "request",
+   "label": "messages",
+   "method": "GET",
+   "path": "/api/session/ses_fixture0001/message?order=asc",
+   "headers": {},
+   "body": null
+  },
+  {
+   "t": 1900,
+   "kind": "response",
+   "label": "messages",
+   "status": 200,
+   "headers": {
+    "content-type": "application/json",
+    "vary": "Origin, Accept-Encoding"
+   },
+   "body": {
+    "data": [
+     {
+      "id": "msg_fixture0001",
+      "time": {
+       "created": 1700000000229
+      },
+      "text": "[toolfail] read it",
+      "type": "user"
+     },
+     {
+      "id": "msg_fixture0002",
+      "time": {
+       "created": 1700000000266,
+       "firstToken": 1700000000395,
+       "streamed": 1700000001246,
+       "completed": 1700000001271
+      },
+      "type": "assistant",
+      "agent": "build",
+      "model": {
+       "id": "fake-model",
+       "providerID": "fake"
+      },
+      "content": [
+       {
+        "type": "reasoning",
+        "text": "Let me think about it.",
+        "native": {
+         "reasoningField": "reasoning_content"
+        },
+        "time": {
+         "created": 1700000000398,
+         "completed": 1700000001234
+        }
+       },
+       {
+        "type": "text",
+        "text": "I will run a tool. "
+       },
+       {
+        "type": "tool",
+        "id": "call_fake_1",
+        "name": "read",
+        "executed": false,
+        "state": {
+         "status": "error",
+         "input": {
+          "path": "/nonexistent/nope.txt"
+         },
+         "error": {
+          "type": "tool.execution",
+          "message": "File not found: /nonexistent/nope.txt\n\nThe folder /nonexistent does not exist. The nearest folder that does is /."
+         }
+        },
+        "time": {
+         "created": 1700000000752,
+         "ran": 1700000001240,
+         "completed": 1700000001257
+        }
+       }
+      ],
+      "snapshot": {
+       "start": "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+       "end": "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+       "files": []
+      },
+      "finish": "tool-calls",
+      "rawFinish": "tool_calls",
+      "cost": 0,
+      "tokens": {
+       "input": 100,
+       "output": 20,
+       "reasoning": 0,
+       "cache": {
+        "read": 0,
+        "write": 0
+       }
+      }
+     },
+     {
+      "id": "msg_fixture0003",
+      "time": {
+       "created": 1700000001304,
+       "firstToken": 1700000001362,
+       "streamed": 1700000001512,
+       "completed": 1700000001526
+      },
+      "type": "assistant",
+      "agent": "build",
+      "model": {
+       "id": "fake-model",
+       "providerID": "fake"
+      },
+      "content": [
+       {
+        "type": "text",
+        "text": "The tool finished."
+       }
+      ],
+      "snapshot": {
+       "start": "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+       "end": "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+       "files": []
+      },
+      "finish": "stop",
+      "rawFinish": "stop",
+      "cost": 0,
+      "tokens": {
+       "input": 100,
+       "output": 20,
+       "reasoning": 0,
+       "cache": {
+        "read": 0,
+        "write": 0
+       }
+      }
+     },
+     {
+      "id": "msg_fixture0004",
+      "time": {
+       "created": 1700000001534
+      },
+      "type": "idle",
+      "outcome": "succeeded"
+     }
+    ],
+    "cursor": {
+     "previous": "eyJpZCI6Im1zZ18yN2ExMGQ1NjYwMDAxQnk4Z3NheXc2QzBTeCIsIm9yZGVyIjoiYXNjIiwiZGlyZWN0aW9uIjoicHJldmlvdXMifQ",
+     "next": "eyJpZCI6Im1zZ18yN2ExMGRhOTgwMDFrTDg3TkJncG1kbVFGaCIsIm9yZGVyIjoiYXNjIiwiZGlyZWN0aW9uIjoibmV4dCJ9"
+    }
+   }
+  }
+ ]
+}

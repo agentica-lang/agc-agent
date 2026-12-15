@@ -1,0 +1,165 @@
+{
+ "case": "b_reasoning_tool_text",
+ "server": "opencode 2.5.1",
+ "timeline": [
+  {
+   "t": 1907,
+   "kind": "request",
+   "label": "messages",
+   "method": "GET",
+   "path": "/api/session/ses_fixture0001/message?order=asc",
+   "headers": {},
+   "body": null
+  },
+  {
+   "t": 1912,
+   "kind": "response",
+   "label": "messages",
+   "status": 200,
+   "headers": {
+    "content-type": "application/json",
+    "vary": "Origin, Accept-Encoding"
+   },
+   "body": {
+    "data": [
+     {
+      "id": "msg_fixture0001",
+      "time": {
+       "created": 1700000146222
+      },
+      "text": "[tool] run it",
+      "type": "user"
+     },
+     {
+      "id": "msg_fixture0002",
+      "time": {
+       "created": 1700000146262,
+       "firstToken": 1700000146393,
+       "streamed": 1700000147239,
+       "completed": 1700000147268
+      },
+      "type": "assistant",
+      "agent": "build",
+      "model": {
+       "id": "fake-model",
+       "providerID": "fake"
+      },
+      "content": [
+       {
+        "type": "reasoning",
+        "text": "Let me think about it.",
+        "native": {
+         "reasoningField": "reasoning_content"
+        },
+        "time": {
+         "created": 1700000146395,
+         "completed": 1700000147229
+        }
+       },
+       {
+        "type": "text",
+        "text": "I will run a tool. "
+       },
+       {
+        "type": "tool",
+        "id": "call_fake_1",
+        "name": "shell",
+        "executed": false,
+        "state": {
+         "status": "completed",
+         "input": {
+          "command": "echo hi",
+          "description": "say hi"
+         },
+         "content": [
+          {
+           "type": "text",
+           "text": "hi\n"
+          }
+         ],
+         "metadata": {
+          "status": "completed",
+          "truncated": false,
+          "exit": 0
+         }
+        },
+        "time": {
+         "created": 1700000146748,
+         "ran": 1700000147234,
+         "completed": 1700000147254
+        }
+       }
+      ],
+      "snapshot": {
+       "start": "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+       "end": "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+       "files": []
+      },
+      "finish": "tool-calls",
+      "rawFinish": "tool_calls",
+      "cost": 0,
+      "tokens": {
+       "input": 100,
+       "output": 20,
+       "reasoning": 0,
+       "cache": {
+        "read": 0,
+        "write": 0
+       }
+      }
+     },
+     {
+      "id": "msg_fixture0003",
+      "time": {
+       "created": 1700000147301,
+       "firstToken": 1700000147361,
+       "streamed": 1700000147511,
+       "completed": 1700000147526
+      },
+      "type": "assistant",
+      "agent": "build",
+      "model": {
+       "id": "fake-model",
+       "providerID": "fake"
+      },
+      "content": [
+       {
+        "type": "text",
+        "text": "The tool finished."
+       }
+      ],
+      "snapshot": {
+       "start": "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+       "end": "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+       "files": []
+      },
+      "finish": "stop",
+      "rawFinish": "stop",
+      "cost": 0,
+      "tokens": {
+       "input": 100,
+       "output": 20,
+       "reasoning": 0,
+       "cache": {
+        "read": 0,
+        "write": 0
+       }
+      }
+     },
+     {
+      "id": "msg_fixture0004",
+      "time": {
+       "created": 1700000147537
+      },
+      "type": "idle",
+      "outcome": "succeeded"
+     }
+    ],
+    "cursor": {
+     "previous": "eyJpZCI6Im1zZ18yN2ExMDkyOWIwMDA0dXJobUFXZFhZaVNPSiIsIm9yZGVyIjoiYXNjIiwiZGlyZWN0aW9uIjoicHJldmlvdXMifQ",
+     "next": "eyJpZCI6Im1zZ18yN2ExMDk3ZmMwMDEyTDRndkxkUlMwT0w0NiIsIm9yZGVyIjoiYXNjIiwiZGlyZWN0aW9uIjoibmV4dCJ9"
+    }
+   }
+  }
+ ]
+}
