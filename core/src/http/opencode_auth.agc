@@ -113,6 +113,13 @@ def header(conn: Bond.Conn, name: String) -> String
   values[0]
 end
 
+## Whether a write starts work (a session, a turn): what a server that is stopping refuses, as `/v1` does.
+def starts_work?(conn: Bond.Conn) -> Bool
+  return false if conn.method != "POST"
+
+  conn.path == "/api/session" or (conn.path.start_with?("/api/session/") and conn.path.end_with?("/prompt"))
+end
+
 private
 
 def write?(conn: Bond.Conn) -> Bool = ["POST", "PUT", "PATCH", "DELETE"].include?(conn.method) and api_path?(conn)

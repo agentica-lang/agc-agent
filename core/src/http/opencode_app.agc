@@ -37,9 +37,15 @@ MESSAGE_TYPES = [
 ## The routes: cross-site refusal, preflight and the password in `guard` (before), the CORS headers on
 ## every answer in `cors_headers` (after, which also runs for halted and 404 answers), then `/api/info`
 ## and, when sessions are given, the phase 2 reads.
-def app(password: String, cors: List[String], tmp: String, sessions: Optional[Sessions.Sessions] = none) -> Bond.App
+def app(
+  password: String,
+  cors: List[String],
+  tmp: String,
+  sessions: Optional[Sessions.Sessions] = none,
+  draining: Optional[Fn[Bool]] = none,
+) -> Bond.App
   built = Bond.app()
-  built = built |> Bond.before(->(conn) { ok(guard(password, cors, conn)) })
+  built = built |> Bond.before(->(conn) { ok(guard(password, cors, draining, conn)) })
   built = built |> Bond.after(->(conn) { answer_405_as_404(conn) })
   built = built |> Bond.after(->(conn) { ok(cors_headers(cors, conn)) })
   built = built |> Bond.get("/api/info", ->(conn) { ok(info(conn, tmp)) })
@@ -484,12 +490,16 @@ def get_config(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.Conn
 end
 
 def create_session(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.Conn]
-  case Writes.create(sessions, text_of_body(conn), Path.cwd().unwrap_or("/"))
+  text = text_of_body(conn)
+  case Writes.create(sessions, text, server_folder())
     ok(created) ->
       case Sessions.snapshot(sessions, created.id)
         ok(snapshot) -> ok(json(conn, 200, session_data(sessions, snapshot)))
         error(e) -> ok(write_failure(sessions, conn, Translate.session_id(created.id), e))
       end
+
+    error(e) if e.kind == Protocol.KIND_SESSION_EXISTS ->
+      ok(json(conn, 409, Wire.encode_conflict(e.message, Writes.requested_id(text))))
 
     error(e) -> ok(write_failure(sessions, conn, "", e))
   end
@@ -564,7 +574,7 @@ private
 
 ## Unlike the `/v1` guard, any `Host` is accepted here and echoed in `/api/info`: the app reaches this
 ## listener by the URL the user typed, and the password is the credential, checked after the site guard.
-def guard(password: String, cors: List[String], conn: Bond.Conn) -> Bond.Conn
+def guard(password: String, cors: List[String], draining: Optional[Fn[Bool]], conn: Bond.Conn) -> Bond.Conn
   if Auth.cross_site?(conn, cors)
     return refuse(conn, 403, "ForbiddenError", "Cross-site requests to the API are not allowed")
   end
@@ -575,6 +585,10 @@ def guard(password: String, cors: List[String], conn: Bond.Conn) -> Bond.Conn
 
   return Bond.halt(conn, 204, "") if preflight?(conn)
   return unauthorized(conn) if not Auth.authorized?(conn, password)
+
+  if Auth.starts_work?(conn) and draining.map { |stopping| stopping.call() }.unwrap_or(false)
+    return refuse(conn, 503, "ServiceUnavailableError", "the server is stopping")
+  end
 
   case Auth.media_problem(conn)
     some(message) -> json(conn, 415, Wire.encode_payload_error(message)).with(halted: true)
@@ -635,18 +649,30 @@ def preflight?(conn: Bond.Conn) -> Bool
 end
 
 ## The body as text; one that is not UTF-8 reads as no JSON, which the writes answer as a payload error.
+def server_folder() -> Optional[String]
+  case Path.cwd()
+    ok(folder) -> some(folder)
+    error(_) -> none
+  end
+end
+
 def text_of_body(conn: Bond.Conn) -> String = String.from_bytes(conn.body).unwrap_or("{")
 
-## A failed write as the OpenCode error it is. Messages of the sessions are safe to show (no paths); any other failure
-## is said generically.
+## A failed write as the OpenCode error it is. The messages that reach here name what the app sent (an id, a title, a
+## model, a folder it gave), never a path of the server; any other failure is said generically.
 def write_failure(sessions: Sessions.Sessions, conn: Bond.Conn, oc_id: String, e: Error) -> Bond.Conn
   if e.kind == Protocol.KIND_INVALID or e.kind == Protocol.KIND_UNKNOWN
     return json(conn, 400, Wire.encode_payload_error(e.message))
   end
 
-  if e.kind == Writes.KIND_CONFLICT or e.kind == Protocol.KIND_SESSION_BUSY or e.kind == Protocol.KIND_SESSION_EXISTS
-    return json(conn, 409, Wire.encode_conflict(e.message, e.message.split(": ").last))
+  if e.kind == Writes.KIND_CONFLICT
+    message = "Prompt message ID conflicts with an existing durable record: #{e.message}"
+    return json(conn, 409, Wire.encode_conflict(message, e.message))
   end
+
+  return json(conn, 409, Wire.encode_session_busy(oc_id, e.message)) if e.kind == Protocol.KIND_SESSION_BUSY
+
+  return json(conn, 409, Wire.encode_conflict(e.message, oc_id)) if e.kind == Protocol.KIND_SESSION_EXISTS
 
   # A session deleted while the write reached it fails in ways of its own: whatever it was, the session is gone.
   gone = not oc_id.empty? and not Sessions.folder_of(sessions, Translate.finn_session_id(oc_id)).ok?

@@ -1,6 +1,7 @@
 import HTTP from "std/http"
 import Protocol from "pkg/protocol/protocol"
 import Exchange from "../src/providers/exchange"
+import Writes from "../src/http/opencode_writes"
 import H from "support/harness"
 
 AUTH = HTTP.Header(name: "Authorization", value: "Basic b3BlbmNvZGU6c2VjcmV0")
@@ -248,11 +249,15 @@ def test_the_writes_refuse_what_they_must_and_start_nothing() -> Result[Void]
     bad = [
       ["/api/session", "{\"parentID\":\"ses_x\"}", "parentID is not supported"],
       ["/api/session", "{\"id\":\"chat\"}", "Expected a string starting with \"ses_\""],
-      ["/api/session", "{\"location\":{\"directory\":\"#{h.work}/nope\"}}", "cwd"],
+      ["/api/session", "{\"location\":{\"directory\":\"#{h.work}/nope\"}}", "not a folder the server can use"],
       ["/api/session", "{\"agent\":\"plan\"}", "agent plan is not offered"],
       ["/api/session", "{\"model\":{\"id\":\"nope\",\"providerID\":\"local\"}}", "model local/nope is not offered"],
       ["/api/session", "{\"model\":5}", "Missing key"],
       ["/api/session", "[]", "Expected an object"],
+      ["/api/session", "{\"id\":\"ses_orphan\",\"title\":\"  \"}", "title is empty"],
+      ["/api/session", "{\"title\":5}", "Expected a string"],
+      ["/api/session", "{\"location\":{\"directory\":\"relative/dir\"}}", "must be an absolute path"],
+      ["/api/session/ses_safe1/prompt", "{\"text\":\"  \\n \"}", "text is empty"],
       [
         "/api/session/ses_safe1/prompt", "{\"text\":\"x\",\"files\":[{\"uri\":\"file:///x\"}]}",
         "files is not supported",
@@ -283,6 +288,11 @@ def test_the_writes_refuse_what_they_must_and_start_nothing() -> Result[Void]
       try Test.assert(text_of(parsed, "message").include?(case_[2]), "#{case_[1]}: #{got.text}")
     end
 
+    clash = try write(h, "POST", "/api/session", "{\"id\":\"ses_SAFE1\"}")
+    try Test.eq(["#{clash.status}", text_of(try JSON.parse(clash.text), "_tag")], ["409", "ConflictError"])
+    try Test.eq(text_of(try JSON.parse(clash.text), "resource"), "ses_SAFE1")
+    try Test.eq((try call(h, "GET", "/api/session/ses_orphan", "", [AUTH])).status, 404)
+    try Test.eq(array_items(field(try read(h, "/api/session"), "data")).size, 2)
     offered = array_items(field(try read(h, "/api/model"), "data"))
     model = (
       "{\"model\":{\"id\":\"#{text_of(offered[0], "id")}\",\"providerID\":\"#{text_of(offered[0], "providerID")}\"}}"
@@ -400,6 +410,91 @@ def test_a_prompt_is_detached_work_that_a_closed_phone_does_not_stop() -> Result
     _ = try H.idle(h, child)
     _ = try H.until_history(h, "ses_phone", ["[subagent #{child}]"])
     _ = try H.idle(h, "ses_phone")
+    ok()
+  end
+end
+
+# A stopping server starts no work through the compat listener either, with the typed 503 for a service that is not
+# there: no session is made and no prompt reaches a turn. Interrupt, delete and the reads stay open.
+def test_a_draining_server_starts_no_work_on_the_compat_listener() -> Result[Void]
+  H.using(H.Setup(replies: ["text.sse"], compat_password: "secret")) do |h|
+    _ = try made(h, "ses_drain1")
+    ATS.put(h.server.control.flags, "draining", true)
+    created = try made(h, "ses_drain2")
+    sent = try prompt(h, "ses_drain1", "msg_drain001", "Go")
+    for refused in [created, sent]
+      body = try JSON.parse(refused.text)
+      try Test.eq(["#{refused.status}", text_of(body, "_tag")], ["503", "ServiceUnavailableError"])
+      try Test.eq(text_of(body, "message"), "the server is stopping")
+    end
+
+    try Test.eq((try call(h, "GET", "/api/session/ses_drain2", "", [AUTH])).status, 404)
+    try Test.eq((try H.session(h, "ses_drain1")).history.size, 0)
+    try Test.eq((try write(h, "POST", "/api/session/ses_drain1/interrupt", "")).status, 200)
+    try Test.eq((try write(h, "PATCH", "/api/session/ses_drain1", "{\"title\":\"Last\"}")).status, 204)
+    try Test.eq((try call(h, "GET", "/api/session/ses_drain1", "", [AUTH])).status, 200)
+    try Test.eq((try write(h, "DELETE", "/api/session/ses_drain1", "")).status, 204)
+    ATS.delete(h.server.control.flags, "draining")
+    Test.eq((try made(h, "ses_drain2")).status, 200)
+  end
+end
+
+# A message id belongs to the live session that sent it: the session that is gone through `/v1` frees its ids, and
+# the table that remembers them is emptied when it passes its bound, a repeat in its own session being known from
+# the session itself.
+def test_message_ids_follow_their_sessions_and_the_table_is_bounded() -> Result[Void]
+  try H.using(H.Setup(replies: ["text.sse", "text.sse"], compat_password: "secret")) do |h|
+    _ = try made(h, "ses_own1")
+    _ = try made(h, "ses_own2")
+    _ = try prompt(h, "ses_own1", "msg_own00001", "One")
+    _ = try finished(h, "ses_own1")
+    try Test.eq((try prompt(h, "ses_own2", "msg_own00001", "Two")).status, 409)
+    try Test.eq((try H.call(h, "DELETE", Protocol.session_path("ses_own1"), "", H.auth(h))).status, 200)
+    taken = try prompt(h, "ses_own2", "msg_own00001", "Two")
+    try Test.eq(taken.status, 200)
+    _ = try finished(h, "ses_own2")
+    try Test.eq((try prompt(h, "ses_own2", "msg_own00001", "Three")).status, 200)
+    Test.eq((try H.session(h, "ses_own2")).history.size, 2)
+  end
+
+  claims: ATS[String, String] = ATS.new()
+  for number in 1..Writes.MAX_CLAIMS
+    ATS.put(claims, "msg_fill#{number}", "ses_filled")
+  end
+
+  H.using(H.Setup(replies: [], compat_password: "secret")) do |h|
+    try Test.eq(try Writes.claim(h.server.sessions, claims, some("msg_next0001"), "ses_next"), true)
+    Test.eq(ATS.size(claims), 1)
+  end
+end
+
+# What a create needs is known before the session exists: no folder, no readable server folder to fall back on, and
+# a folder that is not one, are errors that name the request and not the server's own paths.
+def test_a_create_without_a_usable_folder_is_an_error_that_names_none() -> Result[Void]
+  H.using(H.Setup(replies: [], compat_password: "secret")) do |h|
+    no_folder = Writes.create(h.server.sessions, "{}", none)
+    try Test.eq(no_folder.ok?, false)
+    try Test.assert(not no_folder.message.include?("/"), no_folder.message)
+    gone = try write(h, "POST", "/api/session", "{\"location\":{\"directory\":\"#{h.work}/nope\"}}")
+    try Test.eq(gone.status, 400)
+    wanted = "location.directory is not a folder the server can use: #{h.work}/nope"
+    Test.eq(text_of(try JSON.parse(gone.text), "message"), wanted)
+  end
+end
+
+# A turn that runs is stopped by the delete: without that the session is busy and stays.
+def test_a_delete_stops_the_turn_that_runs() -> Result[Void]
+  H.using(H.Setup(replies: ["text.sse@hold"], compat_password: "secret")) do |h|
+    _ = try made(h, "ses_del1")
+    sub = try H.subscribe(h, "ses_del1")
+    _ = try prompt(h, "ses_del1", "msg_del00001", "Go")
+    _ = try H.next_request(h)
+    deleted = try write(h, "DELETE", "/api/session/ses_del1", "")
+    try Test.eq(deleted.status, 204)
+    try Test.eq((try call(h, "GET", "/api/session/ses_del1", "", [AUTH])).status, 404)
+    try Test.eq((try call(h, "GET", "/api/session/active", "", [AUTH])).text, "{\"data\":{}}")
+    H.close(sub)
+    H.release(h)
     ok()
   end
 end
