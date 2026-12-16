@@ -160,7 +160,9 @@ end
 ## The messages of a history: user items of their own, the assistant items of a turn as one message whose content
 ## holds text, reasoning and tool parts in order, and after each finished turn its idle row. `first_index` is the
 ## slice's offset in the whole history, so ids stay stable across pages. Finn marks no turn end but a stop item, so
-## a turn ends where the next user item begins, or with the history unless `running`.
+## a turn ends where the next user item begins, or with the history unless `running`. The calls of a child session
+## are left out: OpenCode shows them in the child's session, and the message of the parent has only the call that
+## started the child, so they are no part of it and decide neither its finish nor whether it exists.
 def groups_of(history: List[Protocol.Message], first_index: Int, running: Bool = false) -> List[MessageGroup]
   groups: List[MessageGroup] = []
   first_at = 0
@@ -171,6 +173,11 @@ def groups_of(history: List[Protocol.Message], first_index: Int, running: Bool =
   while position < history.size
     item = history[position]
     absolute = first_index + position
+    if child_call?(item)
+      position = position + 1
+      next
+    end
+
     if item.role == Protocol.Role.User
       # A message sent into a running turn goes on its execution: only a new turn ends the one before it.
       groups = List.concat(groups, turn_of(first_at, items, finish, anchor, true, not item.queued))
@@ -292,8 +299,6 @@ def parts_of(items: List[Protocol.Message], settled: Bool, fallback_ms: Int) -> 
 
     case item.tool
       some(tool) ->
-        next if tool.session.some?
-
         for lead in option_list(item.lead)
           if led
             parts = parts.push(text_part("text", lead))
@@ -323,6 +328,8 @@ def answer?(item: Protocol.Message) -> Bool
 end
 
 def own_call?(item: Protocol.Message) -> Bool = item.tool.map { |tool| tool.session.none? }.unwrap_or(false)
+
+def child_call?(item: Protocol.Message) -> Bool = item.tool.map { |tool| tool.session.some? }.unwrap_or(false)
 
 def text_part(kind: String, text: String) -> String = "{\"type\":\"#{kind}\",\"text\":#{Wire.quoted(text)}}"
 

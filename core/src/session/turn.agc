@@ -573,39 +573,24 @@ def note_streamed(state: Session.State, turn_id: String, text: String, thinking:
   end
 end
 
-## The call that the round a stop or a failure cut began first, if it began one: its id.
-def cut_call(state: Session.State) -> Optional[String]
+## What the round that a stop or a failure cut added to the turn's lines: how many and its thinking.
+def cut_of(state: Session.State) -> Store.Cut
   for turn in option_list(state.turn)
-    for item in state.display.drop(turn.round_at)
-      for tool in option_list(item.tool)
-        return some(tool.call_id) if tool.session.none?
-      end
-    end
+    return Store.Cut(size: state.display.size - turn.round_at, thought: turn.thought.join(""))
   end
 
-  none
+  Store.Cut()
 end
 
 ## The lines of the round that a stop or a failure cut, as the history would show it had it ended: its thinking before
 ## its calls and its text as the lead of the first of them (see `Store.with_thinking`), when it said any text: the
-## history keeps that text alone, and the file the call that it led and the thinking (`Store.Cut`).
+## history keeps that text alone, and the file the size of the round and its thinking (`Store.Cut`).
 def show_cut_round(state: Session.State) -> Session.State
   for turn in option_list(state.turn)
-    thought = turn.thought.join("")
     said = turn.streamed.join("")
-    next if said.strip.empty?
+    return state if said.strip.empty?
 
-    round = state.display.drop(turn.round_at)
-    for call in option_list(cut_call(state))
-      round = Store.led(round, call, said)
-    end
-
-    shown = state.display.take(turn.round_at)
-    if not thought.strip.empty?
-      shown = shown.push(Protocol.Message(role: Protocol.Role.Assistant, text: thought, thinking: true))
-    end
-
-    return state.with(display: shown + round)
+    return state.with(display: Store.with_cut(state.display, cut_of(state), said))
   end
 
   state
@@ -614,9 +599,9 @@ end
 ## A stop keeps the text that the model had streamed in the call that did not end: an assistant message of the
 ## history and of the file, which the `cancelled` end of the turn follows. A failure that ended a call keeps it the
 ## same way. A tool call that did not end is never in it (a round is committed with its results), nor is thinking, which
-## a provider may refuse to see again; the file names the call that the text led, to read them in their order.
+## a provider may refuse to see again; the file names the size of the round and its thinking, to read them in order.
 def keep_streamed(state: Session.State) -> Session.State
-  cut = Store.Cut(call: cut_call(state), thought: state.turn.map { |t| t.thought.join("") }.unwrap_or(""))
+  cut = cut_of(state)
   shown = show_cut_round(state)
   for turn in option_list(shown.turn)
     text = turn.streamed.join("")

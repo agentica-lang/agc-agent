@@ -69,6 +69,34 @@ def test_a_message_reads_back_with_every_kind_of_block() -> Result[Void]
   end
 end
 
+# A provider that sends no call id gives every round's first call the same one: the thinking and the text of a round go
+# with its own call, and a finished call is the one of the round that runs.
+def test_rounds_with_the_same_call_id_do_not_share_lines() -> Result[Void]
+  shown = [Protocol.Message(role: Protocol.Role.User, text: "go")]
+  for round in ["one", "two"]
+    started = Protocol.ToolStarted(call_id: "call_0", name: "bash", summary: round)
+    shown = Store.shown_after(shown, Protocol.Event.ToolStarted(started))
+    finished = Protocol.ToolFinished(call_id: "call_0", ok: true, summary: "ok", duration_ms: 1)
+    shown = Store.shown_after(shown, Protocol.Event.ToolFinished(finished))
+    call = LLM.ToolCall(id: "call_0", name: "bash", arguments: "{}", input: try JSON.parse("{}"))
+    content = [
+      LLM.Block.Thinking(LLM.ThinkingPart(text: "think #{round}")),
+      LLM.Block.Text(LLM.TextPart(text: "say #{round}")),
+      LLM.Block.ToolUse(call),
+    ]
+
+    shown = Store.with_thinking(shown, [LLM.Message(role: LLM.Role.Assistant, content: content)])
+  end
+
+  lines = shown.map { |m| "#{m.tool.map { |t| t.summary }.unwrap_or(m.text)}:#{m.lead.unwrap_or("")}:#{m.done.some?}" }
+  Test.eq(lines, ["go::false", "think one::false", "one:say one:true", "think two::false", "two:say two:true"])
+end
+
+# The round that a stop cut is written as its kept text with its `cut` (the size of the round and its thinking) and
+# read back as the live display shows it: the thinking before the round, the text the lead of its first call, and
+# no line of an earlier round touched, whatever the ids of the calls are.
+def test_a_cut_round_is_read_back_as_it_was_shown() -> Result[Void] = on_both(&cut_round)
+
 # A crash can cut the last line and leave a line that does not parse; a record of a kind or event it does not know is
 # skipped too. The rest loads, and after `reopen` the next record starts on a line of its own.
 def test_a_load_skips_broken_lines_and_reopen_ends_a_cut_one() -> Result[Void] = on_both(&broken_lines)
@@ -433,8 +461,8 @@ def test_the_thinking_of_a_round_goes_before_the_calls_of_its_script() -> Result
 end
 
 # What a round said before its calls is the lead of the first call that is its own (a child's is not), the
-# thinking goes
-# before the calls as before, and the round that ended the turn, or one with no text, leads nothing.
+# thinking goes before the calls as before, and the round that ended the turn, or one with no text, leads
+# nothing.
 def test_the_text_of_a_round_leads_its_first_call() -> Result[Void]
   first = LLM.ToolCall(id: "c1", name: "bash", arguments: "{}", input: try JSON.parse("{}"))
   second = LLM.ToolCall(id: "c2", name: "bash", arguments: "{}", input: try JSON.parse("{}"))
@@ -480,4 +508,22 @@ def linear_in(port: Store.Port, dir: String) -> Result[Store.Ref]
   path = "#{dir}/s1-0123.jsonl"
   try port.create.call(path, try File.read_text(LINEAR))
   ok(Store.Ref(port: port, path: path))
+end
+
+def cut_round(port: Store.Port, dir: String) -> Result[Void]
+  path = try Store.create(port, dir, Store.Header(id: "s1-cd", cwd: "/work", model: "m", created_ms: 7))
+  try Store.append_user(path, "Go.")
+  for number in 1..3
+    call = Protocol.ToolStarted(call_id: "call_0", name: "bash", summary: "run #{number}")
+    try Store.append_event(path, Store.Logged(id: number, event: Protocol.Event.ToolStarted(call)))
+  end
+
+  said = [LLM.Message(role: LLM.Role.Assistant, content: [LLM.Block.Text(LLM.TextPart(text: "Then this. "))])]
+  try Store.append_messages(path, said, cut: some(Store.Cut(size: 2, thought: "hm")))
+  loaded = try Store.load(path)
+  lines = loaded.shown.map { |m|
+    "#{m.thinking}:#{m.tool.map { |t| t.summary }.unwrap_or(m.text)}:#{m.lead.unwrap_or("")}"
+  }
+
+  Test.eq(lines, ["false:Go.:", "false:run 1:", "true:hm:", "false:run 2:Then this. ", "false:run 3:"])
 end

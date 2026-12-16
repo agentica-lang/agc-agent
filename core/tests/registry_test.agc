@@ -168,7 +168,9 @@ def test_observers_see_the_unsaved_end_of_a_turn_and_the_stop() -> Result[Void]
 end
 
 # A rename is told to the observers once the title is saved: an update the file refused tells nothing, and the one that
-# works tells its title.
+# works tells its title. The events of a session come in order, so if the refused one had been told, the
+# first title the observer gets would be its own. The file is refused by a folder in its place (a permission
+# would not stop root).
 def test_a_rename_is_announced_only_when_the_update_is_saved() -> Result[Void]
   got: Channel[String] = Channel.new(8)
   registry = Core.registry()
@@ -176,13 +178,15 @@ def test_a_rename_is_announced_only_when_the_update_is_saved() -> Result[Void]
 
   H.using(H.Setup(replies: [], registry: some(registry))) do |h|
     id = try H.new_session(h)
-    try Test.eq(try H.run("chmod", ["400", H.session_file(h, id)]), 0)
+    file = H.session_file(h, id)
+    try Test.eq(try H.run("mv", [file, "#{file}.kept"]), 0)
+    try Test.eq(try H.run("mkdir", [file]), 0)
     refused = try H.update(h, id, Protocol.UpdateSession(title: some("Refused")))
+    try Test.eq(try H.run("rmdir", [file]), 0)
+    try Test.eq(try H.run("mv", ["#{file}.kept", file]), 0)
     try Test.assert(refused.status != 200, "the update was not refused: #{refused.status}")
-    try Test.eq(try H.run("chmod", ["600", H.session_file(h, id)]), 0)
     try Test.eq((try H.update(h, id, Protocol.UpdateSession(title: some("Saved")))).status, 200)
-    try Test.eq(got.recv(5000).unwrap_or("none"), "session_renamed")
-    Test.assert(not got.recv(200).ok?, "the refused update was told too")
+    Test.eq(got.recv(5000).unwrap_or("none"), "session_renamed Saved")
   end
 end
 
@@ -588,6 +592,7 @@ def observed_as(got: Channel[String], seen: Core.Seen) -> Void
   detail = case seen.name
     "session_started" -> "#{seen.session} #{JSON.encode(JSON.get(seen.data, "new").unwrap_or(JSON.from(false)))}"
     "session_ended" -> JSON.string(JSON.get(seen.data, "reason").unwrap_or(JSON.from(""))).unwrap_or("")
+    "session_renamed" -> JSON.string(JSON.get(seen.data, "title").unwrap_or(JSON.from(""))).unwrap_or("")
     _ -> ""
   end
 

@@ -125,9 +125,10 @@ struct Part
   text: String
 end
 
-## The round that a stop or a failure cut: the call it started first (that its text led) and its thinking.
+## The round that a stop or a failure cut: the number of lines it had added to the turn's (its calls; none if it
+## began none) and its thinking.
 struct Cut
-  call: Optional[String] = none
+  size: Int = 0
   thought: String = ""
 end
 
@@ -363,11 +364,7 @@ def append_messages(
 ) -> Result[Void]
   fields = {"type": JSON.from("messages"), "messages": JSON.array(messages.map { |m| encode_message(m) })}
   for left in option_list(cut)
-    cut_fields = {"thought": JSON.from(left.thought)}
-    for call in option_list(left.call)
-      cut_fields = cut_fields.put("call", JSON.from(call))
-    end
-
+    cut_fields = {"size": JSON.from(left.size), "thought": JSON.from(left.thought)}
     fields = fields.put("cut", JSON.object(cut_fields))
   end
 
@@ -594,49 +591,36 @@ def with_thinking(shown: List[Protocol.Message], messages: List[LLM.Message]) ->
   return shown if thought.empty? and (said.empty? or calls.empty?)
 
   at = shown.size
-  while at > 0 and of_round?(calls, shown[at - 1].tool.map { |t| t.call_id }.unwrap_or(""))
+  claimed: List[String] = []
+  while at > 0
+    id = shown[at - 1].tool.map { |t| t.call_id }.unwrap_or("")
+    # A provider that sends no id gives the first call of every round the same one: a line already taken ends
+    # the round.
+    break if not of_round?(calls, id) or claimed.include?(id)
+
+    claimed = claimed.push(id)
     at = at - 1
   end
 
   round = shown.drop(at)
   if not said.empty?
-    for place in (0...round.size).to_a
-      if round[place].tool.map { |t| t.session.none? }.unwrap_or(false)
-        round = round.set(place, round[place].with(lead: some(said)))
-        break
-      end
-    end
+    round = led_first(round, said)
   end
 
   shown.take(at) + thought + round
 end
 
-## The lines with the text `text` as the lead of the call `call_id`.
-def led(shown: List[Protocol.Message], call_id: String, text: String) -> List[Protocol.Message]
-  shown.map { |item| led_item(item, call_id, text) }
-end
-
-## The lines as a cut round shows them: its thinking before its first call (at the end without one), the text its lead.
+## The lines of a round that a stop or a failure cut, as `with_thinking` shows one that ended: its thinking before them
+## and its text as the lead of its first call. The round is the last `left.size` lines, the same live and on load.
 def with_cut(shown: List[Protocol.Message], left: Cut, text: String) -> List[Protocol.Message]
-  lines = shown
-  for call in option_list(left.call)
-    lines = led(lines, call, text)
+  start = [shown.size - left.size, 0].max.unwrap!
+  round = led_first(shown.drop(start), text)
+  lines = shown.take(start)
+  if not left.thought.strip.empty?
+    lines = lines.push(Protocol.Message(role: Protocol.Role.Assistant, text: left.thought, thinking: true))
   end
 
-  return lines if left.thought.strip.empty?
-
-  thought = Protocol.Message(role: Protocol.Role.Assistant, text: left.thought, thinking: true)
-  at = lines.size
-  for call in option_list(left.call)
-    for place in (0...lines.size).to_a
-      if lines[place].tool.map { |t| t.call_id == call }.unwrap_or(false)
-        at = place
-        break
-      end
-    end
-  end
-
-  lines.take(at) + [thought] + lines.drop(at)
+  lines + round
 end
 
 ## The first line of a file: the session, without reading the rest.
@@ -1360,9 +1344,8 @@ def cut_of(json: JSON.Value) -> Optional[Cut]
   left = JSON.get(json, "cut")
   return none if not left.ok?
 
-  some(
-    Cut(call: optional_string(left.unwrap!, "call"), thought: optional_string(left.unwrap!, "thought").unwrap_or("")),
-  )
+  size = JSON.int(JSON.get(left.unwrap!, "size").unwrap_or(JSON.from(0))).unwrap_or(0)
+  some(Cut(size: size, thought: optional_string(left.unwrap!, "thought").unwrap_or("")))
 end
 
 def texts_of(messages: List[LLM.Message]) -> String
@@ -1376,12 +1359,15 @@ def text_block_of(block: LLM.Block) -> String
   end
 end
 
-def led_item(item: Protocol.Message, call_id: String, text: String) -> Protocol.Message
-  if item.tool.map { |t| t.call_id == call_id }.unwrap_or(false)
-    item.with(lead: some(text))
-  else
-    item
+# The lines with `text` as the lead of the first call of their own (not a child's).
+def led_first(lines: List[Protocol.Message], text: String) -> List[Protocol.Message]
+  for place in (0...lines.size).to_a
+    if lines[place].tool.map { |t| t.session.none? }.unwrap_or(false)
+      return lines.set(place, lines[place].with(lead: some(text)))
+    end
   end
+
+  lines
 end
 
 def settings_of(json: JSON.Value) -> Result[Settings]

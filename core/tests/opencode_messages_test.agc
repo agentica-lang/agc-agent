@@ -4,6 +4,8 @@ import Exchange from "../src/providers/exchange"
 import Translate from "../src/http/opencode_sessions"
 import H from "support/harness"
 
+ROUND = ["reasoning:Let me think.", "text:I will run a tool. "]
+
 def good() -> List[HTTP.Header] = [HTTP.Header(name: "Authorization", value: "Basic b3BlbmNvZGU6c2VjcmV0")]
 
 def compat(h: H.Harness, path: String) -> Result[HTTP.Response]
@@ -236,6 +238,95 @@ def test_a_stopped_round_reads_the_same_after_a_restart() -> Result[Void]
       Test.eq(text_of(after[1], "finish"), "error")
     end
   end
+end
+
+# Providers that send no call id give `call_0` to the first call of every round. The text each round said stays before
+# its own call, and a round that a stop cut keeps its text and its thinking with its own call and no other, before and
+# after a restart (the file names the lines of the cut round, not a call id).
+def test_repeated_call_ids_keep_each_rounds_text_with_its_call() -> Result[Void]
+  replies = ["live_tool_0.sse", "live_tool_0.sse", "live_slow_tool_0.sse"]
+  setup = H.Setup(replies: replies, compat_password: "secret", approvals: false)
+  H.using(setup) do |h|
+    id = try H.new_session(h)
+    sub = try H.subscribe(h, id)
+    _ = try H.send(h, id, "Run it.")
+    sub = try H.until(sub, Protocol.EventKind.ToolFinished)
+    sub = try H.until(sub, Protocol.EventKind.ToolFinished)
+    sub = try H.until(sub, Protocol.EventKind.ToolStarted)
+    _ = try H.post(h, Protocol.stop_path(id), "")
+    _ = try H.until(sub, Protocol.EventKind.TurnFinished)
+    before = try read_all(h, id)
+    wanted = ROUND + ["tool:call_0"] + ROUND + ["tool:call_0"] + ROUND + ["tool:call_0"]
+    try Test.eq(parts_as_text(before[1]), wanted)
+    H.restarted(h, setup, "") do |r|
+      after = try read_all(r, id)
+      try Test.eq(parts_as_text(after[1]), wanted)
+      Test.eq(text_of(after[1], "finish"), "error")
+    end
+  end
+end
+
+# A message sent into a running turn: the text of the round before it and its call stay together, the
+# message is its own row, and the rounds after it read in order too, as the turn goes on and after a restart.
+def test_a_steered_turn_reads_in_order_also_after_a_restart() -> Result[Void]
+  replies = ["live_tool.sse@hold", "live_tool.sse", "live_done.sse"]
+  setup = H.Setup(replies: replies, compat_password: "secret", approvals: false)
+  H.using(setup) do |h|
+    id = try H.new_session(h)
+    _ = try H.send(h, id, "Run it.")
+    _ = try H.send(h, id, "And again.")
+    H.release(h)
+    _ = try H.idle(h, id)
+    first = ROUND + ["tool:call_live"]
+    wanted = [["user"], first, ["user"], ROUND + ["tool:call_live", "text:The tool finished."]]
+    try Test.eq(try shown_read(h, id), wanted)
+    H.restarted(h, setup, "") do |r| Test.eq(try shown_read(r, id), wanted) end
+  end
+end
+
+# The rows of the read that are not the idle one: a user row as `user`, an assistant row as its parts.
+def shown_read(h: H.Harness, id: String) -> Result[List[List[String]]]
+  rows = (try read_all(h, id)).select { |message| text_of(message, "type") != "idle" }
+  ok(rows.map { |message| shown_row(message) })
+end
+
+def shown_row(message: JSON.Value) -> List[String]
+  if text_of(message, "type") == "user"
+    ["user"]
+  else
+    parts_as_text(message)
+  end
+end
+
+# A call that a child session made is shown in the child's session, not in the parent's message: the parent shows only
+# the call that started the child. The child's lines are not parts, and they decide neither the finish of the message
+# nor whether there is one.
+def test_a_childs_calls_are_not_parts_of_the_parents_message() -> Result[Void]
+  child = Protocol.ToolStarted(call_id: "k1", name: "bash", summary: "ls", session: some("s2"))
+  inside = Protocol.Message(role: Protocol.Role.Assistant, text: "", tool: some(child))
+  user = Protocol.Message(role: Protocol.Role.User, text: "Go.")
+  answer = Protocol.Message(role: Protocol.Role.Assistant, text: "Done.")
+  rows = [
+    [user, called("agent", "explore"), inside],
+    [user, called("agent", "explore"), inside, answer, inside],
+    [user, inside],
+  ]
+
+  seen: List[List[String]] = []
+  for history in rows
+    kinds: List[String] = []
+    for group in Translate.groups_of(history, 0, false)
+      message = try JSON.parse(Translate.encode_group(group, "s1", "build", none, "", 5).text)
+      kinds = kinds.push("#{text_of(message, "type")} #{text_of(message, "finish")} #{parts_as_text(message).size}")
+    end
+
+    seen = seen.push(kinds)
+  end
+
+  Test.eq(
+    seen,
+    [["user  0", "assistant tool-calls 1", "idle  0"], ["user  0", "assistant stop 2", "idle  0"], ["user  0"]],
+  )
 end
 
 def called(name: String, summary: String) -> Protocol.Message
