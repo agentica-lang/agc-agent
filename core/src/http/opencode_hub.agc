@@ -29,6 +29,8 @@ struct Options
   ## The events that the observer may be behind by.
   inbox: Int = 4096
   version: String = ""
+  ## What turns an event into frames; none is `Events.step`. A test gives one that fails, to see the hub go on.
+  stepper: Optional[Fn[Events.Track, Extensions.Seen, String, Events.Stepped]] = none
 end
 
 struct Hub
@@ -125,7 +127,7 @@ def stopped?(hub: Hub) -> Bool = hub.counts.add(STOPPED, 0) > 0 or not hub.obser
 # still named as the read names its idle row; only a turn whose end was among the lost events keeps a stale entry,
 # which its session's next turn or its delete replaces (a failure outside a turn stays so until the next turn).
 def kept(tracks: Map[String, Events.Track], session: String, track: Events.Track) -> Map[String, Events.Track]
-  return tracks.delete(session) if track.anchor.none? and track.failure.none?
+  return tracks.delete(session) if Events.idle?(track)
 
   tracks.put(session, track)
 end
@@ -149,19 +151,29 @@ def run(
       Logger.warning("the OpenCode event hub fell behind: its connections are closed so the clients read again")
       close_all(conns)
       conns = {}
+      tracks = lost_tracks(tracks)
     end
 
     case inbox.recv(TICK_MS)
       ok(seen) ->
         conns = arrivals(conns, joins)
-        stepped = Events.step(tracks.get(seen.session).unwrap_or(Events.Track()), seen, options.version)
-        tracks = kept(tracks, seen.session, stepped.track)
+        case stepped_in_task(tracks.get(seen.session).unwrap_or(Events.Track()), seen, options)
+          ok(stepped) ->
+            tracks = kept(tracks, seen.session, stepped.track)
+            for frame in stepped.frames
+              serial = serial + 1
+              conns = give(conns, frame, serial)
+            end
+
+          error(e) ->
+            Logger.warning("the OpenCode event hub could not translate an event of #{seen.session}: #{e.message}")
+            close_all(conns)
+            conns = {}
+            tracks = tracks.delete(seen.session)
+        end
+
         ATS.put(counts, TRACKS, tracks.size)
         ATS.put(counts, LISTED, conns.size)
-        for frame in stepped.frames
-          serial = serial + 1
-          conns = give(conns, frame, serial)
-        end
 
       error(_) -> nil
     end
@@ -173,6 +185,30 @@ def run(
   ATS.put(counts, STOPPED, 1)
   joins.close
   close_all(arrivals(conns, joins))
+end
+
+# The translation of one event runs in a task of its own, so an event that it cannot translate ends that task and not
+# the hub's: the connections are closed (a gap is left in what they were told) and the session starts over.
+def stepped_in_task(track: Events.Track, seen: Extensions.Seen, options: Options) -> Result[Events.Stepped]
+  task = Task.spawn(-> { translated(track, seen, options) })
+  Task.await(task)
+end
+
+def translated(track: Events.Track, seen: Extensions.Seen, options: Options) -> Result[Events.Stepped]
+  case options.stepper
+    some(step) -> ok(step.call(track, seen, options.version))
+    none -> ok(Events.step(track, seen, options.version))
+  end
+end
+
+# Every session's track after events were lost: the turn it is in, none of what it held of it.
+def lost_tracks(tracks: Map[String, Events.Track]) -> Map[String, Events.Track]
+  table = tracks
+  for session in tracks.keys
+    table = table.put(session, Events.lost(tracks.get(session).unwrap_or(Events.Track())))
+  end
+
+  table
 end
 
 def arrivals(conns: Map[String, Conn], joins: Channel[Join]) -> Map[String, Conn]

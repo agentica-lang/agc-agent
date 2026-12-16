@@ -294,7 +294,7 @@ def parts_of(items: List[Protocol.Message], settled: Bool, fallback_ms: Int) -> 
 
   led = rest.some?
   parts: List[String] = []
-  called: List[Protocol.Message] = []
+  called: Map[String, Int] = {}
   thought = ""
   for item in items
     if item.thinking
@@ -315,8 +315,9 @@ def parts_of(items: List[Protocol.Message], settled: Bool, fallback_ms: Int) -> 
           end
         end
 
-        parts = parts.push(encode_tool_part(item, tool, tool_id_in(called, tool.call_id), settled, fallback_ms))
-        called = called.push(item)
+        seen = called.get(tool.call_id).unwrap_or(0)
+        parts = parts.push(encode_tool_part(item, tool, call_id_after(tool.call_id, seen), settled, fallback_ms))
+        called = called.put(tool.call_id, seen + 1)
       none ->
         if answer?(item)
           body = rest.unwrap_or(item.text)
@@ -335,12 +336,11 @@ def parts_of(items: List[Protocol.Message], settled: Bool, fallback_ms: Int) -> 
 end
 
 ## The id the app knows a call by within its message: the app finds a tool part by its id, and the rounds of a model
-## may repeat one (`call_0`), so a call whose id an earlier call of the message has takes the count of those after it.
-def tool_id_in(before: List[Protocol.Message], call_id: String) -> String
-  earlier = before.count { |item| item.tool.map { |tool| tool.call_id == call_id }.unwrap_or(false) }
-  return call_id if earlier == 0
+## may repeat one (`call_0`), so the call that an id has had `seen` times before it takes `.seen` after the id.
+def call_id_after(call_id: String, seen: Int) -> String
+  return call_id if seen == 0
 
-  "#{call_id}.#{earlier}"
+  "#{call_id}.#{seen}"
 end
 
 def answer?(item: Protocol.Message) -> Bool

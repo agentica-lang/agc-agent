@@ -357,6 +357,7 @@ def start_turn(
     message_id: items[items.size - 1].id,
     model: some(state.setup.model),
     provider: some(provider_of(state.setup)),
+    messages: items.map { |m| Protocol.StartedMessage(id: m.id.unwrap_or(""), text: m.text) },
   )
 
   Stream.emit(noted(started, source), Protocol.Event.TurnStarted(begun))

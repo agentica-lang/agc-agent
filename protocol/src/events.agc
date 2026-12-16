@@ -67,7 +67,8 @@ end
 ## idle row is named after when it starts: the one that began it, a wake's too (the server gives it one), or the last
 ## of the messages that it started from together; none only in an event of an older server. `model` and `provider` are
 ## the session's model and provider when the turn started (the provider's name, or its API when it has none); none only
-## in an event of an older server.
+## in an event of an older server. `messages` are the user messages that the turn started from, in the order of the
+## history, the one of `message_id` last (empty in an event of an older server).
 struct TurnStarted
   turn_id: String
   history_size: Optional[Int] = none
@@ -75,6 +76,13 @@ struct TurnStarted
   message_id: Optional[String] = none
   model: Optional[String] = none
   provider: Optional[String] = none
+  messages: List[StartedMessage] = []
+end
+
+## A user message that a turn started from: its id and what it said.
+struct StartedMessage
+  id: String
+  text: String
 end
 
 struct TextDelta
@@ -410,6 +418,7 @@ def encode_event(event: Event) -> String
         message_id: text_field(data.message_id),
         model: text_field(data.model),
         provider: text_field(data.provider),
+        messages: started_messages(data.messages),
       )
 
       JSON.encode(wire)
@@ -484,6 +493,7 @@ end
 def shape() -> List[String]
   records = [
     Wire.record("TurnStarted", TurnStarted.members),
+    Wire.record("StartedMessage", StartedMessage.members),
     Wire.record("TextDelta", TextDelta.members),
     Wire.record("ThinkingDelta", ThinkingDelta.members),
     Wire.record("ToolStarted", ToolStarted.members),
@@ -724,6 +734,7 @@ struct TurnStartedWire
   message_id: JSON.Field[String]
   model: JSON.Field[String]
   provider: JSON.Field[String]
+  messages: JSON.Field[List[StartedMessage]]
 end
 
 struct TurnFinishedWire
@@ -815,6 +826,19 @@ def decode_resolved(data: String) -> Result[Event]
   ok(Event.ApprovalResolved(ApprovalResolved(approval_id: wire.approval_id, decision: decision, source: source)))
 end
 
+def listed(field: JSON.Field[List[StartedMessage]]) -> List[StartedMessage]
+  case field
+    JSON.Field.Value(found) -> found
+    _ -> []
+  end
+end
+
+def started_messages(found: List[StartedMessage]) -> JSON.Field[List[StartedMessage]]
+  return JSON.Field.Absent if found.empty?
+
+  JSON.Field.Value(found)
+end
+
 def decode_turn_started(data: String) -> Result[Event]
   wire = try Wire.decode(data, TurnStartedWire.codec)
   started = TurnStarted(
@@ -824,6 +848,7 @@ def decode_turn_started(data: String) -> Result[Event]
     message_id: Wire.optional(wire.message_id),
     model: Wire.optional(wire.model),
     provider: Wire.optional(wire.provider),
+    messages: listed(wire.messages),
   )
 
   ok(Event.TurnStarted(started))

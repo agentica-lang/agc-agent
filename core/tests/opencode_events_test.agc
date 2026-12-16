@@ -209,6 +209,7 @@ def test_the_stream_tells_what_happens_to_sessions() -> Result[Void]
       "session.created",
       "session.created",
       "session.renamed",
+      "session.inbox.enqueued",
       "session.execution.started",
       "session.inbox.delivered",
       "session.step.started",
@@ -250,7 +251,7 @@ def test_the_stream_tells_what_happens_to_sessions() -> Result[Void]
     try Test.eq(text_of(idle_ids[0], "id"), "msg_ev000001.idle")
     # The envelopes carry what OpenCode's do, `durable` apart: no `location` on an execution, a usage or a delete.
     recorded_events = try recorded("oc.session.json") + try recorded("oc.turn.json")
-    for at in [0, 1, 4, 5, 6, 7, 8, 9, 19, 20, 21, 22, 23, 24]
+    for at in [0, 1, 4, 5, 6, 7, 8, 9, 10, 20, 21, 22, 23, 24, 25]
       shown = recorded_events.select { |r| text_of(field(r, "event"), "type") == text_of(first.events[at], "type") }
       try Test.assert(not shown.empty?, "no recorded #{text_of(first.events[at], "type")}")
       try Test.eq(keys_of(first.events[at]), keys_of(field(shown[0], "event")).select { |k| k != "durable" })
@@ -655,6 +656,63 @@ def test_a_high_rate_of_deltas_closes_no_healthy_client() -> Result[Void]
   _ = read_out(stalled)
   try Test.assert(stalled.closed?, "the connection that reads nothing was not cut off")
   ok()
+end
+
+def started_seen(session: String) -> Result[Extensions.Seen]
+  data = "{\"turn_id\":\"t1\",\"message_id\":\"msg_a\",\"messages\":[{\"id\":\"msg_a\",\"text\":\"Hi\"}]}"
+  turn_seen(session, "turn_started", data)
+end
+
+def has_piece(pieces: List[String], type: String) -> Bool = pieces.any? { |piece| piece.include?(type) }
+
+# A text of more than a million characters in one piece is told whole and the hub goes on: the frames after it
+# reach the client.
+def test_a_text_of_more_than_a_million_characters_reaches_the_client() -> Result[Void]
+  hub = Hub.start(Hub.Options(heartbeat_ms: 60_000, queue: 64))
+  one = try Hub.open(hub, [])
+  half = (1..60_000).to_a.map { |_i| "0123456789" }.join("")
+  try hub.observer.inbox.send(try started_seen("s1-a"), WAIT_MS)
+  for _i in 1..2
+    try hub.observer.inbox.send(try turn_seen("s1-a", "text_delta", "{\"text\":\"#{half}\"}"), WAIT_MS)
+  end
+
+  ended = try turn_seen("s1-a", "turn_finished", "{\"turn_id\":\"t1\",\"stop_reason\":\"end_turn\"}")
+  try hub.observer.inbox.send(ended, WAIT_MS)
+  try Test.eq(hub.observer.task.alive?, true)
+  try finish(hub)
+  pieces = read_out(one)
+  try Test.eq(has_piece(pieces, "session.text.ended"), true)
+  Test.eq(has_piece(pieces, "session.execution.succeeded"), true)
+end
+
+# An event that cannot be translated ends nothing but its session's turn: the connections are closed (a gap is
+# left in what they were told, so the clients read again), the session's track is dropped, and the hub goes on
+# for a client that connects after.
+def crashing(track: Events.Track, seen: Extensions.Seen, version: String) -> Events.Stepped
+  if seen.name == "text_delta"
+    nothing: Optional[Int] = none
+    _ = nothing.unwrap!
+  end
+
+  Events.step(track, seen, version)
+end
+
+def test_an_event_that_cannot_be_translated_does_not_end_the_hub() -> Result[Void]
+  hub = Hub.start(
+    Hub.Options(heartbeat_ms: 60_000, stepper: some(->(track, seen, version) { crashing(track, seen, version) })),
+  )
+
+  before = try Hub.open(hub, [])
+  try hub.observer.inbox.send(try started_seen("s1-a"), WAIT_MS)
+  try hub.observer.inbox.send(try turn_seen("s1-a", "text_delta", "{\"text\":\"word \"}"), WAIT_MS)
+  first = read_out(before)
+  try Test.eq(has_piece(first, "session.execution.started"), true)
+  try Test.eq(hub.observer.task.alive?, true)
+  try Test.eq(Hub.tracked(hub), 0)
+  after = try Hub.open(hub, [])
+  try hub.observer.inbox.send(try started_seen("s1-b"), WAIT_MS)
+  try finish(hub)
+  Test.eq(has_piece(read_out(after), "session.execution.started"), true)
 end
 
 # The hub's task is gone (it crashed, here it is cancelled): its connections end, with nothing but the pieces they had,
