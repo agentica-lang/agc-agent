@@ -121,7 +121,7 @@ def with_reads(app: Bond.App, sessions: Sessions.Sessions, hub: Optional[Hub.Hub
 end
 
 ## The writes of a chat: create, prompt, interrupt, rename, delete, the agent and model switches, and the calls the
-## app makes around a turn that Finn has nothing to do for (`view`, `background`, an inbox cancel: always empty).
+## app makes around a turn that Finn has nothing to do for (`view`, `background`, an inbox cancel).
 def with_writes(app: Bond.App, sessions: Sessions.Sessions, claims: ATS[String, String]) -> Bond.App
   one = "/api/session/:sessionID"
   app
@@ -434,13 +434,15 @@ end
 
 # The messages of the history, and those that the stream has told of the turn that runs, each after the user message
 # it answers. The hub's frames leave their queues first, then the view and then the history are taken, so the view is
-# never older than the frames that the client has had; a turn that ended meanwhile, or another one, adds nothing. The
+# not older than the frames that the client has had; a turn that ended meanwhile, or another one, adds nothing. The
 # history holds none of that turn's calls or text until it is over, so what stands in its place is dropped.
 def groups_with_turn(
   sessions: Sessions.Sessions,
   hub: Optional[Hub.Hub],
   snapshot: Protocol.Session,
 ) -> List[Translate.MessageGroup]
+  return Translate.groups_of(snapshot.history, 0) if snapshot.turn_id.none?
+
   for events in option_list(hub)
     _ = Hub.flushed(events, FLUSH_MS)
   end
