@@ -239,5 +239,7 @@ def test_image_reads_the_bytes_that_a_real_program_prints() -> Result[Void]
 
   try Test.eq(Clipboard.image(["sh", "-c", "echo 'no image' >&2; exit 1"]), error("exit code 1"))
   try Test.eq(Clipboard.image(["sh", "-c", "exit 0"]), error("nothing printed"))
+  large = Clipboard.image(["sh", "-c", "head -c 3750001 /dev/zero"])
+  try Test.eq(large, error("the image is over 3.75 MB", kind: Clipboard.KIND_TOO_LARGE))
   Test.error?(Clipboard.image(["no-such-clipboard-tool"]))
 end

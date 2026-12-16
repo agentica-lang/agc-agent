@@ -45,6 +45,7 @@ def image_attached(app: State.Model, result: Result[Protocol.ImageInput]) -> Sta
     ok(image) ->
       paste = Input.image_paste(app.pastes, image)
       typed(app.with(pastes: app.pastes.push(paste)), paste.text)
+    error(e) if e.kind == Clipboard.KIND_TOO_LARGE -> State.noted(app, "#{e.message}: copy a smaller part")
     error(_) -> State.noted(app, "no PNG image in the clipboard: copy one, or name the file with @path")
   end
 end

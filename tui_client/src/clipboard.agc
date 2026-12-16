@@ -13,6 +13,8 @@ MAX_INPUT_BYTES = 1_000_000
 FEATURES = "#" + "{client_termfeatures}"
 ## What the check of a method gives when it did not run or did not work.
 UNKNOWN = "unknown"
+
+KIND_TOO_LARGE = "clipboard.too_large"
 ## The most OSC 52 is sent: terminals and multiplexers cut a sequence at about 100 KB of base64.
 MAX_OSC52_BYTES = 74_000
 
@@ -157,7 +159,7 @@ def printed(ended: Result[Int], path: String) -> Result[Bytes]
 
   size = (try File.stat(path)).size_bytes
   return error("nothing printed") if size == 0
-  return error("more than #{Protocol.MAX_IMAGE_BYTES} bytes") if size > Protocol.MAX_IMAGE_BYTES
+  return error("the image is over 3.75 MB", kind: KIND_TOO_LARGE) if size > Protocol.MAX_IMAGE_BYTES
 
   File.binread(path)
 end
