@@ -17,6 +17,7 @@ import LLM from "pkg/llm/llm"
 import Protocol from "pkg/protocol/protocol"
 import Agent from "../agent/agent"
 import Compaction from "../agent/compaction"
+import Images from "../providers/images"
 import Extensions from "../config/registry"
 import Branch from "branch"
 import Export from "export"
@@ -97,9 +98,10 @@ def send(
   text: String,
   detached: Bool = false,
   id: Optional[String] = none,
+  images: List[Images.Attached] = [],
 ) -> Result[Protocol.MessageAccepted]
   sent: Result[Result[Protocol.MessageAccepted]] = Actor.call(address, Session.CALL_MS) do |reply|
-    Session.Msg.Send(text, detached, id, reply)
+    Session.Msg.Send(text, images, detached, id, reply)
   end
 
   ok(try try sent)
@@ -203,6 +205,7 @@ def switched(setup: Session.Setup, endpoint: Session.Endpoint) -> Session.Setup
     api_key: endpoint.api_key,
     compact_model: endpoint.compact_model,
     catalog_provider: endpoint.catalog_provider,
+    image_models: endpoint.image_models,
   )
 end
 
@@ -364,8 +367,8 @@ def handle(state: Session.State, msg: Session.Msg) -> Actor.Step[Session.State]
       Actor.reply(reply, Session.Load(running: running, asking: running and not state.pending.empty?))
       Actor.continue(state)
     Session.Msg.Subscribe(last, reply) -> Actor.continue(Stream.attach(state, last, reply))
-    Session.Msg.Send(text, detached, id, reply) ->
-      Actor.continue(Turn.start_turn(state, text, some(reply), detached: detached, user_id: id))
+    Session.Msg.Send(text, images, detached, id, reply) ->
+      Actor.continue(Turn.start_turn(state, text, some(reply), detached: detached, user_id: id, images: images))
     Session.Msg.Steer(_, expected, reply) if state.turn.map { |turn| turn.id } != some(expected) ->
       Actor.reply(reply, ok(Protocol.MessageAccepted(turn_id: "")))
       Actor.continue(state)

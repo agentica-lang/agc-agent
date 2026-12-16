@@ -10,6 +10,7 @@ import HTTP from "std/http"
 import LLM from "pkg/llm/llm"
 import RequestBudget from "request_budget"
 import Exchange from "../providers/exchange"
+import Images from "../providers/images"
 import Spill from "../tools/spill"
 
 PERCENT = 95
@@ -242,6 +243,12 @@ def transcript(messages: List[LLM.Message]) -> String
             "error": JSON.from(output.is_error),
           }
         LLM.Block.Thinking(_) -> {}
+        LLM.Block.Image(part) ->
+          {
+            "type": JSON.from("image"),
+            "media_type": JSON.from(part.media_type),
+            "bytes": JSON.from(Images.decoded_size(part.data)),
+          }
       end
 
       if not fields.empty?
@@ -285,7 +292,7 @@ end
 def last_task(history: List[LLM.Message]) -> Int
   at = history.size
   for i in 0...history.size
-    if history[i].role == LLM.Role.User and history[i].content.any? { |b| text?(b) }
+    if history[i].role == LLM.Role.User and history[i].content.any? { |b| text?(b) or image?(b) }
       at = i
     end
   end
@@ -302,6 +309,13 @@ end
 def text?(block: LLM.Block) -> Bool
   case block
     LLM.Block.Text(_) -> true
+    _ -> false
+  end
+end
+
+def image?(block: LLM.Block) -> Bool
+  case block
+    LLM.Block.Image(_) -> true
     _ -> false
   end
 end

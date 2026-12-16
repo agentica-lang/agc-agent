@@ -6,6 +6,7 @@ import LLM from "pkg/llm/llm"
 import Protocol from "pkg/protocol/protocol"
 import Agent from "../agent/agent"
 import Catalog from "../providers/catalog"
+import Images from "../providers/images"
 import CodeMode from "../tools/code_mode"
 import Compaction from "../agent/compaction"
 import Extensions from "../config/registry"
@@ -29,6 +30,8 @@ struct Endpoint
   api_key: String = ""
   compact_model: String = ""
   catalog_provider: String = ""
+  ## The models that take images, which the config lists for the provider.
+  image_models: List[String] = []
 end
 
 struct Setup
@@ -59,6 +62,9 @@ struct Setup
   catalog: Optional[Catalog.Catalog] = none
   catalog_provider: String = ""
   catalog_wait_ms: Int = 1500
+  ## The models that take images that the config lists, and the limits of the images of a request.
+  image_models: List[String] = []
+  image_limits: Optional[Images.Limits] = none
   ## How long a turn waits for the queued messages before it goes on without them.
   take_ms: Int = 5000
   ## The most tool rounds of a turn; it ends with `max_rounds` after that many.
@@ -142,7 +148,7 @@ enum Msg
   Snapshot(Actor.Reply[Protocol.Session])
   Subscribe(Optional[Int], Actor.Reply[Channel[Bytes]])
   ## A user's message: `Bool` marks it as detached work (`detach` of the request); the id the sender gave it, if any.
-  Send(String, Bool, Optional[String], Actor.Reply[Result[Protocol.MessageAccepted]])
+  Send(String, List[Images.Attached], Bool, Optional[String], Actor.Reply[Result[Protocol.MessageAccepted]])
   ## A message for the running turn only: it queues as `Send` does while a turn runs, and is dropped with an empty
   ## `turn_id` when none does, so it never starts a turn.
   Steer(String, String, Actor.Reply[Result[Protocol.MessageAccepted]])
@@ -257,6 +263,7 @@ struct Unread
   detached: Bool = false
   ## The id of the user message it becomes, that its sender gave or the session made.
   user_id: String = ""
+  images: List[Images.Attached] = []
 end
 
 ## A wake that waits for the next user message: its text, and who sent it (`child:ID` or `extension`).

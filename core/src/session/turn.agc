@@ -7,6 +7,7 @@ import Protocol from "pkg/protocol/protocol"
 import Agent from "../agent/agent"
 import Compaction from "../agent/compaction"
 import Extensions from "../config/registry"
+import Images from "../providers/images"
 import Spec from "../tools/spec"
 import Spill from "../tools/spill"
 import Session from "state"
@@ -107,6 +108,7 @@ def start_turn(
   detached: Bool = false,
   user_id: Optional[String] = none,
   merged: List[Session.Unread] = [],
+  images: List[Images.Attached] = [],
 ) -> Session.State
   # A message id the session has is answered as it was and starts nothing, whatever the session does now.
   for given in option_list(user_id)
@@ -117,7 +119,11 @@ def start_turn(
   end
 
   id = user_id.unwrap_or(new_message_id())
-  parts = merged.map { |waiting| Store.Part(id: waiting.user_id, text: waiting.text) }
+  parts = merged.map { |waiting|
+    Store.Part(id: waiting.user_id, text: waiting.text, images: waiting.images.map { |image| Images.info(image) })
+  }
+
+  carried = images + merged.flat_map { |waiting| waiting.images }
   if state.compacting or state.shell.some?
     answer(reply, error(Session.busy_reason(state), kind: Protocol.KIND_SESSION_BUSY))
     return state
@@ -131,6 +137,13 @@ def start_turn(
   if not state.setup.profile_refused.empty?
     answer(reply, error(state.setup.profile_refused, kind: Protocol.KIND_SESSION_UNAVAILABLE))
     return state
+  end
+
+  case admitted(state, carried)
+    error(e) ->
+      answer(reply, error(e.message, kind: e.kind))
+      return state
+    ok(_) -> nil
   end
 
   for running in option_list(state.turn)
@@ -162,7 +175,7 @@ def start_turn(
     # the turn it joins until it ends, and either carries the mark to the next turn it starts.
     arrived = source.none? and detached
     waiting = state.queued.push(
-      Session.Unread(id: message_id, text: typed, source: source, detached: detached, user_id: id),
+      Session.Unread(id: message_id, text: typed, source: source, detached: detached, user_id: id, images: images),
     )
 
     cleared = state
@@ -181,6 +194,7 @@ def start_turn(
       message_id: some(message_id),
       source: source,
       id: some(id),
+      images: images.map { |image| Images.info(image) },
     )
 
     return Stream.emit(noted(queued, source), Protocol.Event.MessageQueued(event))
@@ -232,6 +246,7 @@ def start_turn(
         taken_pending,
         some(id),
         parts,
+        carried,
       )
     },
   )
@@ -270,6 +285,7 @@ def start_turn(
     system: setup.system,
     history: state.history,
     text: text,
+    images: carried,
     ctx: ctx,
     link: link,
     extra: setup.extra,
@@ -319,10 +335,24 @@ def start_turn(
     wakes = state.wakes + 1
   end
 
-  items = [Protocol.Message(role: Protocol.Role.User, text: typed, id: some(id))]
+  items = [
+    Protocol.Message(
+      role: Protocol.Role.User,
+      text: typed,
+      id: some(id),
+      images: carried.map { |image| Images.info(image) },
+    ),
+  ]
+
   if parts.size > 1
     items = (0...parts.size).to_a.map { |at|
-      Protocol.Message(role: Protocol.Role.User, text: parts[at].text, id: some(parts[at].id), queued: at > 0)
+      Protocol.Message(
+        role: Protocol.Role.User,
+        text: parts[at].text,
+        id: some(parts[at].id),
+        queued: at > 0,
+        images: parts[at].images,
+      )
     }
   end
 
@@ -343,7 +373,7 @@ def start_turn(
     parked: fresh_parked,
     detached_turn: marked,
     stop_window: window,
-    history: state.history.push(LLM.Message(role: LLM.Role.User, content: [Agent.text_block(text)])),
+    history: state.history.push(LLM.Message(role: LLM.Role.User, content: Images.blocks(text, carried))),
     display: state.display + items,
     broken: none,
     shells: [],
@@ -397,7 +427,10 @@ def take(state: Session.State, turn_id: String, after: Int, reply: Actor.Reply[L
 
       expanded = handled.unwrap_or(Extensions.noted(state.setup.builtins, typed, marks))
 
-      read = read.push(Agent.Queued(id: waiting.id, typed: typed, text: expanded.text, names: expanded.names))
+      read = read.push(
+        Agent.Queued(id: waiting.id, typed: typed, text: expanded.text, names: expanded.names, images: waiting.images),
+      )
+
       marks = marks + expanded.names
     end
   end
@@ -807,11 +840,22 @@ def commit(
       end
     end
 
-    case Stream.save(shown, -> { Store.append_queued(state.setup.file, queued.typed, source, some(user_id)) })
+    shown_images = queued.images.map { |image| Images.info(image) }
+    case Stream.save(
+      shown,
+      -> { Store.append_queued(state.setup.file, queued.typed, source, some(user_id), shown_images) },
+    )
       ok(_) ->
-        message = Protocol.Message(role: Protocol.Role.User, text: queued.typed, id: some(user_id), queued: true)
+        message = Protocol.Message(
+          role: Protocol.Role.User,
+          text: queued.typed,
+          id: some(user_id),
+          queued: true,
+          images: shown_images,
+        )
+
         shown = shown.with(display: shown.display.push(message), queued: shown.queued.drop(1))
-        shown = delivered(shown, queued.id, queued.typed, user_id)
+        shown = delivered(shown, queued.id, queued.typed, user_id, shown_images)
         return shown if shown.broken.some?
       error(e) -> return Stream.broke(shown, e)
     end
@@ -830,9 +874,22 @@ def commit(
 end
 
 ## The running turn sends the queued message `id` with its next call: the clients show it as a user message.
-def delivered(state: Session.State, id: String, typed: String, user_id: String) -> Session.State
+def delivered(
+  state: Session.State,
+  id: String,
+  typed: String,
+  user_id: String,
+  images: List[Protocol.ImageInfo] = [],
+) -> Session.State
   for running in option_list(state.turn)
-    event = Protocol.MessageDelivered(turn_id: running.id, text: typed, message_id: some(id), id: some(user_id))
+    event = Protocol.MessageDelivered(
+      turn_id: running.id,
+      text: typed,
+      message_id: some(id),
+      id: some(user_id),
+      images: images,
+    )
+
     return Stream.emit(state, Protocol.Event.MessageDelivered(event))
   end
 
@@ -969,6 +1026,27 @@ MAX_JOB_RECEIPTS = 1024
 struct Job
   turn: Agent.Turn
   address: Address[Session.Msg]
+end
+
+# Images go to a model that takes them, within the limits of the request: those of the session's history, those
+# that wait
+# in its queue and the `added` ones. Nothing is stored or sent before this passes.
+def admitted(state: Session.State, added: List[Images.Attached]) -> Result[Void]
+  waiting = state.queued.flat_map { |unread| unread.images }
+  return ok() if added.empty? and waiting.empty? and Images.images_of(state.history).empty?
+
+  setup = state.setup
+  models = Images.Models(
+    catalog: setup.catalog,
+    provider: setup.catalog_provider,
+    listed: setup.image_models,
+    wait_ms: setup.catalog_wait_ms,
+  )
+
+  known = Images.takes(models, setup.model)
+  return Images.unsupported(setup.model, known, added.empty?) if known != some(true)
+
+  Images.fit(setup.image_limits.unwrap_or(Images.Limits()), state.history, waiting, added)
 end
 
 def run_turn(job: Job) -> Void
@@ -1174,6 +1252,14 @@ def next_turn(state: Session.State) -> Session.State
   return state if state.queued.empty?
   return Stream.unsent(state) if state.broken.some?
 
+  idle = state.with(queued: [])
+  case admitted(idle, state.queued.flat_map { |waiting| waiting.images })
+    error(e) ->
+      message = "#{state.queued.size} queued message(s) were not sent: #{e.message}"
+      return Stream.emit(idle, Protocol.Event.Error(Protocol.Failure(kind: e.kind, message: message)))
+    ok(_) -> nil
+  end
+
   first: Optional[String] = none
   for waiting in state.queued.take(1)
     first = waiting.source
@@ -1205,7 +1291,13 @@ def next_turn(state: Session.State) -> Session.State
   # delivered now. A client that attaches meanwhile gets the history without them, and draws them from the events.
   started = started.with(turn: started.turn.map { |t| t.with(shown: t.shown - state.queued.size) })
   for waiting in state.queued
-    started = delivered(started, waiting.id, waiting.text, waiting.user_id)
+    started = delivered(
+      started,
+      waiting.id,
+      waiting.text,
+      waiting.user_id,
+      waiting.images.map { |image| Images.info(image) },
+    )
   end
 
   started

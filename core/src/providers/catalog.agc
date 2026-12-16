@@ -31,7 +31,7 @@ SDK_APIS = {
   "@ai-sdk/openai-compatible": "openai", "@ai-sdk/openai": "openai_responses", "@ai-sdk/anthropic": "anthropic",
 }
 ## Raise it when `Model` gains a field that a file of the older format cannot have.
-CACHE_VERSION = 2
+CACHE_VERSION = 3
 
 ## Prices in USD per million tokens.
 struct Prices
@@ -58,6 +58,8 @@ struct Model
   output: Optional[Int] = none
   reasoning: Bool = false
   tools: Bool = false
+  ## It takes images (`modalities.input` has `image`).
+  images: Bool = false
   ## An API of its own: the catalog lists the provider as OpenAI-compatible and the model with another SDK (Anthropic,
   ## OpenAI Responses, Google). The provider's chat completions may not serve it.
   other_api: Bool = false
@@ -415,6 +417,7 @@ def model(provider: String, id: String, json: JSON.Value) -> Model
     output: int(limit, "output"),
     reasoning: flag(json, "reasoning"),
     tools: flag(json, "tool_call"),
+    images: takes_images?(json),
   )
 
   bounded(model)
@@ -510,6 +513,14 @@ def int(json: JSON.Value, key: String) -> Optional[Int]
       end
 
     error(_) -> none
+  end
+end
+
+def takes_images?(json: JSON.Value) -> Bool
+  modalities = JSON.get(json, "modalities").unwrap_or(JSON.object({}))
+  case JSON.list(JSON.get(modalities, "input").unwrap_or(JSON.null()))
+    ok(kinds) -> kinds.any? { |kind| JSON.string(kind) == ok("image") }
+    error(_) -> false
   end
 end
 

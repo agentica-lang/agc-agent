@@ -28,7 +28,7 @@ core/src/            one folder per domain: config/ (settings, CLI, the extensio
                      file, which reach the files only through the port of storage.agc (`disk`, or `memory` for tests);
                      the prompt; builtins.agc: the skills, MCP and the approval on the extension registry), agent/ (the
                      loop, compaction), providers/ (the presets and the user's providers, what a server offers, the
-                     stored keys and logins, the model catalog), tools/ (the tools and their sandbox), ext/ (MCP,
+                     stored keys and logins, the model catalog, the images of a message: formats, limits, which models take them), tools/ (the tools and their sandbox), ext/ (MCP,
                      skills), approval/ (the approval extension: rules, session allows); core/tests stay flat
 core/tests/mcp_*     the MCP client is the `mcp` package of agentica-lang/packages; tests/fixtures/mcp_http_peer.py is
                      the HTTP server that mcp_test.agc runs against (Python standard library)

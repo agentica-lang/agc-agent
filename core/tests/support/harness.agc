@@ -11,6 +11,7 @@ import Permissions from "../../src/approval/permissions"
 import Catalog from "../../src/providers/catalog"
 import Chatgpt from "../../src/providers/chatgpt"
 import Exchange from "../../src/providers/exchange"
+import Images from "../../src/providers/images"
 import CodeMode from "../../src/tools/code_mode"
 import Auth from "../../src/providers/auth"
 import Config from "../../src/config/config"
@@ -134,6 +135,9 @@ struct Setup
   max_tokens: Optional[Int] = none
   ## `FINN_WAKES_MAX`.
   wakes_max: Int = 100
+  ## The models that take images (`FINN_IMAGE_MODELS`), and the limits of the images (none: the defaults).
+  image_models: List[String] = []
+  image_limits: Optional[Images.Limits] = none
   ## `FINN_SUBAGENTS_MAX`.
   subagents_max: Int = 0
   ## `FINN_SUBAGENT_TIMEOUT_MS`.
@@ -411,6 +415,8 @@ def start(setup: Setup, base: String, fake: Fake.Fake) -> Result[Harness]
     catalog: setup.catalog,
     max_tokens: setup.max_tokens,
     wakes_max: setup.wakes_max,
+    image_models: setup.image_models,
+    image_limits: setup.image_limits,
     subagents_max: setup.subagents_max,
     subagent_timeout_ms: setup.subagent_timeout_ms,
     disconnect_grace_ms: setup.disconnect_grace_ms,
@@ -654,6 +660,12 @@ def send(h: Harness, id: String, text: String) -> Result[Answer]
 end
 
 ## A send with the message id the client picked.
+## A send with images beside the text.
+def send_images(h: Harness, id: String, text: String, images: List[Protocol.ImageInput]) -> Result[Answer]
+  body = Protocol.encode_send_message(Protocol.SendMessage(text: text, images: some(images)))
+  post(h, Protocol.messages_path(id), body)
+end
+
 def send_as(h: Harness, id: String, text: String, message_id: String) -> Result[Answer]
   post(
     h,

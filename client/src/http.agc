@@ -133,8 +133,19 @@ def session(server: Server, id: String) -> Result[Protocol.Session]
 end
 
 ## Sends a message to the session; `detach` marks it as detached work that no client reads (`finn -p --detach`).
-def send_message(server: Server, id: String, text: String, detach: Bool = false) -> Result[Protocol.MessageAccepted]
+## `images` go beside the text (see `Protocol.SendMessage`).
+def send_message(
+  server: Server,
+  id: String,
+  text: String,
+  detach: Bool = false,
+  images: List[Protocol.ImageInput] = [],
+) -> Result[Protocol.MessageAccepted]
   message = Protocol.SendMessage(text: text)
+  if not images.empty?
+    message = message.with(images: some(images))
+  end
+
   if detach
     message = message.with(detach: some(true))
   end
