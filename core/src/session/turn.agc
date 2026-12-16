@@ -146,26 +146,22 @@ def start_turn(
     ok(_) -> nil
   end
 
-  # The queue is committed as one record, and the next turn's user record holds the same texts and images: both stay
-  # under the line of the file, since a message accepted into a running turn has no one to tell when they do not.
-  held = carried
-  queued_texts = [typed]
-  if state.turn.some?
-    held = state.queued.flat_map { |waiting| waiting.images } + images
-    queued_texts = texts(state.queued) + [typed]
-  end
-
-  if not held.empty? and Images.record_bytes(queued_texts, held) > Images.RECORD_BYTES
-    message = "the message and its images would not fit a record of the session file (#{Images.RECORD_BYTES} bytes)"
-    answer(reply, error(message, kind: Protocol.KIND_IMAGE_TOO_LARGE))
-    return state
-  end
-
   for running in option_list(state.turn)
     if state.queued.size >= MAX_QUEUED or (texts(state.queued) + [typed]).join("\n\n").bytesize > MAX_QUEUED_BYTES
       message = "a turn is running and its queue is full (#{MAX_QUEUED} messages, #{MAX_QUEUED_BYTES} bytes)"
       answer(reply, error(message, kind: Protocol.KIND_SESSION_BUSY))
       return state
+    end
+
+    # The queue is committed as one record, with the skill a message names expanded: the texts and images that wait
+    # stay under the line of the file, since a message accepted here has no one to tell when they do not.
+    held = state.queued.flat_map { |waiting| waiting.images } + images
+    if not held.empty?
+      named = Extensions.noted(state.setup.builtins, typed, state.marks).text
+      if too_large?(texts(state.queued) + [named], held)
+        answer(reply, record_too_large())
+        return state
+      end
     end
 
     message_id = "#{running.id}.#{running.queued + 1}"
@@ -243,6 +239,11 @@ def start_turn(
   taken = take.map { |parked| parked.text }
   own = (taken + [expanded.text]).join("\n\n")
   text = Store.with_shells(state.shells, own)
+  if too_large?([text], carried)
+    answer(reply, record_too_large())
+    return state
+  end
+
   stored = take.map { |parked| Store.Parked(text: parked.text, source: parked.source) }
   # The job wakes `next_turn` took from its queue are recorded with this turn's user record, so the `pending`
   # records they queued under are consumed on a load instead of being parked a second time.
@@ -1321,6 +1322,16 @@ def next_turn(state: Session.State) -> Session.State
   end
 
   started
+end
+
+# Whether the record of messages with these texts, as the file keeps them, and images would pass the line of the file.
+def too_large?(texts: List[String], held: List[Images.Attached]) -> Bool
+  not held.empty? and Images.record_bytes(texts, held) > Images.RECORD_BYTES
+end
+
+def record_too_large() -> Result[Protocol.MessageAccepted]
+  message = "the message and its images would not fit a record of the session file (#{Images.RECORD_BYTES} bytes)"
+  error(message, kind: Protocol.KIND_IMAGE_TOO_LARGE)
 end
 
 # A wake that cannot start a turn (the model cannot take the history's images) is told to the user, who has no other

@@ -58,8 +58,8 @@ struct Model
   output: Optional[Int] = none
   reasoning: Bool = false
   tools: Bool = false
-  ## It takes images (`modalities.input` has `image`).
-  images: Bool = false
+  ## Whether it takes images (`modalities.input` has `image`); none when the entry says nothing of its inputs.
+  images: Optional[Bool] = none
   ## An API of its own: the catalog lists the provider as OpenAI-compatible and the model with another SDK (Anthropic,
   ## OpenAI Responses, Google). The provider's chat completions may not serve it.
   other_api: Bool = false
@@ -516,11 +516,11 @@ def int(json: JSON.Value, key: String) -> Optional[Int]
   end
 end
 
-def takes_images?(json: JSON.Value) -> Bool
+def takes_images?(json: JSON.Value) -> Optional[Bool]
   modalities = JSON.get(json, "modalities").unwrap_or(JSON.object({}))
   case JSON.list(JSON.get(modalities, "input").unwrap_or(JSON.null()))
-    ok(kinds) -> kinds.any? { |kind| JSON.string(kind) == ok("image") }
-    error(_) -> false
+    ok(kinds) -> some(kinds.any? { |kind| JSON.string(kind) == ok("image") })
+    error(_) -> none
   end
 end
 

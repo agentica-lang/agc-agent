@@ -308,7 +308,8 @@ def test_the_images_of_a_session_file_read_back() -> Result[Void]
   Test.eq((try Store.listing(file)).title, "Look at these.")
 end
 
-# The catalog says a model takes images when `modalities.input` has `image`; a model that says nothing does not.
+# The catalog says a model takes images when `modalities.input` has `image` and that it takes none when it lists inputs
+# without it; an entry that says nothing is not known, as a model the catalog does not list.
 def test_the_catalog_says_which_models_take_images() -> Result[Void]
   listed = <<~JSON
     {"p": {"models": {
@@ -318,7 +319,8 @@ def test_the_catalog_says_which_models_take_images() -> Result[Void]
   JSON
 
   models = try Catalog.parse(listed)
-  Test.eq(models.map { |m| [m.id, m.images.to_s] }, [["reads", "false"], ["sees", "true"], ["silent", "false"]])
+  try Test.eq(models.map { |m| m.id }, ["reads", "sees", "silent"])
+  Test.eq(models.map { |m| m.images }, [some(false), some(true), none])
 end
 
 def refusal_of[T](result: Result[T]) -> String

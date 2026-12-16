@@ -100,7 +100,7 @@ def takes(models: Models, model: String) -> Optional[Bool]
   for catalog in option_list(models.catalog)
     _ = Catalog.wait(catalog, models.wait_ms)
     for found in option_list(Catalog.find(catalog, models.provider, model))
-      return some(found.images)
+      return found.images
     end
   end
 

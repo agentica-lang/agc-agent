@@ -294,13 +294,6 @@ def cut(text: String) -> String
   "#{text.slice(0, MAX_TEXT)} [cut: #{text.length} characters]"
 end
 
-def text?(block: LLM.Block) -> Bool
-  case block
-    LLM.Block.Text(_) -> true
-    _ -> false
-  end
-end
-
 def text_of(block: LLM.Block) -> String
   case block
     LLM.Block.Text(part) -> part.text
