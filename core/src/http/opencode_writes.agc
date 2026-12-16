@@ -199,8 +199,8 @@ def switch_model(sessions: Sessions.Sessions, id: String, body_text: String) -> 
   Sessions.update(sessions, id, change)
 end
 
-## A call that has nothing to do here (`view`, `background`, a cancel of an inbox that is always empty): the session
-## must exist.
+## A call that has nothing to do here (`view`, `background`, a cancel of an inbox item): the session must
+## exist.
 def settled(sessions: Sessions.Sessions, id: String) -> Result[Void]
   _ = try Sessions.folder_of(sessions, id)
   ok()

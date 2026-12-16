@@ -1,5 +1,6 @@
 import HTTP from "std/http"
 import Exchange from "../src/providers/exchange"
+import Fake from "support/fake_llm"
 import Hub from "../src/http/opencode_hub"
 import H from "support/harness"
 import Model from "support/app_model"
@@ -21,6 +22,12 @@ end
 struct Read
   feed: Feed
   events: List[JSON.Value]
+end
+
+# A client that connected to the stream and read the messages: its feed, and the app it shows from that read.
+struct Joined
+  feed: Feed
+  app: Model.App
 end
 
 def field(json: JSON.Value, key: String) -> JSON.Value = Model.field(json, key)
@@ -604,6 +611,250 @@ def test_a_turn_that_says_only_blanks_shows_no_message() -> Result[Void]
     try Test.eq(Model.shown(app), ["user msg_ses_live1 Say nothing", "idle msg_ses_live1.idle succeeded"])
     try Test.eq(Model.shown(Model.read(try messages(h, "ses_live1"))), ["user msg_ses_live1 Say nothing"])
     left(blank.feed)
+    ok()
+  end
+end
+
+# The app that connects to the stream and then reads the messages in the middle of a turn: the stream tells it nothing
+# of what came before, the read has to.
+def joined(h: H.Harness, sid: String) -> Result[Joined]
+  feed = try opened(h)
+  _ = try read_until(feed, ["server.connected"])
+  ok(Joined(feed: feed, app: Model.read(try messages(h, sid))))
+end
+
+# The words of the reasoning that the deltas of `events` gave, read until the reasoning says `needle`.
+def read_thought(feed: Feed, needle: String) -> Result[Read]
+  seen = try read_until(feed, ["session.reasoning.delta"])
+  while not thought(seen.events).include?(needle)
+    more = try read_until(seen.feed, ["session.reasoning.delta"])
+    seen = Read(feed: more.feed, events: seen.events + more.events)
+  end
+
+  ok(seen)
+end
+
+def thought(events: List[JSON.Value]) -> String
+  events.select { |event| text_of(event, "type") == "session.reasoning.delta" }
+    .map { |event| text_of(field(event, "data"), "delta") }
+    .join("")
+end
+
+# What two clients end with, one that watched the turn from its start and one that connected in the middle of it and
+# read: the same messages, and the ones that a read gives after the turn.
+def both_end_as_the_read(
+  h: H.Harness,
+  sid: String,
+  watched: Model.App,
+  late: Joined,
+  rest: List[JSON.Value],
+) -> Result[Void]
+  joined_app = fold(late.app, rest)
+  try Test.eq(Model.shown(joined_app), Model.shown(watched))
+  try same_as_read(h, sid, joined_app)
+  try Test.eq(joined_app.pending, [])
+  ok()
+end
+
+# A client that connects in the middle of a text and reads has the text so far in the message that is open, and the
+# frames that follow extend it: no word is lost or told twice, and it ends as the client that watched from the start.
+def test_a_read_in_the_middle_of_a_text_gives_the_text_so_far() -> Result[Void]
+  H.using(setup_of(["long_text_then_write.sse@part"])) do |h|
+    _ = try made(h, "ses_live1")
+    feed = try opened(h)
+    _ = try prompt(h, "ses_live1", "msg_live1", "Go")
+    first = try read_said(feed, "word5 ")
+    late = try joined(h, "ses_live1")
+    wanted = ["user msg_live1 Go", "assistant msg_live1.a   [text:word0 word1 word2 word3 word4 word5 ]"]
+    try Test.eq(Model.shown(late.app), wanted)
+    _ = try api(h, "POST", "/api/session/ses_live1/interrupt", "")
+    H.release(h)
+    rest = try read_until(first.feed, ENDS)
+    after_read = try read_until(late.feed, ENDS)
+    watched = after(Model.App(), "msg_live1", "Go", first.events + rest.events)
+    try both_end_as_the_read(h, "ses_live1", watched, late, after_read.events)
+    left(rest.feed)
+    left(after_read.feed)
+    ok()
+  end
+end
+
+# The same in the middle of reasoning, which the read gives as a part with the thoughts so far.
+def test_a_read_in_the_middle_of_reasoning_gives_the_thoughts_so_far() -> Result[Void]
+  H.using(setup_of(["live_think_long.sse@part"])) do |h|
+    _ = try made(h, "ses_live1")
+    feed = try opened(h)
+    _ = try prompt(h, "ses_live1", "msg_live1", "Go")
+    first = try read_thought(feed, "thought2 ")
+    late = try joined(h, "ses_live1")
+    open_message = Model.shown(late.app)[1]
+    try Test.assert(open_message.include?("[reasoning:thought0 thought1 thought2 "), open_message)
+    H.release(h)
+    rest = try read_until(first.feed, ENDS)
+    after_read = try read_until(late.feed, ENDS)
+    watched = after(Model.App(), "msg_live1", "Go", first.events + rest.events)
+    try both_end_as_the_read(h, "ses_live1", watched, late, after_read.events)
+    left(rest.feed)
+    left(after_read.feed)
+    ok()
+  end
+end
+
+# In the middle of a call: the read has the text before it and the call as running, and the end of the call that the
+# stream tells settles that part, not another.
+def test_a_read_while_a_call_runs_gives_the_call_running() -> Result[Void]
+  H.using(setup_of(["live_slow_tool.sse"])) do |h|
+    _ = try made(h, "ses_live1")
+    feed = try opened(h)
+    _ = try prompt(h, "ses_live1", "msg_live1", "Go")
+    first = try read_until(feed, ["session.tool.progress"])
+    late = try joined(h, "ses_live1")
+    open_message = Model.shown(late.app)[1]
+    try Test.assert(open_message.include?("tool:call_slow:shell:running"), open_message)
+    try Test.assert(open_message.include?("reasoning:Let me think.|text:I will run a tool. |"), open_message)
+    _ = try api(h, "POST", "/api/session/ses_live1/interrupt", "")
+    rest = try read_until(first.feed, ENDS)
+    after_read = try read_until(late.feed, ENDS)
+    watched = after(Model.App(), "msg_live1", "Go", first.events + rest.events)
+    try both_end_as_the_read(h, "ses_live1", watched, late, after_read.events)
+    left(rest.feed)
+    left(after_read.feed)
+    ok()
+  end
+end
+
+# A turn that read a steered message has two messages when the read comes: the first is over, with its finish, and the
+# second is the one that goes on. While the message waits, the inbox lists it, with its text; once read, it does not.
+def test_a_read_while_a_steered_turn_runs_gives_both_messages_and_the_inbox() -> Result[Void]
+  H.using(setup_of(["live_tool.sse@hold", "live_think_long.sse@hold"])) do |h|
+    _ = try made(h, "ses_live1")
+    feed = try opened(h)
+    _ = try prompt(h, "ses_live1", "msg_live1", "Go")
+    began = try read_until(feed, ["session.inbox.delivered"])
+    _ = try prompt(h, "ses_live1", "msg_live2", "And more")
+    queue = try read_until(began.feed, ["session.inbox.enqueued"])
+    waiting = try api(h, "GET", "/api/session/ses_live1/inbox", "")
+    item = Model.items_of(field(try JSON.parse(try String.from_bytes(waiting.body)), "data"))
+    try Test.eq(item.map { |one| text_of(one, "id") }, ["msg_live2"])
+    try Test.eq(item.map { |one| text_of(field(one, "payload"), "text") }, ["And more"])
+    H.release(h)
+    read_in = try read_until(queue.feed, ["session.inbox.delivered"])
+    late = try joined(h, "ses_live1")
+    listed = try api(h, "GET", "/api/session/ses_live1/inbox", "")
+    try Test.eq(try String.from_bytes(listed.body), "{\"data\":[]}")
+    shown = Model.shown(late.app)
+    try Test.eq(shown.size, 3)
+    try Test.assert(shown[1].start_with?("assistant msg_live1.a tool-calls"), shown[1])
+    try Test.eq(shown[2], "user msg_live2 And more")
+    H.release(h)
+    rest = try read_until(read_in.feed, ENDS)
+    after_read = try read_until(late.feed, ENDS)
+    went = after(Model.App(), "msg_live1", "Go", began.events)
+    watched = after(went, "msg_live2", "And more", queue.events + read_in.events + rest.events)
+    try both_end_as_the_read(h, "ses_live1", watched, late, after_read.events)
+    left(rest.feed)
+    left(after_read.feed)
+    ok()
+  end
+end
+
+# A session deleted in the middle of its turn has no messages to read and no track in the hub, and the stream says so.
+def test_a_session_deleted_in_the_middle_of_a_turn_leaves_no_view() -> Result[Void]
+  H.using(setup_of(["long_text_then_write.sse@part"])) do |h|
+    hub = h.server.hub.unwrap!
+    id = Translate.finn_session_id("ses_live1")
+    _ = try made(h, "ses_live1")
+    feed = try opened(h)
+    _ = try prompt(h, "ses_live1", "msg_live1", "Go")
+    first = try read_said(feed, "word5 ")
+    try Test.eq(Hub.view(hub, id).some?, true)
+    _ = try api(h, "DELETE", "/api/session/ses_live1", "")
+    H.release(h)
+    rest = try read_until(first.feed, ["session.deleted"])
+    try Test.eq(Hub.view(hub, id).some?, false)
+    try Test.eq(Hub.tracked(hub), 0)
+    gone = try api(h, "GET", "/api/session/ses_live1/message", "")
+    try Test.eq(gone.status, 404)
+    left(rest.feed)
+    ok()
+  end
+end
+
+# A read does not wait for the hub: with the hub stopped, the messages are the history alone, and the inbox is empty.
+def test_a_read_with_no_hub_gives_the_history() -> Result[Void]
+  H.using(setup_of(["long_text_then_write.sse@part"])) do |h|
+    _ = try made(h, "ses_live1")
+    feed = try opened(h)
+    _ = try prompt(h, "ses_live1", "msg_live1", "Go")
+    first = try read_said(feed, "word5 ")
+    Hub.close(h.server.hub.unwrap!)
+    try Test.eq(Model.shown(Model.read(try messages(h, "ses_live1"))), ["user msg_live1 Go"])
+    _ = try api(h, "POST", "/api/session/ses_live1/interrupt", "")
+    H.release(h)
+    left(first.feed)
+    ok()
+  end
+end
+
+# The bytes of a stream that have come, read without waiting for more.
+def arrived(feed: Feed) -> Result[Read]
+  buffer = feed.buffer
+  more = true
+  while more
+    case feed.stream.body.recv(0)
+      ok(bytes) -> buffer = "#{buffer}#{try String.from_bytes(bytes)}"
+      error(_) -> more = false
+    end
+  end
+
+  events: List[JSON.Value] = []
+  while buffer.include?("\n\n")
+    cut = buffer.index_of("\n\n").unwrap_or(0)
+    frame = buffer.slice(0, cut)
+    buffer = buffer.slice(cut + 2, buffer.length - cut - 2)
+    if frame.start_with?("data: ")
+      events = events.push(try JSON.parse(frame.slice(6, frame.length - 6)))
+    end
+  end
+
+  ok(Read(feed: feed.with(buffer: buffer), events: events))
+end
+
+def release_in(h: H.Harness, ms: Int) -> Void
+  Task.sleep(ms)
+  H.release(h)
+end
+
+# The frames that the turn tells while a read waits for the queues are in its answer: the read takes the view and the
+# history after the wait, not before it. A connection that does not read (a count the hub keeps for it) holds the wait
+# for all of FLUSH_MS and the model goes on in the middle of it. What the client ends with is what a read after the
+# turn gives, whatever it had before the answer.
+def test_frames_that_go_out_while_a_read_waits_are_in_its_answer() -> Result[Void]
+  H.using(setup_of(["live_tool.sse", "live_done.sse@hold"])) do |h|
+    hub = h.server.hub.unwrap!
+    _ = try made(h, "ses_live1")
+    feed = try opened(h)
+    _ = try prompt(h, "ses_live1", "msg_live1", "Go")
+    first = try read_until(feed, ["session.tool.progress"])
+    _ = try Fake.next_request(h.fake)
+    _ = try Fake.next_request(h.fake)
+    watcher = try opened(h)
+    _ = try read_until(watcher, ["server.connected"])
+    _ = hub.counts.add("queued:stuck", 1)
+    _ = Task.spawn(-> { release_in(h, 15) })
+    answer = try messages(h, "ses_live1")
+    before = try arrived(watcher)
+    ATS.delete(hub.counts, "queued:stuck")
+    rest = try read_until(first.feed, ENDS)
+    ended = Read(feed: before.feed, events: [])
+    if not types_of(before.events).any? { |type| ENDS.include?(type) }
+      ended = try read_until(before.feed, ENDS)
+    end
+
+    client = fold(Model.read(answer), ended.events)
+    try same_as_read(h, "ses_live1", client)
+    left(rest.feed)
+    left(ended.feed)
     ok()
   end
 end

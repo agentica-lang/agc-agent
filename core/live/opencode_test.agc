@@ -8,7 +8,6 @@ import LLM from "pkg/llm/llm"
 import SSE from "pkg/sse/sse"
 import Config from "../src/config/config"
 import Server from "../src/http/server"
-import Translate from "../src/http/opencode_sessions"
 import Offered from "../src/providers/offered"
 import Fake from "../tests/support/fake_llm"
 import H from "../tests/support/harness"
@@ -20,6 +19,7 @@ FIREWORKS_MODEL = "accounts/fireworks/models/glm-5p3-flash"
 MAX_TOKENS = 400
 # The strings that a real model's shape comparison keeps: what the servers say about a turn, not what the model said.
 VARIES = "\nA real model may vary (skip the tool, answer at length): run it again before blaming Finn."
+USAGE = "session.usage.updated"
 ENUMS = ["type", "finish", "outcome", "status", "_tag", "name", "role", "agent", "kind"]
 
 struct Prompts
@@ -46,8 +46,10 @@ struct Driver
   url: String
   password: String
   create: Fn[Result[String]]
-  turn: Fn[String, String, String, Result[Void]]
-  interrupt: Fn[String, String, String, Result[Void]]
+  turn: Fn[String, String, String, Result[List[String]]]
+  interrupt: Fn[String, String, String, Result[List[String]]]
+  ## Whether a repeated prompt id starts an (empty) execution, which the next read must wait for to see the same.
+  runs_repeats: Bool = false
 end
 
 struct Turn
@@ -275,51 +277,9 @@ def finn_driver(h: H.Harness, run: Run) -> Driver
     url: h.compat_url,
     password: run.password,
     create: -> { api_create(h.compat_url, run.password, h.work) },
-    turn: ->(sid: String, id: String, text: String) { finn_run(h, run, sid, id, text, false) },
-    interrupt: ->(sid: String, id: String, text: String) { finn_run(h, run, sid, id, text, true) },
+    turn: ->(sid: String, id: String, text: String) { turn_events(h.compat_url, run, sid, id, text, false) },
+    interrupt: ->(sid: String, id: String, text: String) { turn_events(h.compat_url, run, sid, id, text, true) },
   )
-end
-
-def finn_run(h: H.Harness, run: Run, sid: String, id: String, text: String, interrupt: Bool) -> Result[Void]
-  feed = try Oc.open_feed(h.compat_url, "/api/event", Oc.basic(run.password))
-  sub = try H.subscribe(h, Translate.finn_session_id(sid))
-  result = finn_events(
-    h,
-    run,
-    feed,
-    sid,
-    id,
-    text,
-    interrupt,
-    Oc.Feed(stream: sub.stream, parser: sub.parser, pending: []),
-  )
-
-  H.close(sub)
-  Oc.close_feed(feed)
-  result
-end
-
-# The turn ends on the compat stream, as OpenCode's does; the first text, to know when to interrupt, is still read from
-# `/v1` until the stream has the text events (the next PR of 3c).
-def finn_events(
-  h: H.Harness,
-  run: Run,
-  feed: Oc.Feed,
-  sid: String,
-  id: String,
-  text: String,
-  interrupt: Bool,
-  inner: Oc.Feed,
-) -> Result[Void]
-  connected = try Oc.until(feed, ->(e: SSE.Event) { oc_type?(e, ["server.connected"]) }, run.turn_ms)
-  try api_prompt(h.compat_url, run.password, sid, id, text)
-  if interrupt
-    _ = try Oc.until(inner, ->(e: SSE.Event) { e.name == "text_delta" }, run.turn_ms)
-    try api_interrupt(h.compat_url, run.password, sid)
-  end
-
-  _ = try Oc.until(connected, ->(e: SSE.Event) { oc_type?(e, ENDS) }, run.turn_ms)
-  ok()
 end
 
 def api_create(url: String, password: String, work: String) -> Result[String]
@@ -346,7 +306,7 @@ def api_interrupt(url: String, password: String, sid: String) -> Result[Void]
   ok()
 end
 
-# --- OpenCode: its turns end on its `/api/event` stream ---
+# --- OpenCode ---
 
 def oc_driver(oc: Oc.Oc, run: Run) -> Driver
   work = "#{run.base}/oc/work"
@@ -355,33 +315,53 @@ def oc_driver(oc: Oc.Oc, run: Run) -> Driver
     url: oc.url,
     password: oc.password,
     create: -> { api_create(oc.url, oc.password, work) },
-    turn: ->(sid: String, id: String, text: String) { oc_turn(oc, run, sid, id, text, false) },
-    interrupt: ->(sid: String, id: String, text: String) { oc_turn(oc, run, sid, id, text, true) },
+    turn: ->(sid: String, id: String, text: String) { turn_events(oc.url, run, sid, id, text, false) },
+    interrupt: ->(sid: String, id: String, text: String) { turn_events(oc.url, run, sid, id, text, true) },
+    runs_repeats: true,
   )
 end
 
+# --- a turn on a server's `/api/event`: the events from the connection to the end of the execution ---
+
 # The type of an event frame, found in its text: a turn streams many of them, and parsing each is slow.
-def oc_type?(event: SSE.Event, names: List[String]) -> Bool
+def type_in?(event: SSE.Event, names: List[String]) -> Bool
   names.any? { |name| event.data.include?("\"type\":\"#{name}\"") }
 end
 
-def oc_turn(oc: Oc.Oc, run: Run, sid: String, id: String, text: String, interrupt: Bool) -> Result[Void]
-  feed = try Oc.open_feed(oc.url, "/api/event", Oc.basic(oc.password))
-  result = oc_run(oc, run, feed, sid, id, text, interrupt)
+def type_of_event(event: SSE.Event) -> String
+  Oc.text_of(JSON.get(JSON.parse(event.data).unwrap_or(JSON.null()), "type"))
+end
+
+# The types of the events that a prompt makes, in order; an interrupt comes after the first text of the answer.
+def turn_events(url: String, run: Run, sid: String, id: String, text: String, interrupt: Bool) -> Result[List[String]]
+  feed = try Oc.open_feed(url, "/api/event", Oc.basic(run.password))
+  result = events_of(url, run, feed, sid, id, text, interrupt)
   Oc.close_feed(feed)
   result
 end
 
-def oc_run(oc: Oc.Oc, run: Run, feed: Oc.Feed, sid: String, id: String, text: String, interrupt: Bool) -> Result[Void]
-  next = try Oc.until(feed, ->(e: SSE.Event) { oc_type?(e, ["server.connected"]) }, run.turn_ms)
-  try api_prompt(oc.url, oc.password, sid, id, text)
+def events_of(
+  url: String,
+  run: Run,
+  feed: Oc.Feed,
+  sid: String,
+  id: String,
+  text: String,
+  interrupt: Bool,
+) -> Result[List[String]]
+  connected = try Oc.until(feed, ->(e: SSE.Event) { type_in?(e, ["server.connected"]) }, run.turn_ms)
+  try api_prompt(url, run.password, sid, id, text)
+  seen: List[SSE.Event] = []
+  next = connected
   if interrupt
-    next = try Oc.until(next, ->(e: SSE.Event) { oc_type?(e, ["session.text.delta"]) }, run.turn_ms)
-    try api_interrupt(oc.url, oc.password, sid)
+    first = try Oc.collect(next, ->(e: SSE.Event) { type_in?(e, ["session.text.delta"]) }, run.turn_ms)
+    try api_interrupt(url, run.password, sid)
+    seen = first.events
+    next = first.feed
   end
 
-  _ = try Oc.until(next, ->(e: SSE.Event) { oc_type?(e, ENDS) }, run.turn_ms)
-  ok()
+  rest = try Oc.collect(next, ->(e: SSE.Event) { type_in?(e, ENDS) }, run.turn_ms)
+  ok((seen + rest.events).map { |event| type_of_event(event) })
 end
 
 # --- the script and the reads ---
@@ -390,10 +370,10 @@ def script(d: Driver, run: Run) -> Result[List[Step]]
   info = try read(d, "info", "/api/info")
   sid = try during_id(d, d.create.call())
   first = message_id(1)
-  try during(d, "the plain turn", d.turn.call(sid, first, run.prompts.plain))
-  try during(d, "the tool turn", d.turn.call(sid, message_id(2), run.prompts.tool))
-  try during(d, "the interrupted turn", d.interrupt.call(sid, message_id(3), run.prompts.slow))
-  repeated = try act(d, "repeated prompt", "POST", "/api/session/#{sid}/prompt", repeat_body(first))
+  plain = try during(d, "the plain turn", d.turn.call(sid, first, run.prompts.plain))
+  tool = try during(d, "the tool turn", d.turn.call(sid, message_id(2), run.prompts.tool))
+  stopped = try during(d, "the interrupted turn", d.interrupt.call(sid, message_id(3), run.prompts.slow))
+  repeated = try repeated_prompt(d, run, sid, first)
   renamed = try act(d, "rename", "PATCH", "/api/session/#{sid}", "{\"title\":\"Smoke renamed\"}")
   session = try read(d, "session", "/api/session/#{sid}")
   messages = try read(d, "messages", "/api/session/#{sid}/message?order=asc")
@@ -406,7 +386,13 @@ def script(d: Driver, run: Run) -> Result[List[Step]]
   turns = Step(name: "messages", status: messages.status, body: turns_of(messages.body, run.real))
   deleted = try act(d, "delete", "DELETE", "/api/session/#{sid}", "")
   gone = try read(d, "deleted session", "/api/session/#{sid}")
-  ok([info, repeated, renamed, session, turns, one, missing, inbox, deleted, gone])
+  sequences = [
+    sequence_step("plain", plain, run),
+    sequence_step("tool", tool, run),
+    sequence_step("interrupt", stopped, run),
+  ]
+
+  ok(sequences + [info, repeated, renamed, session, turns, one, missing, inbox, deleted, gone])
 end
 
 # An id as the app makes them: the time and a count in 12 hex digits (the low 48 bits, as OpenCode's
@@ -418,6 +404,23 @@ def message_id(count: Int) -> String
 end
 
 # The first prompt's id again, with other words: the answer is the first one's, and no turn starts.
+# OpenCode ends the last turn's idle row as succeeded when the empty execution of a repeated prompt id ends, which
+# happens after the answer: the read waits for that end, as a client does, so both servers are read in one state.
+def repeated_prompt(d: Driver, run: Run, sid: String, first: String) -> Result[Step]
+  path = "/api/session/#{sid}/prompt"
+  return act(d, "repeated prompt", "POST", path, repeat_body(first)) if not d.runs_repeats
+
+  feed = try Oc.open_feed(d.url, "/api/event", Oc.basic(d.password))
+  connected = try Oc.until(feed, ->(e: SSE.Event) { type_in?(e, ["server.connected"]) }, run.turn_ms)
+  step = act(d, "repeated prompt", "POST", path, repeat_body(first))
+  if step.ok?
+    _ = try Oc.until(connected, ->(e: SSE.Event) { type_in?(e, ENDS) }, run.turn_ms)
+  end
+
+  Oc.close_feed(feed)
+  step
+end
+
 def repeat_body(first: String) -> String
   JSON.encode(JSON.object({"id": JSON.from(first), "text": JSON.from("Another word, same id")}))
 end
@@ -428,10 +431,26 @@ def during_id(d: Driver, result: Result[String]) -> Result[String]
   error("#{d.name}, create: #{result.message}")
 end
 
-def during(d: Driver, what: String, result: Result[Void]) -> Result[Void]
-  return ok() if result.ok?
+def during(d: Driver, what: String, result: Result[List[String]]) -> Result[List[String]]
+  return result if result.ok?
 
   error("#{d.name}, #{what}: #{result.message}")
+end
+
+# The types of a turn's events as a step: only the session's (OpenCode also tells that its agents, models, skills and
+# the rest were refreshed, which the turn does not make), the deltas of a part fold into one, and a real model's
+# reasoning, which it does by chance, is left out.
+def sequence_step(turn: String, types: List[String], run: Run) -> Step
+  kept = types.select { |type| type.start_with?("session.") }
+  kept = kept.select { |type| not run.real or not type.start_with?("session.reasoning") }
+  folded: List[String] = []
+  for type in kept
+    if folded.empty? or folded[folded.size - 1] != type
+      folded = folded.push(type)
+    end
+  end
+
+  Step(name: "events of #{turn}", status: 200, body: JSON.from(folded))
 end
 
 def read(d: Driver, name: String, path: String) -> Result[Step] = act(d, name, "GET", path, "")
@@ -568,6 +587,8 @@ def shape(path: String) -> String = Regex.replace(path, /\[[0-9]+\]/, "[]").unwr
 
 # The differences of a step as `step:path|kind` with a short text of both sides.
 def differences(mine: Step, theirs: Step, run: Run) -> Map[String, String]
+  return sequence_differences(mine, theirs) if mine.name.start_with?("events of ")
+
   a = cells(mine, run)
   b = cells(theirs, run)
   found: Map[String, String] = {}
@@ -584,6 +605,31 @@ def differences(mine: Step, theirs: Step, run: Run) -> Map[String, String]
 
   found
 end
+
+# The event types only one server sends (`events of turn:type|finn` or `|opencode`), and `:order|differs` when the
+# types that both send come in another order.
+def sequence_differences(mine: Step, theirs: Step) -> Map[String, String]
+  a = names_of(mine.body)
+  b = names_of(theirs.body)
+  found: Map[String, String] = {}
+  for type in a.select { |name| not b.include?(name) }.uniq
+    found = found.put("#{mine.name}:#{type}|finn", "only finn")
+  end
+
+  for type in b.select { |name| not a.include?(name) }.uniq
+    found = found.put("#{mine.name}:#{type}|opencode", "only opencode")
+  end
+
+  common_a = a.select { |name| b.include?(name) and name != USAGE }
+  common_b = b.select { |name| a.include?(name) and name != USAGE }
+  if common_a != common_b
+    found = found.put("#{mine.name}:order|differs", "finn #{common_a.join(" ")}\n opencode #{common_b.join(" ")}")
+  end
+
+  found
+end
+
+def names_of(body: JSON.Value) -> List[String] = Oc.items(ok(body)).map { |item| JSON.string(item).unwrap_or("") }
 
 # What Finn and OpenCode still do differently, as `step:path|kind` (`kind`: `finn` or `opencode` for a field only that
 # server has, `differs` for another value). A difference that is not here fails the run; an entry that no longer
@@ -620,7 +666,7 @@ def known() -> Map[String, String]
   ]
 
   found: Map[String, String] = {}
-  for entry in entries
+  for entry in entries + event_entries()
     found = found.put(entry[0], entry[1])
   end
 
@@ -632,6 +678,25 @@ def known() -> Map[String, String]
   end
 
   found
+end
+
+# The events of a turn that differ: the types one server sends, and the order of the rest.
+def event_entries() -> List[List[String]]
+  steps = (
+    "Finn has one assistant message (one `step.started`) for the messages the turn read, OpenCode one for each call"
+  )
+
+  entries = [
+    ["events of tool:order|differs", steps],
+    [
+      "events of tool:session.tool.progress|finn",
+      "Finn tells a call's progress for every tool, OpenCode for the shell's",
+    ],
+  ]
+
+  titled = "OpenCode names the session after its first turn; Finn keeps the title it has"
+  entries = entries.push(["events of plain:session.renamed|opencode", titled])
+  entries.push(["events of plain:session.instructions.updated|opencode", "Finn has no instructions to refresh"])
 end
 
 def tokens(steps: List[Step]) -> Int

@@ -50,6 +50,16 @@ struct Feed
   pending: List[SSE.Event]
 end
 
+struct Cut
+  upto: List[SSE.Event]
+  rest: List[SSE.Event]
+end
+
+struct Taken
+  feed: Feed
+  events: List[SSE.Event]
+end
+
 def start_model() -> Result[Model]
   server = try HTTP.serve("127.0.0.1", 0, &answer, HTTP.ServerOptions(max_body_bytes: 16_777_216))
 
@@ -243,25 +253,26 @@ def close_feed(feed: Feed) -> Void
   Task.cancel(feed.stream.done)
 end
 
-## The events after the first one for which `done` is true, if there is one.
-def after(events: List[SSE.Event], done: Fn[SSE.Event, Bool]) -> Optional[List[SSE.Event]]
+## The events up to the first one for which `done` is true, that one included, and the rest of them.
+def split_at(events: List[SSE.Event], done: Fn[SSE.Event, Bool]) -> Optional[Cut]
   for at in (0...events.size).to_a
-    return some(events.drop(at + 1)) if done.call(events[at])
+    return some(Cut(upto: events.take(at + 1), rest: events.drop(at + 1))) if done.call(events[at])
   end
 
   none
 end
 
-## Reads the stream until an event for which `done` is true, within `ms`. What came after it in the same read is kept
-## in the feed, for the next call.
-def until(feed: Feed, done: Fn[SSE.Event, Bool], ms: Int) -> Result[Feed]
+## Reads the stream until an event for which `done` is true, within `ms`: the events it read, that one last, and the
+## feed after it. What came after it in the same read is kept in the feed, for the next call.
+def collect(feed: Feed, done: Fn[SSE.Event, Bool], ms: Int) -> Result[Taken]
   parser = feed.parser
   queued = feed.pending
+  seen: List[SSE.Event] = []
   deadline = Time.monotonic_ms + ms
   while true
-    case after(queued, done)
-      some(rest) -> return ok(feed.with(parser: parser, pending: rest))
-      none -> queued = []
+    case split_at(queued, done)
+      some(cut) -> return ok(Taken(feed: feed.with(parser: parser, pending: cut.rest), events: seen + cut.upto))
+      none -> seen = seen + queued
     end
 
     left = deadline - Time.monotonic_ms
@@ -272,5 +283,11 @@ def until(feed: Feed, done: Fn[SSE.Event, Bool], ms: Int) -> Result[Feed]
     queued = fed.events
   end
 
-  ok(feed)
+  ok(Taken(feed: feed, events: seen))
+end
+
+## Reads the stream until an event for which `done` is true, within `ms`.
+def until(feed: Feed, done: Fn[SSE.Event, Bool], ms: Int) -> Result[Feed]
+  taken = try collect(feed, done, ms)
+  ok(taken.feed)
 end

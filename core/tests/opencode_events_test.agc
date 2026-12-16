@@ -754,6 +754,60 @@ def test_the_hub_keeps_no_entry_for_what_is_gone() -> Result[Void]
   ok()
 end
 
+# A read that waits for the frames of the view to leave the queues (`Hub.flushed`) is answered after them: while a
+# connection holds frames that its pump has not passed on, it gives up after the time it was given, and once they are
+# read it answers at once. A hub that stopped or never saw the session has no view.
+def test_a_read_waits_for_the_frames_of_its_view_and_not_for_a_client_that_does_not_read() -> Result[Void]
+  hub = Hub.start(Hub.Options(heartbeat_ms: 60_000))
+  stalled = try Hub.open(hub, [])
+  probe = try Hub.open(hub, ["session.deleted"])
+  try hub.observer.inbox.send(try started_seen("s1-a"), WAIT_MS)
+  for _i in 1..40
+    try hub.observer.inbox.send(try turn_seen("s1-a", "text_delta", "{\"text\":\"word \"}"), WAIT_MS)
+  end
+
+  try hub.observer.inbox.send(deleted_seen("s-1"), WAIT_MS)
+  try probe_until(probe, "s-1")
+  try Test.eq(Hub.view(hub, "s1-a").some?, true)
+  try Test.eq(Hub.view(hub, "s-other").some?, false)
+  try Test.eq(Hub.flushed(hub, 20), false)
+  for _i in 1..60
+    _ = stalled.recv(20)
+  end
+
+  try Test.eq(Hub.flushed(hub, 20), true)
+  try finish(hub)
+  _ = read_out(stalled)
+  _ = read_out(probe)
+  try Test.eq(Hub.view(hub, "s1-a").some?, false)
+  ok()
+end
+
+# A frame that waits is counted whichever it is, `server.connected` too: the hub's frames have not all left while the
+# pump holds one, and the client reading a piece frees it. This waits out a timeout, which is the behavior.
+def test_the_frames_have_not_left_while_one_is_still_to_go() -> Result[Void]
+  hub = Hub.start(Hub.Options(queue: 64, send_ms: 60_000, heartbeat_ms: 60_000))
+  out = try Hub.open(hub, ["session.renamed"])
+  probe = try Hub.open(hub, ["session.deleted"])
+  for number in 1..7
+    try hub.observer.inbox.send(rename_seen("t#{number}"), WAIT_MS)
+  end
+
+  try hub.observer.inbox.send(deleted_seen("s-1"), WAIT_MS)
+  try probe_until(probe, "s-1")
+  try Test.eq(Hub.flushed(hub, WAIT_MS), true)
+  try hub.observer.inbox.send(rename_seen("one more"), WAIT_MS)
+  try hub.observer.inbox.send(deleted_seen("s-2"), WAIT_MS)
+  try probe_until(probe, "s-2")
+  try Test.eq(Hub.flushed(hub, 150), false)
+  _ = out.recv(WAIT_MS)
+  try Test.eq(Hub.flushed(hub, WAIT_MS), true)
+  try finish(hub)
+  _ = read_out(out)
+  _ = read_out(probe)
+  ok()
+end
+
 # The stop of the server does not wait for the streams: a client that never reads and never leaves is open when the
 # server shuts down as `Core.serve` ends it (the harness's `shutdown`), and the stop ends its stream, which the client
 # sees as the end of the body, and refuses the next one.
