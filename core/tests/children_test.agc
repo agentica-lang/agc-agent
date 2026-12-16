@@ -4,6 +4,7 @@
 
 import Protocol from "pkg/protocol/protocol"
 import Core from "../src/core"
+import Server from "../src/http/server"
 import Fake from "support/fake_llm"
 import H from "support/harness"
 
@@ -281,6 +282,41 @@ def test_answer_then_delete_from_the_child_watcher_returns_at_once() -> Result[V
     try Test.eq((try H.get(h, Protocol.session_path(child))).status, 404)
     texts = H.said((try H.session(h, parent)).history).map { |m| m.text }
     Test.assert(texts.include?("#{child} said: #{ANSWER}"), "no wake")
+  end
+end
+
+# The stop of the server waits for a handler of a watcher that is running: the handler ends before the stop returns,
+# so no task of a session outlives the server (closing one session never waits, as the test above says). The handler
+# waits a little for a gate that nobody opens, which is its work in flight.
+def test_stopping_the_server_waits_for_a_watcher_that_is_running() -> Result[Void]
+  calls: Channel[Core.Call] = Channel.new(4)
+  replies = ["spawn.sse", "text.sse", "spawn.sse", "text.sse", "text.sse"]
+  H.using(H.Setup(replies: replies, registry: some(with_spawn(calls)), approvals: false)) do |h|
+    parent = try H.new_session(h)
+    a = try H.subscribe(h, parent)
+    _ = try H.send(h, parent, "Go.")
+    a = try H.until(a, Protocol.EventKind.TurnFinished)
+    H.close(a)
+    host = try host_of(calls)
+    entered: Channel[Bool] = Channel.new(1)
+    finished: Channel[Bool] = Channel.new(1)
+    gate: Channel[Bool] = Channel.new(1)
+    child = try host.create.call(Core.NewChild())
+    try host.watch.call(
+      child,
+      ["turn_finished"],
+      ->(_seen: Core.Seen) {
+        _ = entered.send(true, 0)
+        _ = gate.recv(300)
+        _ = finished.send(true, 0)
+      },
+    )
+
+    _ = try host.send.call(child, "Say hi.")
+    try Test.eq(entered.recv(5000), ok(true))
+    Server.stop(h.server)
+    try Test.eq(finished.recv(0), ok(true))
+    ok()
   end
 end
 
