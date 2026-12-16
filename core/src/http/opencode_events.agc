@@ -117,6 +117,9 @@ def session_frame(type: String, oc_id: String, more: String) -> Frame
 end
 
 # The session's tokens and cost as the app keeps them: the last call's input and caches, the sum of the output.
+# `reasoning` is 0 on purpose: OpenCode's `output` leaves the reasoning out, Finn's session `output` has it in,
+# and Finn
+# keeps no sum of the session's reasoning to take from it.
 def usage_frames(seen: Extensions.Seen, oc_id: String, usage: Protocol.Usage) -> List[Frame]
   return [] if usage.session.some?
 

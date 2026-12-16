@@ -125,6 +125,12 @@ struct Part
   text: String
 end
 
+## The round that a stop or a failure cut: the call it started first (that its text led) and its thinking.
+struct Cut
+  call: Optional[String] = none
+  thought: String = ""
+end
+
 ## A wake parked for the next user message: its text and who sent it (`child:ID` or `extension`).
 struct Parked
   text: String
@@ -347,9 +353,24 @@ def append_pending(file: Ref, text: String, source: String) -> Result[Void]
 end
 
 ## The messages a round added to the history, in one record so that a call never goes without its result, with the
-## names extensions noted in the round.
-def append_messages(file: Ref, messages: List[LLM.Message], marks: List[String] = []) -> Result[Void]
+## names extensions noted in the round. `cut` is what a stop or a failure left of the round whose text this record keeps
+## (it has no calls or thinking of its own); an older Finn reads the record without it and shows the text after the call.
+def append_messages(
+  file: Ref,
+  messages: List[LLM.Message],
+  marks: List[String] = [],
+  cut: Optional[Cut] = none,
+) -> Result[Void]
   fields = {"type": JSON.from("messages"), "messages": JSON.array(messages.map { |m| encode_message(m) })}
+  for left in option_list(cut)
+    cut_fields = {"thought": JSON.from(left.thought)}
+    for call in option_list(left.call)
+      cut_fields = cut_fields.put("call", JSON.from(call))
+    end
+
+    fields = fields.put("cut", JSON.object(cut_fields))
+  end
+
   append(file, with_marks(fields, marks))
 end
 
@@ -553,28 +574,69 @@ def shown_after(shown: List[Protocol.Message], event: Protocol.Event) -> List[Pr
 end
 
 ## What the turn shows after a round of the model: its thinking goes before the tool calls it made, the last lines,
-## else at the end.
+## else at the end, and what it said before them (its text, which the turn's answer holds too) is the `lead` of the
+## first of them.
 def with_thinking(shown: List[Protocol.Message], messages: List[LLM.Message]) -> List[Protocol.Message]
-  said = messages.select { |m| m.role == LLM.Role.Assistant }.flat_map { |m| m.content }
+  assistant = messages.select { |m| m.role == LLM.Role.Assistant }
   thought: List[Protocol.Message] = []
   calls: List[String] = []
-  for block in said
+  said = ""
+  for block in assistant.flat_map { |m| m.content }
     case block
       LLM.Block.Thinking(part) if not part.text.strip.empty? ->
         thought = thought.push(Protocol.Message(role: Protocol.Role.Assistant, text: part.text, thinking: true))
       LLM.Block.ToolUse(call) -> calls = calls.push(call.id)
+      LLM.Block.Text(part) -> said = "#{said}#{part.text}"
       _ -> nil
     end
   end
 
-  return shown if thought.empty?
+  return shown if thought.empty? and (said.empty? or calls.empty?)
 
   at = shown.size
   while at > 0 and of_round?(calls, shown[at - 1].tool.map { |t| t.call_id }.unwrap_or(""))
     at = at - 1
   end
 
-  shown.take(at) + thought + shown.drop(at)
+  round = shown.drop(at)
+  if not said.empty?
+    for place in (0...round.size).to_a
+      if round[place].tool.map { |t| t.session.none? }.unwrap_or(false)
+        round = round.set(place, round[place].with(lead: some(said)))
+        break
+      end
+    end
+  end
+
+  shown.take(at) + thought + round
+end
+
+## The lines with the text `text` as the lead of the call `call_id`.
+def led(shown: List[Protocol.Message], call_id: String, text: String) -> List[Protocol.Message]
+  shown.map { |item| led_item(item, call_id, text) }
+end
+
+## The lines as a cut round shows them: its thinking before its first call (at the end without one), the text its lead.
+def with_cut(shown: List[Protocol.Message], left: Cut, text: String) -> List[Protocol.Message]
+  lines = shown
+  for call in option_list(left.call)
+    lines = led(lines, call, text)
+  end
+
+  return lines if left.thought.strip.empty?
+
+  thought = Protocol.Message(role: Protocol.Role.Assistant, text: left.thought, thinking: true)
+  at = lines.size
+  for call in option_list(left.call)
+    for place in (0...lines.size).to_a
+      if lines[place].tool.map { |t| t.call_id == call }.unwrap_or(false)
+        at = place
+        break
+      end
+    end
+  end
+
+  lines.take(at) + [thought] + lines.drop(at)
 end
 
 ## The first line of a file: the session, without reading the rest.
@@ -1257,13 +1319,12 @@ def added(saved: Saved, json: JSON.Value) -> Result[Saved]
         messages = messages.push(try decode_message(item))
       end
 
-      ok(
-        saved.with(
-          history: saved.history + messages,
-          shown: with_thinking(saved.shown, messages),
-          marks: saved.marks + marks_of(json),
-        ),
-      )
+      shown = with_thinking(saved.shown, messages)
+      for left in option_list(cut_of(json))
+        shown = with_cut(shown, left, texts_of(messages))
+      end
+
+      ok(saved.with(history: saved.history + messages, shown: shown, marks: saved.marks + marks_of(json)))
     "compaction" ->
       compaction = Compaction.Compaction(
         from: try JSON.int(try JSON.get(json, "from")),
@@ -1292,6 +1353,34 @@ def added(saved: Saved, json: JSON.Value) -> Result[Saved]
       shown = Protocol.Message(role: Protocol.Role.Assistant, text: try field(json, "text"))
       ok(saved.with(shown: saved.shown.push(shown)))
     _ -> error("unknown record #{kind}")
+  end
+end
+
+def cut_of(json: JSON.Value) -> Optional[Cut]
+  left = JSON.get(json, "cut")
+  return none if not left.ok?
+
+  some(
+    Cut(call: optional_string(left.unwrap!, "call"), thought: optional_string(left.unwrap!, "thought").unwrap_or("")),
+  )
+end
+
+def texts_of(messages: List[LLM.Message]) -> String
+  messages.flat_map { |m| m.content }.map { |block| text_block_of(block) }.join("")
+end
+
+def text_block_of(block: LLM.Block) -> String
+  case block
+    LLM.Block.Text(part) -> part.text
+    _ -> ""
+  end
+end
+
+def led_item(item: Protocol.Message, call_id: String, text: String) -> Protocol.Message
+  if item.tool.map { |t| t.call_id == call_id }.unwrap_or(false)
+    item.with(lead: some(text))
+  else
+    item
   end
 end
 

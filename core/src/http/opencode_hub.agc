@@ -189,20 +189,25 @@ def arrivals(conns: Map[String, Conn], joins: Channel[Join]) -> Map[String, Conn
 end
 
 # The frame to the connections that want it; one whose queue is full is closed (and forgotten): its client reads again.
-# One whose queue is closed already is forgotten too.
+# One whose queue is closed already is forgotten too. The bytes are made only when a connection wants them.
 def give(conns: Map[String, Conn], frame: Events.Frame, serial: Int) -> Map[String, Conn]
-  bytes = "data: #{envelope(frame, serial)}\n\n".bytes
   table = conns
+  bytes: Optional[Bytes] = none
   for id in conns.keys
     for conn in option_list(conns.get(id))
-      wanted = conn.types.empty? or conn.types.include?(frame.type)
       if conn.queue.closed?
         # Its pump ended and its `Leave` was lost (the joiner queue was full): a filter that never matches would
         # keep it.
         table = table.delete(id)
-      elsif wanted and not conn.queue.send(bytes, 0).ok?
-        conn.queue.close
-        table = table.delete(id)
+      elsif conn.types.empty? or conn.types.include?(frame.type)
+        if bytes.none?
+          bytes = some("data: #{envelope(frame, serial)}\n\n".bytes)
+        end
+
+        if not conn.queue.send(bytes.unwrap!, 0).ok?
+          conn.queue.close
+          table = table.delete(id)
+        end
       end
     end
   end
@@ -236,13 +241,14 @@ end
 
 # The task of a connection: it moves frames from the queue to the socket's channel, says it is there while nothing
 # happens, and ends when its client left (the server closes `out`), could not take a piece in `send_ms`, the hub
-# closed the queue, or the hub's task is gone. It frees the slot before it closes `out`, so a reader that sees `out`
-# end sees the slot free.
+# closed the queue and it is empty (the last frames of a stop reach the client first), or the hub's task crashed (it
+# never closes the queue then). It frees the slot before it closes `out`, so a reader that sees `out` end sees the slot
+# free.
 def pump(hub: Hub, id: String, queue: Channel[Bytes], out: Channel[Bytes]) -> Void
   wait = [hub.options.heartbeat_ms, TICK_MS].min.unwrap!
   last = Time.monotonic_ms
   alive = true
-  while alive and not out.closed? and hub.observer.task.alive?
+  while alive and not out.closed?
     case queue.recv(wait)
       ok(bytes) ->
         alive = out.send(bytes, hub.options.send_ms).ok?
@@ -250,6 +256,8 @@ def pump(hub: Hub, id: String, queue: Channel[Bytes], out: Channel[Bytes]) -> Vo
 
       error(_) ->
         if queue.closed? and queue.empty?
+          alive = false
+        elsif not queue.closed? and not hub.observer.task.alive?
           alive = false
         elsif Time.monotonic_ms - last >= hub.options.heartbeat_ms
           alive = out.send(": heartbeat\n\n".bytes, hub.options.send_ms).ok?

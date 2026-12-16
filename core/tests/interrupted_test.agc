@@ -31,6 +31,32 @@ def test_a_stopped_turn_keeps_the_text_it_streamed() -> Result[Void]
   end
 end
 
+# A turn that fails after the model streamed text keeps it the same way: it stays in the history and the file, before
+# the `error` end of the turn, and the next call carries it as the model's own message (one assistant message, none
+# broken or twice).
+def test_a_failed_turn_keeps_the_text_it_streamed() -> Result[Void]
+  setup = H.Setup(replies: ["stream_overflow_after_text.sse", "text.sse"])
+  H.using(setup) do |h|
+    id = try H.new_session(h)
+    a = try H.subscribe(h, id)
+    _ = try H.send(h, id, "Tell me.")
+    a = try H.until(a, Protocol.EventKind.TurnFinished)
+    H.close(a)
+    try Test.eq(H.stop_reason(a), "error")
+    failed = try H.idle(h, id)
+    try Test.eq(shape(failed.history), ["user Tell me.", "assistant Hello", "stop error"])
+    H.restarted(h, setup, "") do |r|
+      try Test.eq((try H.session(r, id)).history, failed.history)
+      _ = try H.send(r, id, "Again.")
+      _ = try H.idle(r, id)
+      asked = try H.request_messages(r, 2)
+      roles = asked.map { |m| JSON.encode(JSON.get(m, "role").unwrap_or(JSON.null())) }
+      try Test.eq(roles, ["\"system\"", "\"user\"", "\"assistant\"", "\"user\""])
+      Test.eq(JSON.get(asked[2], "content"), ok(JSON.from("Hello")))
+    end
+  end
+end
+
 # The kept text is an ordinary message of the branch: the history folds over it (the summary request reads it),
 # the tree
 # lists it, and a branch back to the message before it takes it out of the history and the file, a fork after it

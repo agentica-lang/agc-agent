@@ -432,6 +432,41 @@ def test_the_thinking_of_a_round_goes_before_the_calls_of_its_script() -> Result
   Test.eq(lines, ["go", "thinking", "c1", "c1.77", "c1.88"])
 end
 
+# What a round said before its calls is the lead of the first call that is its own (a child's is not), the
+# thinking goes
+# before the calls as before, and the round that ended the turn, or one with no text, leads nothing.
+def test_the_text_of_a_round_leads_its_first_call() -> Result[Void]
+  first = LLM.ToolCall(id: "c1", name: "bash", arguments: "{}", input: try JSON.parse("{}"))
+  second = LLM.ToolCall(id: "c2", name: "bash", arguments: "{}", input: try JSON.parse("{}"))
+  said = [
+    LLM.Block.Thinking(LLM.ThinkingPart(text: "hm")),
+    LLM.Block.Text(LLM.TextPart(text: "Looking. ")),
+    LLM.Block.ToolUse(first),
+  ]
+
+  shown = [Protocol.Message(role: Protocol.Role.User, text: "go")]
+  shown = Store.shown_after(
+    shown,
+    Protocol.Event.ToolStarted(Protocol.ToolStarted(call_id: "c1", name: "bash", summary: "")),
+  )
+
+  shown = Store.with_thinking(shown, [LLM.Message(role: LLM.Role.Assistant, content: said)])
+  child = Protocol.ToolStarted(call_id: "k1", name: "bash", summary: "", session: some("s2"))
+  shown = Store.shown_after(shown, Protocol.Event.ToolStarted(child))
+  shown = Store.shown_after(
+    shown,
+    Protocol.Event.ToolStarted(Protocol.ToolStarted(call_id: "c2", name: "bash", summary: "")),
+  )
+
+  more = [LLM.Block.Text(LLM.TextPart(text: "Again. ")), LLM.Block.ToolUse(second)]
+  shown = Store.with_thinking(shown, [LLM.Message(role: LLM.Role.Assistant, content: more)])
+  lines = shown.map { |m| m.tool.map { |t| t.call_id }.unwrap_or(m.text) }
+  try Test.eq(lines, ["go", "hm", "c1", "k1", "c2"])
+  try Test.eq(shown.map { |m| m.lead }, [none, none, some("Looking. "), none, some("Again. ")])
+  last = [LLM.Block.Text(LLM.TextPart(text: "Done."))]
+  Test.eq(Store.with_thinking(shown, [LLM.Message(role: LLM.Role.Assistant, content: last)]), shown)
+end
+
 def on_both(scenario: Fn[Store.Port, String, Result[Void]]) -> Result[Void]
   dir = "#{System.env("TMPDIR").unwrap_or("/tmp")}/agc-store-#{Random.int(0, 999999999)}"
   try Dir.mkdir_private(dir)

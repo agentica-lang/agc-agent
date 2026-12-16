@@ -271,6 +271,10 @@ struct Running
   texts: List[String] = []
   ## The text the model streamed in the call that runs, until its round is committed: a stop keeps it.
   streamed: List[String] = []
+  ## The thinking the model streamed in that call, and the place in the display where its round's lines begin: a stop
+  ## shows them as the round's own, as the history shows a round that ended.
+  thought: List[String] = []
+  round_at: Int = 0
   ## The messages queued into the turn so far, which number their ids.
   queued: Int = 0
   ## The size of the display when the turn started: what it shows of the turn after that, the events give again.

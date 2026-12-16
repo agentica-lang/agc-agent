@@ -376,6 +376,7 @@ def test_sessions_round_trip_idle_and_mid_turn() -> Result[Void]
     ["false   ", "true   ", "false write_file wrote 1 line ", "false   max_tokens some(8192)", "false   ", "false   "],
   )
 
+  try Test.eq(idle.history.map { |m| m.lead }, [none, none, some("I will write it."), none, none, none])
   try Test.eq(idle.history.map { |m| m.id }, [some("msg_1"), none, none, none, none, some("msg_2")])
   try Test.eq(idle.history.map { |m| m.queued }, [false, false, false, false, false, true])
   try Test.eq(idle.title, some("Hello files"))

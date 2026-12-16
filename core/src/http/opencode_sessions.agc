@@ -207,7 +207,7 @@ def encode_group(
   return encode_user(id, group.items[0].text, fallback_ms) if group.kind == "user"
   return encode_idle(id, outcome_of(group.finish), fallback_ms) if group.kind == "idle"
 
-  parts = group.items.map { |item| encode_part(item, group.completed, fallback_ms) }
+  parts = parts_of(group.items, group.completed, fallback_ms)
   finish_text = ""
   case finish_text_of(group)
     some(text) -> finish_text = ",\"finish\":#{Wire.quoted(text)}#{error_field(group.finish)}"
@@ -262,18 +262,87 @@ def encode_idle(id: String, outcome: String, created_ms: Int) -> EncodedMessage
   EncodedMessage(text: "#{body},\"outcome\":#{Wire.quoted(outcome)}}")
 end
 
-def encode_part(item: Protocol.Message, settled: Bool, fallback_ms: Int) -> String
-  case item.tool
-    some(tool) -> return encode_tool_part(item, tool, settled, fallback_ms)
-    none -> nil
+## The content of an assistant message from the items of its turn. A tool call carries the text its round said before
+## it (`lead`), and the turn's answer, which comes after the calls in the history, holds that text too: the text goes
+## back before the call, as the events told it, and leaves the answer. Thinking items next to each other are one part,
+## as the events tell it. A history whose answer does not start with its leads is shown as it is.
+def parts_of(items: List[Protocol.Message], settled: Bool, fallback_ms: Int) -> List[String]
+  answers = items.select { |item| answer?(item) }
+  leads = items.select { |item| own_call?(item) and item.lead.some? }.map { |item| item.lead.unwrap! }
+  rest: Optional[String] = none
+  if not leads.empty? and answers.empty?
+    rest = some("")
+  elsif not leads.empty? and answers.size == 1
+    rest = without_leads(answers[0].text, leads)
   end
 
-  kind = "text"
-  if item.thinking
-    kind = "reasoning"
+  led = rest.some?
+  parts: List[String] = []
+  thought = ""
+  for item in items
+    if item.thinking
+      thought = "#{thought}#{item.text}"
+      next
+    end
+
+    if not thought.empty?
+      parts = parts.push(text_part("reasoning", thought))
+      thought = ""
+    end
+
+    case item.tool
+      some(tool) ->
+        next if tool.session.some?
+
+        for lead in option_list(item.lead)
+          if led
+            parts = parts.push(text_part("text", lead))
+          end
+        end
+
+        parts = parts.push(encode_tool_part(item, tool, settled, fallback_ms))
+      none ->
+        if answer?(item)
+          body = rest.unwrap_or(item.text)
+          if not body.empty?
+            parts = parts.push(text_part("text", body))
+          end
+        end
+    end
   end
 
-  "{\"type\":\"#{kind}\",\"text\":#{Wire.quoted(item.text)}}"
+  if not thought.empty?
+    parts = parts.push(text_part("reasoning", thought))
+  end
+
+  parts
+end
+
+def answer?(item: Protocol.Message) -> Bool
+  item.role == Protocol.Role.Assistant and item.tool.none? and not item.thinking and item.stop.none?
+end
+
+def own_call?(item: Protocol.Message) -> Bool = item.tool.map { |tool| tool.session.none? }.unwrap_or(false)
+
+def text_part(kind: String, text: String) -> String = "{\"type\":\"#{kind}\",\"text\":#{Wire.quoted(text)}}"
+
+# The answer once the leads that came before it are taken off (they are joined by a blank line as the answer is), none
+# when it does not start with them.
+def without_leads(answer: String, leads: List[String]) -> Optional[String]
+  joined = leads.join("\n\n")
+  return some("") if answer == joined
+
+  glued = "#{joined}\n\n"
+  return none if not answer.start_with?(glued)
+
+  some(answer.slice(glued.length, answer.length - glued.length))
+end
+
+def option_list[T](value: Optional[T]) -> List[T]
+  case value
+    some(item) -> [item]
+    none -> []
+  end
 end
 
 def encode_tool_part(item: Protocol.Message, tool: Protocol.ToolStarted, settled: Bool, fallback_ms: Int) -> String
@@ -397,13 +466,25 @@ def finish_text_of(group: MessageGroup) -> Optional[String]
     none -> nil
   end
 
-  return none if not group.completed or group.items.empty?
+  items = trimmed(group.items)
+  return none if not group.completed or items.empty?
 
-  if group.items[group.items.size - 1].tool.some?
+  if items[items.size - 1].tool.some?
     some("tool-calls")
   else
     some("stop")
   end
+end
+
+## The items without the answer that its leads already said whole: a turn that stopped (or a message sent into it) with
+## the call that its text led last has no text after the call.
+def trimmed(items: List[Protocol.Message]) -> List[Protocol.Message]
+  answers = items.select { |item| answer?(item) }
+  leads = items.select { |item| own_call?(item) and item.lead.some? }.map { |item| item.lead.unwrap! }
+  return items if leads.empty? or answers.size != 1
+  return items if without_leads(answers[0].text, leads) != some("")
+
+  items.select { |item| not answer?(item) }
 end
 
 ## An interrupted step carries the error the real server records for it; Finn's other stops say no more than `finish`.

@@ -187,6 +187,57 @@ def test_a_stopped_turn_reads_as_the_recorded_interrupt() -> Result[Void]
   end
 end
 
+def parts_as_text(message: JSON.Value) -> List[String]
+  array_items(field(message, "content")).map { |part| "#{text_of(part, "type")}:#{part_text(part)}" }
+end
+
+def part_text(part: JSON.Value) -> String
+  case text_of(part, "type")
+    "tool" -> text_of(part, "id")
+    _ -> text_of(part, "text")
+  end
+end
+
+# What a round said before its call is read before the call, as it was said, and not after it with the answer: the
+# reasoning, the text before the call, the call, the text after it.
+def test_the_text_before_a_call_is_read_before_it() -> Result[Void]
+  setup = H.Setup(replies: ["live_tool.sse", "live_done.sse"], compat_password: "secret", approvals: false)
+  H.using(setup) do |h|
+    id = try H.new_session(h)
+    _ = try H.send(h, id, "Run it.")
+    _ = try H.idle(h, id)
+    messages = try read_all(h, id)
+    try Test.eq(
+      parts_as_text(messages[1]),
+      ["reasoning:Let me think.", "text:I will run a tool. ", "tool:call_live", "text:The tool finished."],
+    )
+
+    Test.eq(text_of(messages[1], "finish"), "stop")
+  end
+end
+
+# A turn stopped while its call runs reads the same after a restart as before: the text it said before the call stays
+# before it with its thinking (the file names the call it led), and the call is an error.
+def test_a_stopped_round_reads_the_same_after_a_restart() -> Result[Void]
+  setup = H.Setup(replies: ["live_slow_tool.sse"], compat_password: "secret", approvals: false)
+  H.using(setup) do |h|
+    id = try H.new_session(h)
+    sub = try H.subscribe(h, id)
+    _ = try H.send(h, id, "Run it.")
+    sub = try H.until(sub, Protocol.EventKind.ToolStarted)
+    _ = try H.post(h, Protocol.stop_path(id), "")
+    _ = try H.until(sub, Protocol.EventKind.TurnFinished)
+    before = try read_all(h, id)
+    try Test.eq(parts_as_text(before[1]), ["reasoning:Let me think.", "text:I will run a tool. ", "tool:call_slow"])
+
+    H.restarted(h, setup, "") do |r|
+      after = try read_all(r, id)
+      try Test.eq(parts_as_text(after[1]), parts_as_text(before[1]))
+      Test.eq(text_of(after[1], "finish"), "error")
+    end
+  end
+end
+
 def called(name: String, summary: String) -> Protocol.Message
   started = Protocol.ToolStarted(call_id: "c_#{name}", name: name, summary: summary)
   Protocol.Message(role: Protocol.Role.Assistant, text: "", tool: some(started))

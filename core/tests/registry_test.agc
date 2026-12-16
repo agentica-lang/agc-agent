@@ -167,6 +167,25 @@ def test_observers_see_the_unsaved_end_of_a_turn_and_the_stop() -> Result[Void]
   Test.eq(seen, ["turn_started", "error", "turn_finished", "session_ended stopping"])
 end
 
+# A rename is told to the observers once the title is saved: an update the file refused tells nothing, and the one that
+# works tells its title.
+def test_a_rename_is_announced_only_when_the_update_is_saved() -> Result[Void]
+  got: Channel[String] = Channel.new(8)
+  registry = Core.registry()
+    |> Core.on(Core.Event.Seen(["session_renamed"], ->(seen: Core.Seen) { observed_as(got, seen) }))
+
+  H.using(H.Setup(replies: [], registry: some(registry))) do |h|
+    id = try H.new_session(h)
+    try Test.eq(try H.run("chmod", ["400", H.session_file(h, id)]), 0)
+    refused = try H.update(h, id, Protocol.UpdateSession(title: some("Refused")))
+    try Test.assert(refused.status != 200, "the update was not refused: #{refused.status}")
+    try Test.eq(try H.run("chmod", ["600", H.session_file(h, id)]), 0)
+    try Test.eq((try H.update(h, id, Protocol.UpdateSession(title: some("Saved")))).status, 200)
+    try Test.eq(got.recv(5000).unwrap_or("none"), "session_renamed")
+    Test.assert(not got.recv(200).ok?, "the refused update was told too")
+  end
+end
+
 # A message handler that hangs refuses its message too.
 def test_a_message_handler_that_hangs_refuses_the_message() -> Result[Void]
   registry = Core.registry().with(handler_ms: 50) |> Core.on(Core.Event.Message(&hang))
