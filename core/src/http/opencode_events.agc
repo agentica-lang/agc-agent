@@ -1,11 +1,13 @@
 ## The events of `GET /api/event`: what Finn tells the observers of a session, as the OpenCode app's reducer reads
-## them. A state machine per session, pure: a `Seen` and the state in, the frames and the state out, so it is tested on
-## recorded events and knows nothing of connections. The sessions that a session started (a subagent's) tell nothing
-## here: their work reaches the chat of the parent as the parent's own.
+## them. A state machine per session: a `Seen` and the state in, the frames and the state out (it reads the clock
+## only for the start of a message), so it is tested on recorded events and knows nothing of connections. The
+## sessions that a session started (a subagent's) tell nothing here: their work reaches the chat of the parent as
+## the parent's own, and the calls they make are no tool events of its message.
 
 import Protocol from "pkg/protocol/protocol"
 import Extensions from "../config/registry"
 import Translate from "opencode_sessions"
+import Turn from "opencode_turn"
 import Wire from "opencode_wire"
 
 ## The names the hub asks the sessions for.
@@ -14,6 +16,11 @@ NAMES = [
   "session_ended",
   "session_renamed",
   "turn_started",
+  "text_delta",
+  "thinking_delta",
+  "tool_started",
+  "tool_finished",
+  "message_queued",
   "message_delivered",
   "turn_finished",
   "usage",
@@ -22,26 +29,30 @@ NAMES = [
 
 ## What a session's translation remembers: the user message that the running turn's idle row hangs on (the last one
 ## the turn read, as the reads name it: the one that began it, then each that it delivered) and the error that the turn
-## met. `anchor` is the message's id as the app knows it.
+## met. `anchor` is the message's id as the app knows it. `open` is the assistant message in progress, `told` the user
+## messages the app was told are waiting or in (the ones a turn that failed leaves unread stay, for the turn that
+## starts from them), `delivered` those it was told are in, and `model` and `provider` what the turn runs.
 struct Track
   anchor: Optional[String] = none
   failure: Optional[Protocol.Failure] = none
-end
-
-## One event of the stream before its envelope: `id` is the event's own when the reads need it to be (the idle row of a
-## turn), else "" and the hub makes one; `directory` is the event's `location`, "" for the events that OpenCode sends
-## without one (the executions, the usage and a delete: the app reads none there); `data` is the JSON of its `data`.
-struct Frame
-  type: String
-  id: String = ""
-  directory: String
-  data: String
+  model: String = ""
+  provider: String = ""
+  open: Optional[Turn.Open] = none
+  told: List[String] = []
+  delivered: List[String] = []
 end
 
 struct Stepped
   track: Track
-  frames: List[Frame]
+  frames: List[Turn.Frame]
 end
+
+## Whether the track holds nothing: a session with no turn, no error and no message that waits has no entry.
+def idle?(track: Track) -> Bool = track.anchor.none? and track.failure.none? and track.told.empty?
+
+## What a track keeps when events were lost: the turn it was in, no message or text of it, as the end of the turn that
+## may have been lost would otherwise find them.
+def lost(track: Track) -> Track = Track(anchor: track.anchor, model: track.model, provider: track.provider)
 
 ## What `seen` makes of the session's events.
 def step(track: Track, seen: Extensions.Seen, version: String) -> Stepped
@@ -63,7 +74,7 @@ def idle_event_id(anchor: String) -> String = "evt_#{anchor.slice(4, anchor.leng
 
 private
 
-def created(seen: Extensions.Seen, oc_id: String, version: String) -> List[Frame]
+def created(seen: Extensions.Seen, oc_id: String, version: String) -> List[Turn.Frame]
   fresh = JSON.get(seen.data, "new").unwrap_or(JSON.from(false))
   return [] if not JSON.bool(fresh).unwrap_or(false)
 
@@ -71,55 +82,222 @@ def created(seen: Extensions.Seen, oc_id: String, version: String) -> List[Frame
   head = "{\"sessionID\":#{Wire.quoted(oc_id)},\"projectID\":#{Wire.quoted(Translate.project_id(seen.root))}"
   where = "\"location\":{\"directory\":#{Wire.quoted(seen.root)}},\"subpath\":\"\""
   body = "#{head},#{where},\"slug\":#{Wire.quoted(slug)},\"version\":#{Wire.quoted(version)}}"
-  [Frame(type: "session.created", directory: seen.root, data: body)]
+  [Turn.Frame(type: "session.created", directory: seen.root, data: body)]
 end
 
-def deleted(seen: Extensions.Seen, oc_id: String) -> List[Frame]
+def deleted(seen: Extensions.Seen, oc_id: String) -> List[Turn.Frame]
   reason = JSON.string(JSON.get(seen.data, "reason").unwrap_or(JSON.null())).unwrap_or("")
   return [] if reason != "deleted"
 
-  [Frame(type: "session.deleted", directory: "", data: "{\"sessionID\":#{Wire.quoted(oc_id)}}")]
+  [Turn.Frame(type: "session.deleted", directory: "", data: "{\"sessionID\":#{Wire.quoted(oc_id)}}")]
 end
 
-def renamed(seen: Extensions.Seen, oc_id: String) -> List[Frame]
+def renamed(seen: Extensions.Seen, oc_id: String) -> List[Turn.Frame]
   title = JSON.string(JSON.get(seen.data, "title").unwrap_or(JSON.null())).unwrap_or("")
   body = "{\"sessionID\":#{Wire.quoted(oc_id)},\"title\":#{Wire.quoted(title)}}"
-  [Frame(type: "session.renamed", directory: seen.root, data: body)]
+  [Turn.Frame(type: "session.renamed", directory: seen.root, data: body)]
 end
 
 def turn_step(track: Track, seen: Extensions.Seen, oc_id: String) -> Stepped
   decoded = Protocol.decode_event(seen.name, JSON.encode(seen.data))
   return Stepped(track: track, frames: []) if not decoded.ok?
 
+  place = Turn.Place(session: oc_id, directory: seen.root, model: track.model, provider: track.provider)
   case decoded.unwrap!
-    Protocol.Event.TurnStarted(started) ->
-      begun = Track(anchor: started.message_id.map { |own| Translate.app_message_id(own) }, failure: none)
-      Stepped(track: begun, frames: [session_frame("session.execution.started", oc_id, "")])
-
-    Protocol.Event.MessageDelivered(delivered) ->
-      anchor = track.anchor
-      for own in option_list(delivered.id)
-        anchor = some(Translate.app_message_id(own))
+    Protocol.Event.TurnStarted(started) -> turn_started(track, started, oc_id, seen.root)
+    Protocol.Event.TextDelta(piece) -> within(track, place, ->(open) { Turn.delta(place, open, "text", piece.text) })
+    Protocol.Event.ThinkingDelta(piece) ->
+      within(track, place, ->(open) { Turn.delta(place, open, "reasoning", piece.text) })
+    Protocol.Event.ToolStarted(started) if started.session.none? ->
+      within(track, place, ->(open) { Turn.tool_started(place, open, started) })
+    Protocol.Event.ToolFinished(done) if done.session.none? -> told(track, place, done)
+    Protocol.Event.MessageQueued(queued) -> queued_step(track, queued, oc_id, seen.root)
+    Protocol.Event.MessageDelivered(delivered) -> delivered_step(track, place, delivered)
+    Protocol.Event.Error(failure) -> failed(track, oc_id, seen.root, failure)
+    Protocol.Event.Usage(usage) -> Stepped(track: counted(track, usage), frames: usage_frames(oc_id, usage))
+    Protocol.Event.TurnFinished(finished) ->
+      ended = closed(track, place, some(finished.stop_reason))
+      kept = Track()
+      if finished.stop_reason != Protocol.StopReason.Cancelled
+        kept = Track(told: waiting(track))
       end
 
-      Stepped(track: track.with(anchor: anchor), frames: [])
-
-    Protocol.Event.Error(failure) -> Stepped(track: track.with(failure: some(failure)), frames: [])
-    Protocol.Event.Usage(usage) -> Stepped(track: track, frames: usage_frames(seen, oc_id, usage))
-    Protocol.Event.TurnFinished(finished) ->
-      Stepped(track: Track(), frames: finished_frames(track, seen, oc_id, finished))
+      Stepped(track: kept, frames: ended.frames + finished_frames(track, oc_id, finished))
     _ -> Stepped(track: track, frames: [])
   end
 end
 
-def session_frame(type: String, oc_id: String, more: String) -> Frame
-  Frame(type: type, directory: "", data: "{\"sessionID\":#{Wire.quoted(oc_id)}#{more}}")
+def turn_started(before: Track, started: Protocol.TurnStarted, oc_id: String, root: String) -> Stepped
+  anchor = started.message_id.map { |own| Translate.app_message_id(own) }
+  moved = Track(
+    anchor: anchor,
+    model: started.model.unwrap_or(""),
+    provider: started.provider.unwrap_or(""),
+    told: before.told,
+  )
+
+  ids = started.messages.map { |message| Translate.app_message_id(message.id) }
+  if started.messages.empty?
+    ids = option_list(anchor)
+  end
+
+  frames: List[Turn.Frame] = []
+  for at in (0...started.messages.size).to_a
+    waits = waiting_frames(moved, oc_id, root, ids[at], started.messages[at].text)
+    moved = waits.track
+    frames = frames + waits.frames
+  end
+
+  frames = frames.push(session_frame("session.execution.started", oc_id, ""))
+  for id in ids
+    reads = reading_frames(moved, oc_id, root, id)
+    moved = reads.track
+    frames = frames + reads.frames
+  end
+
+  Stepped(track: moved, frames: frames)
+end
+
+# The app is told that a user message waits when it is not told yet (the app shows the answer with its question; a
+# prompt that the app sent itself has the row already, which this one replaces), then that the turn read it.
+def user_frames(track: Track, oc_id: String, root: String, id: String, text: String) -> Stepped
+  waits = waiting_frames(track, oc_id, root, id, text)
+  reads = reading_frames(waits.track, oc_id, root, id)
+  Stepped(track: reads.track, frames: waits.frames + reads.frames)
+end
+
+def waiting_frames(track: Track, oc_id: String, root: String, id: String, text: String) -> Stepped
+  return Stepped(track: track, frames: []) if track.told.include?(id) or track.delivered.include?(id)
+
+  Stepped(track: track.with(told: track.told.push(id)), frames: [enqueued_frame(oc_id, root, id, text)])
+end
+
+def reading_frames(track: Track, oc_id: String, root: String, id: String) -> Stepped
+  return Stepped(track: track, frames: []) if track.delivered.include?(id)
+
+  frames = [inbox_frame("session.inbox.delivered", oc_id, root, id, "")]
+  Stepped(track: track.with(delivered: track.delivered.push(id)), frames: frames)
+end
+
+# The messages that the app was told wait and that no turn has read.
+def waiting(track: Track) -> List[String] = track.told.select { |id| not track.delivered.include?(id) }
+
+# A part of the message that is open, which a first output opens; the message starts with the first thing that
+# is shown.
+def within(track: Track, place: Turn.Place, change: Fn[Turn.Open, Turn.Step]) -> Stepped
+  anchor = track.anchor
+  return Stepped(track: track, frames: []) if anchor.none?
+
+  stepped = change.call(track.open.unwrap_or(Turn.opened(anchor.unwrap!)))
+  open = stepped.open
+  frames = stepped.frames
+  if not open.begun and not frames.empty?
+    begun = Turn.begin(place, open)
+    open = begun.open
+    frames = begun.frames + frames
+  end
+
+  Stepped(track: track.with(open: some(open), failure: none), frames: frames)
+end
+
+def told(track: Track, place: Turn.Place, done: Protocol.ToolFinished) -> Stepped
+  case track.open
+    some(open) ->
+      stepped = Turn.tool_finished(place, open, done)
+      Stepped(track: track.with(open: some(stepped.open), failure: none), frames: stepped.frames)
+    none -> Stepped(track: track, frames: [])
+  end
+end
+
+# The open message ends. A turn that did not end as asked has a message even when it said nothing, as the history shows
+# it with its stop; one that ended as asked has none when it showed nothing.
+def closed(track: Track, place: Turn.Place, reason: Optional[Protocol.StopReason]) -> Stepped
+  anchor = track.anchor
+  return Stepped(track: track.with(open: none), frames: []) if anchor.none?
+
+  open = track.open.unwrap_or(Turn.opened(anchor.unwrap!))
+  frames: List[Turn.Frame] = []
+  if not open.begun
+    stopped = reason.map { |why| why != Protocol.StopReason.EndTurn }.unwrap_or(false)
+    return Stepped(track: track.with(open: none), frames: []) if not stopped
+
+    begun = Turn.begin(place, open)
+    open = begun.open
+    frames = begun.frames
+  end
+
+  Stepped(track: track.with(open: none), frames: frames + Turn.close(place, open, reason, track.failure))
+end
+
+# A message that waits for the turn to read it: a user's, not a wake of an extension or a child.
+def queued_step(track: Track, queued: Protocol.MessageQueued, oc_id: String, root: String) -> Stepped
+  return Stepped(track: track, frames: []) if queued.source.some? or queued.turn_id.empty?
+
+  for own in option_list(queued.id)
+    id = Translate.app_message_id(own)
+    if not track.told.include?(id)
+      frames = [enqueued_frame(oc_id, root, id, queued.text)]
+      return Stepped(track: track.with(told: track.told.push(id)), frames: frames)
+    end
+  end
+
+  Stepped(track: track, frames: [])
+end
+
+# A message that the turn reads while it runs: the message before it is over.
+def delivered_step(track: Track, place: Turn.Place, delivered: Protocol.MessageDelivered) -> Stepped
+  ended = closed(track, place, none)
+  frames = ended.frames
+  moved = ended.track
+  for own in option_list(delivered.id)
+    id = Translate.app_message_id(own)
+    read = user_frames(moved, place.session, place.directory, id, delivered.text)
+    moved = read.track.with(anchor: some(id))
+    frames = frames + read.frames
+  end
+
+  Stepped(track: moved, frames: frames)
+end
+
+# Messages that waited and were dropped (a stop, or a file that cannot be written) are told gone, so the app does not
+# keep their rows. Any other error is the turn's, and ends it if the turn ends as failed.
+def failed(track: Track, oc_id: String, root: String, failure: Protocol.Failure) -> Stepped
+  return Stepped(track: track.with(failure: some(failure)), frames: []) if failure.kind != Protocol.KIND_QUEUE_DROPPED
+
+  gone = waiting(track)
+  frames = gone.map { |id| inbox_frame("session.inbox.cancelled", oc_id, root, id, "") }
+  Stepped(track: track.with(told: track.told.select { |id| not gone.include?(id) }), frames: frames)
+end
+
+def enqueued_frame(oc_id: String, root: String, id: String, text: String) -> Turn.Frame
+  item = "{\"type\":\"user\",\"payload\":{\"text\":#{Wire.quoted(text)}},\"delivery\":\"steer\"}"
+  inbox_frame("session.inbox.enqueued", oc_id, root, id, ",\"item\":#{item}")
+end
+
+def inbox_frame(type: String, oc_id: String, root: String, id: String, more: String) -> Turn.Frame
+  body = "{\"inboxID\":#{Wire.quoted(id)},\"sessionID\":#{Wire.quoted(oc_id)}#{more}}"
+  Turn.Frame(type: type, directory: root, data: body)
+end
+
+# The calls of the model that the message's tokens and cost count; a call that said nothing has a message to count to.
+def counted(track: Track, usage: Protocol.Usage) -> Track
+  return track if usage.session.some?
+
+  anchor = track.anchor
+  return track if anchor.none?
+
+  open = track.open.unwrap_or(Turn.opened(anchor.unwrap!))
+  track.with(open: some(Turn.counted(open, usage)))
+end
+
+def session_frame(type: String, oc_id: String, more: String) -> Turn.Frame
+  Turn.Frame(type: type, directory: "", data: "{\"sessionID\":#{Wire.quoted(oc_id)}#{more}}")
 end
 
 # The session's tokens and cost as the app keeps them: the last call's input and caches, the sum of the output.
 # `reasoning` is 0 on purpose: OpenCode's `output` leaves the reasoning out, Finn's session `output` has it
 # in, and Finn keeps no sum of the session's reasoning to take from it.
-def usage_frames(seen: Extensions.Seen, oc_id: String, usage: Protocol.Usage) -> List[Frame]
+def usage_frames(oc_id: String, usage: Protocol.Usage) -> List[Turn.Frame]
   return [] if usage.session.some?
 
   tokens = "{\"input\":#{usage.input},\"output\":#{usage.output},\"reasoning\":0"
@@ -128,7 +306,7 @@ def usage_frames(seen: Extensions.Seen, oc_id: String, usage: Protocol.Usage) ->
   [session_frame("session.usage.updated", oc_id, more)]
 end
 
-def finished_frames(track: Track, seen: Extensions.Seen, oc_id: String, finished: Protocol.TurnFinished) -> List[Frame]
+def finished_frames(track: Track, oc_id: String, finished: Protocol.TurnFinished) -> List[Turn.Frame]
   id = ""
   for anchor in option_list(track.anchor)
     id = idle_event_id(anchor)
@@ -138,15 +316,15 @@ def finished_frames(track: Track, seen: Extensions.Seen, oc_id: String, finished
   case finished.stop_reason
     Protocol.StopReason.Cancelled ->
       frame = session_frame("session.execution.interrupted", oc_id, ",\"reason\":\"user\"")
-    Protocol.StopReason.LoopGuard -> frame = failed_frame(track, seen, oc_id, "the loop guard ended the turn")
-    Protocol.StopReason.Other(name) if name == "error" -> frame = failed_frame(track, seen, oc_id, "the turn failed")
+    Protocol.StopReason.LoopGuard -> frame = failed_frame(track, oc_id, "the loop guard ended the turn")
+    Protocol.StopReason.Other(name) if name == "error" -> frame = failed_frame(track, oc_id, "the turn failed")
     _ -> nil
   end
 
   [frame.with(id: id)]
 end
 
-def failed_frame(track: Track, seen: Extensions.Seen, oc_id: String, fallback: String) -> Frame
+def failed_frame(track: Track, oc_id: String, fallback: String) -> Turn.Frame
   kind = "unknown"
   message = fallback
   for failure in option_list(track.failure)

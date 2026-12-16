@@ -294,6 +294,7 @@ def parts_of(items: List[Protocol.Message], settled: Bool, fallback_ms: Int) -> 
 
   led = rest.some?
   parts: List[String] = []
+  called: Map[String, Int] = {}
   thought = ""
   for item in items
     if item.thinking
@@ -314,7 +315,9 @@ def parts_of(items: List[Protocol.Message], settled: Bool, fallback_ms: Int) -> 
           end
         end
 
-        parts = parts.push(encode_tool_part(item, tool, settled, fallback_ms))
+        seen = called.get(tool.call_id).unwrap_or(0)
+        parts = parts.push(encode_tool_part(item, tool, call_id_after(tool.call_id, seen), settled, fallback_ms))
+        called = called.put(tool.call_id, seen + 1)
       none ->
         if answer?(item)
           body = rest.unwrap_or(item.text)
@@ -330,6 +333,14 @@ def parts_of(items: List[Protocol.Message], settled: Bool, fallback_ms: Int) -> 
   end
 
   parts
+end
+
+## The id the app knows a call by within its message: the app finds a tool part by its id, and the rounds of a model
+## may repeat one (`call_0`), so the call that an id has had `seen` times before it takes `.seen` after the id.
+def call_id_after(call_id: String, seen: Int) -> String
+  return call_id if seen == 0
+
+  "#{call_id}.#{seen}"
 end
 
 def answer?(item: Protocol.Message) -> Bool
@@ -361,7 +372,13 @@ def option_list[T](value: Optional[T]) -> List[T]
   end
 end
 
-def encode_tool_part(item: Protocol.Message, tool: Protocol.ToolStarted, settled: Bool, fallback_ms: Int) -> String
+def encode_tool_part(
+  item: Protocol.Message,
+  tool: Protocol.ToolStarted,
+  id: String,
+  settled: Bool,
+  fallback_ms: Int,
+) -> String
   input = tool_input(tool.name, tool.summary)
   metadata = "\"metadata\":{\"summary\":#{Wire.quoted(tool.summary)}}"
   state = "{\"status\":\"running\",\"input\":#{input},#{metadata}}"
@@ -374,7 +391,7 @@ def encode_tool_part(item: Protocol.Message, tool: Protocol.ToolStarted, settled
     none -> nil
   end
 
-  base = "{\"type\":\"tool\",\"id\":#{Wire.quoted(tool.call_id)},\"name\":#{Wire.quoted(tool_name(tool.name))}"
+  base = "{\"type\":\"tool\",\"id\":#{Wire.quoted(id)},\"name\":#{Wire.quoted(tool_name(tool.name))}"
   "#{base},\"state\":#{state},\"time\":{\"created\":#{fallback_ms}}}"
 end
 

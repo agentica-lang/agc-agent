@@ -62,10 +62,8 @@ def encode_prompted(session_id: String, message_id: String, text: String, create
   "#{head},\"type\":\"user\",\"payload\":{\"text\":#{quoted(text)}},\"delivery\":\"steer\"}}"
 end
 
-def quoted(text: String) -> String
-  escaped = (0...text.length).to_a.map { |i| escaped_char(text.slice(i, 1)) }.join("")
-  "\"#{escaped}\""
-end
+## The JSON string of a text, whatever its length.
+def quoted(text: String) -> String = JSON.encode(JSON.from(text))
 
 def encode_session_info(info: Types.SessionInfo) -> String
   model_text = ""
@@ -204,26 +202,6 @@ def encode_config_entries(entries: List[Types.ConfigEntry]) -> String
 end
 
 private
-
-def escaped_char(ch: String) -> String
-  return "\\\"" if ch == "\""
-
-  return "\\\\" if ch == "\\"
-
-  return "\\n" if ch == "\n"
-
-  return "\\r" if ch == "\r"
-
-  return "\\t" if ch == "\t"
-
-  bytes = ch.bytes.to_a
-  if bytes.size == 1 and bytes[0] < 32
-    hex = "0123456789abcdef"
-    return "\\u00#{hex.slice(bytes[0] / 16, 1)}#{hex.slice(bytes[0] % 16, 1)}"
-  end
-
-  ch
-end
 
 def opt_string_field(name: String, value: Optional[String]) -> String
   case value

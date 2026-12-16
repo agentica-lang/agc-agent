@@ -249,6 +249,7 @@ export Events.EventKind
 export Events.ApprovalSource
 export Events.StopReason
 export Events.Event
+export Events.StartedMessage
 export Events.TurnStarted
 export Events.TextDelta
 export Events.ThinkingDelta

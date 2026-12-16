@@ -1,6 +1,8 @@
 [
   {"name": "turn_started", "data": {"turn_id": "t1", "history_size": 3}},
   {"name": "turn_started", "data": {"turn_id": "t0"}},
+  {"name": "turn_started", "data": {"turn_id": "t2", "history_size": 5, "message_id": "msg_a", "model": "qwen", "provider": "local"}},
+  {"name": "turn_started", "data": {"turn_id": "t3", "history_size": 7, "message_id": "msg_c", "messages": [{"id": "msg_b", "text": "one"}, {"id": "msg_c", "text": "two"}]}},
   {"name": "text_delta", "data": {"text": "Hello, \"world\"\n"}},
   {"name": "thinking_delta", "data": {"text": "The user wants a file."}},
   {"name": "tool_started", "data": {"call_id": "call_1", "name": "write_file", "summary": "write hello.txt"}},
@@ -15,6 +17,7 @@
   {"name": "approval_resolved", "data": {"approval_id": "a5", "decision": "allow_prefix", "source": "client"}},
   {"name": "approval_resolved", "data": {"approval_id": "a6", "decision": "allow_tool", "source": "client"}},
   {"name": "message_queued", "data": {"turn_id": "t1", "text": "also update the README", "message_id": "t1.1"}},
+  {"name": "message_queued", "data": {"turn_id": "t1", "text": "and the docs", "message_id": "t1.2", "id": "msg_b"}},
   {"name": "message_delivered", "data": {"turn_id": "t1", "text": "also update the README", "message_id": "t1.1"}},
   {"name": "message_delivered", "data": {"turn_id": "t1", "text": "and the docs", "message_id": "t1.2", "id": "msg_b"}},
   {"name": "shell_started", "data": {"shell_id": "sh1", "command": "git status", "context": true}},

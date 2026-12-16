@@ -65,12 +65,24 @@ end
 ## client that reads the session again after a `resync` prints the history from there. `source` is who sent the
 ## message when the user did not (see `MessageQueued`). `message_id` is the id of the user message that the turn's
 ## idle row is named after when it starts: the one that began it, a wake's too (the server gives it one), or the last
-## of the messages that it started from together; none only in an event of an older server.
+## of the messages that it started from together; none only in an event of an older server. `model` and `provider` are
+## the session's model and provider when the turn started (the provider's name, or its API when it has none); none only
+## in an event of an older server. `messages` are the user messages that the turn started from, in the order of the
+## history, the one of `message_id` last (empty in an event of an older server).
 struct TurnStarted
   turn_id: String
   history_size: Optional[Int] = none
   source: Optional[String] = none
   message_id: Optional[String] = none
+  model: Optional[String] = none
+  provider: Optional[String] = none
+  messages: List[StartedMessage] = []
+end
+
+## A user message that a turn started from: its id and what it said.
+struct StartedMessage
+  id: String
+  text: String
 end
 
 struct TextDelta
@@ -158,12 +170,13 @@ struct Usage
   session: Optional[String] = none
 end
 
-## A queued message without a source has no `source` key, as an older server sent it.
+## A queued message without a source or an `id` has no such key, as an older server sent it.
 struct MessageQueuedWire
   turn_id: String
   text: String
   message_id: Optional[String] = none
   source: JSON.Field[String]
+  id: JSON.Field[String]
 end
 
 ## A delivered message without an `id` has no `id` key, as an older server sent it.
@@ -225,12 +238,14 @@ end
 ## A message sent while the turn `turn_id` runs: the turn reads it before its next model call. `message_id` is the one
 ## the `202` of its sender has (none in the events a server older than it saved). `source` is who sent it when the user
 ## did not: `child:ID` (a child session's answer) or `extension`. An empty `turn_id` is a message that waits for the
-## next user message, which takes it to the model.
+## next user message, which takes it to the model. `id` is the id of the user message it will become (the `id` of the
+## `202` of its sender); none for a wake, which has none yet, and in an event of an older server.
 struct MessageQueued
   turn_id: String
   text: String
   message_id: Optional[String] = none
   source: Optional[String] = none
+  id: Optional[String] = none
 end
 
 ## The turn `turn_id` read the queued message `message_id` and sent it with the call it is making, after the answer and
@@ -401,6 +416,9 @@ def encode_event(event: Event) -> String
         history_size: field(data.history_size),
         source: text_field(data.source),
         message_id: text_field(data.message_id),
+        model: text_field(data.model),
+        provider: text_field(data.provider),
+        messages: started_messages(data.messages),
       )
 
       JSON.encode(wire)
@@ -475,6 +493,7 @@ end
 def shape() -> List[String]
   records = [
     Wire.record("TurnStarted", TurnStarted.members),
+    Wire.record("StartedMessage", StartedMessage.members),
     Wire.record("TextDelta", TextDelta.members),
     Wire.record("ThinkingDelta", ThinkingDelta.members),
     Wire.record("ToolStarted", ToolStarted.members),
@@ -713,6 +732,9 @@ struct TurnStartedWire
   history_size: JSON.Field[Int]
   source: JSON.Field[String]
   message_id: JSON.Field[String]
+  model: JSON.Field[String]
+  provider: JSON.Field[String]
+  messages: JSON.Field[List[StartedMessage]]
 end
 
 struct TurnFinishedWire
@@ -804,6 +826,19 @@ def decode_resolved(data: String) -> Result[Event]
   ok(Event.ApprovalResolved(ApprovalResolved(approval_id: wire.approval_id, decision: decision, source: source)))
 end
 
+def listed(field: JSON.Field[List[StartedMessage]]) -> List[StartedMessage]
+  case field
+    JSON.Field.Value(found) -> found
+    _ -> []
+  end
+end
+
+def started_messages(found: List[StartedMessage]) -> JSON.Field[List[StartedMessage]]
+  return JSON.Field.Absent if found.empty?
+
+  JSON.Field.Value(found)
+end
+
 def decode_turn_started(data: String) -> Result[Event]
   wire = try Wire.decode(data, TurnStartedWire.codec)
   started = TurnStarted(
@@ -811,6 +846,9 @@ def decode_turn_started(data: String) -> Result[Event]
     history_size: try history_size(wire.history_size),
     source: Wire.optional(wire.source),
     message_id: Wire.optional(wire.message_id),
+    model: Wire.optional(wire.model),
+    provider: Wire.optional(wire.provider),
+    messages: listed(wire.messages),
   )
 
   ok(Event.TurnStarted(started))
@@ -823,6 +861,7 @@ def encode_queued(queued: MessageQueued) -> String
     text: queued.text,
     message_id: queued.message_id,
     source: text_field(queued.source),
+    id: text_field(queued.id),
   )
 
   JSON.encode(wire)
@@ -837,6 +876,7 @@ def decode_queued(data: String) -> Result[Event]
         text: wire.text,
         message_id: wire.message_id,
         source: Wire.optional(wire.source),
+        id: Wire.optional(wire.id),
       ),
     ),
   )

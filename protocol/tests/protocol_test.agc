@@ -94,6 +94,10 @@ def test_child_session_fields_round_trip() -> Result[Void]
     history_size: some(2),
     source: some("child:s2"),
     message_id: some("msg_a"),
+    messages: [
+      Protocol.StartedMessage(id: "msg_b", text: "first"),
+      Protocol.StartedMessage(id: "msg_a", text: "second"),
+    ],
   )
 
   try Test.eq(

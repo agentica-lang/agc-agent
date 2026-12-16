@@ -175,7 +175,14 @@ def start_turn(
       queued = queued.with(detached_turn: some(running.id))
     end
 
-    event = Protocol.MessageQueued(turn_id: running.id, text: typed, message_id: some(message_id), source: source)
+    event = Protocol.MessageQueued(
+      turn_id: running.id,
+      text: typed,
+      message_id: some(message_id),
+      source: source,
+      id: some(id),
+    )
+
     return Stream.emit(noted(queued, source), Protocol.Event.MessageQueued(event))
   end
 
@@ -348,9 +355,19 @@ def start_turn(
     history_size: some(started.display.size),
     source: source,
     message_id: items[items.size - 1].id,
+    model: some(state.setup.model),
+    provider: some(provider_of(state.setup)),
+    messages: items.map { |m| Protocol.StartedMessage(id: m.id.unwrap_or(""), text: m.text) },
   )
 
   Stream.emit(noted(started, source), Protocol.Event.TurnStarted(begun))
+end
+
+# The provider a client knows the session by: its name, or its API when it has none.
+def provider_of(setup: Session.Setup) -> String
+  return setup.api if setup.provider_name.empty?
+
+  setup.provider_name
 end
 
 # The turn that `next_turn` starts from messages already answered has no one to reply to.
@@ -574,7 +591,7 @@ def note_streamed(state: Session.State, turn_id: String, text: String, thinking:
 end
 
 ## What the round that a stop or a failure cut added to the turn's lines: how many and its thinking.
-def cut_of(state: Session.State) -> Store.Cut
+def round_cut(state: Session.State) -> Store.Cut
   for turn in option_list(state.turn)
     return Store.Cut(size: state.display.size - turn.round_at, thought: turn.thought.join(""))
   end
@@ -590,7 +607,7 @@ def show_cut_round(state: Session.State) -> Session.State
     said = turn.streamed.join("")
     return state if Store.blank?(said)
 
-    return state.with(display: Store.with_cut(state.display, cut_of(state), said))
+    return state.with(display: Store.with_cut(state.display, round_cut(state), said))
   end
 
   state
@@ -601,7 +618,7 @@ end
 ## same way. A tool call that did not end is never in it (a round is committed with its results), nor is thinking, which
 ## a provider may refuse to see again; the file names the size of the round and its thinking, to read them in order.
 def keep_streamed(state: Session.State) -> Session.State
-  cut = cut_of(state)
+  cut = round_cut(state)
   shown = show_cut_round(state)
   for turn in option_list(shown.turn)
     text = turn.streamed.join("")

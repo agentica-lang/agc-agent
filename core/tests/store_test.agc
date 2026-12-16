@@ -172,6 +172,10 @@ def test_a_cut_round_is_read_back_as_it_was_shown() -> Result[Void] = on_both(&c
 # that comes after the record is after the round.
 def test_a_cut_round_with_late_lines_of_a_child_is_read_back_in_place() -> Result[Void] = on_both(&cut_with_child)
 
+# A file that gives a cut a size larger than its turn (one an older or a hand-made file has) never takes the lines of
+# the turns before it.
+def test_a_cut_larger_than_its_turn_leaves_the_turns_before_it() -> Result[Void] = on_both(&cut_larger_than_the_turn)
+
 # A crash can cut the last line and leave a line that does not parse; a record of a kind or event it does not know is
 # skipped too. The rest loads, and after `reopen` the next record starts on a line of its own.
 def test_a_load_skips_broken_lines_and_reopen_ends_a_cut_one() -> Result[Void] = on_both(&broken_lines)
@@ -618,6 +622,22 @@ def cut_with_child(port: Store.Port, dir: String) -> Result[Void]
   }
 
   Test.eq(shown, ["false:Go.:", "false:late:", "true:hm:", "false:own:Then this. ", "false:inside:", "false:after:"])
+end
+
+# A size that is larger than the turn's lines takes the turn's lines and none of the turns before.
+def cut_larger_than_the_turn(port: Store.Port, dir: String) -> Result[Void]
+  path = try Store.create(port, dir, Store.Header(id: "s1-cf", cwd: "/work", model: "m", created_ms: 7))
+  try Store.append_user(path, "Before.")
+  try started_line(path, 1, "old", none)
+  try Store.append_user(path, "Go.")
+  try started_line(path, 2, "new", none)
+  said = [LLM.Message(role: LLM.Role.Assistant, content: [LLM.Block.Text(LLM.TextPart(text: "Then this. "))])]
+  try Store.append_messages(path, said, cut: some(Store.Cut(size: 40, thought: "")))
+  shown = (try Store.load(path)).shown.map { |m|
+    "#{m.tool.map { |t| t.summary }.unwrap_or(m.text)}:#{m.lead.unwrap_or("")}"
+  }
+
+  Test.eq(shown, ["Before.:", "old:", "Go.:", "new:Then this. "])
 end
 
 # A call whose id is the same in every line.

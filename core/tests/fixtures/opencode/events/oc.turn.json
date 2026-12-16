@@ -1,0 +1,421 @@
+{
+ "timeline": [
+  {
+   "event": {
+    "id": "evt_fixture0003",
+    "created": 1700000000212,
+    "type": "session.inbox.enqueued",
+    "location": {
+     "directory": "/fixture-work"
+    },
+    "data": {
+     "inboxID": "msg_fixture0001",
+     "sessionID": "ses_fixture0001",
+     "item": {
+      "type": "user",
+      "payload": {
+       "text": "[plain] first"
+      },
+      "delivery": "steer"
+     }
+    }
+   }
+  },
+  {
+   "event": {
+    "id": "evt_fixture0004",
+    "created": 1700000000216,
+    "type": "session.execution.started",
+    "data": {
+     "sessionID": "ses_fixture0001"
+    }
+   }
+  },
+  {
+   "event": {
+    "id": "evt_fixture0006",
+    "created": 1700000000232,
+    "type": "session.inbox.delivered",
+    "location": {
+     "directory": "/fixture-work"
+    },
+    "data": {
+     "sessionID": "ses_fixture0001",
+     "inboxID": "msg_fixture0001"
+    }
+   }
+  },
+  {
+   "event": {
+    "id": "evt_fixture0009",
+    "created": 1700000000324,
+    "type": "session.step.started",
+    "location": {
+     "directory": "/fixture-work"
+    },
+    "data": {
+     "sessionID": "ses_fixture0001",
+     "agent": "build",
+     "model": {
+      "id": "fake-model",
+      "providerID": "fake"
+     },
+     "assistantMessageID": "msg_fixture0002",
+     "snapshot": "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+     "started": 1700000000269
+    }
+   }
+  },
+  {
+   "event": {
+    "id": "evt_fixture0010",
+    "created": 1700000000327,
+    "type": "session.step.first-token",
+    "location": {
+     "directory": "/fixture-work"
+    },
+    "data": {
+     "sessionID": "ses_fixture0001",
+     "assistantMessageID": "msg_fixture0002"
+    }
+   }
+  },
+  {
+   "event": {
+    "id": "evt_fixture0011",
+    "created": 1700000000329,
+    "type": "session.text.started",
+    "location": {
+     "directory": "/fixture-work"
+    },
+    "data": {
+     "sessionID": "ses_fixture0001",
+     "assistantMessageID": "msg_fixture0002",
+     "ordinal": 0
+    }
+   }
+  },
+  {
+   "event": {
+    "id": "evt_fixture0012",
+    "created": 1700000000431,
+    "type": "session.text.delta",
+    "location": {
+     "directory": "/fixture-work"
+    },
+    "data": {
+     "sessionID": "ses_fixture0001",
+     "assistantMessageID": "msg_fixture0002",
+     "ordinal": 0,
+     "delta": "Hello from the fake model."
+    }
+   }
+  },
+  {
+   "event": {
+    "id": "evt_fixture0013",
+    "created": 1700000000525,
+    "type": "session.text.ended",
+    "location": {
+     "directory": "/fixture-work"
+    },
+    "data": {
+     "sessionID": "ses_fixture0001",
+     "assistantMessageID": "msg_fixture0002",
+     "ordinal": 0,
+     "text": "Hello from the fake model."
+    }
+   }
+  },
+  {
+   "event": {
+    "id": "evt_fixture0014",
+    "created": 1700000000527,
+    "type": "session.step.streamed",
+    "location": {
+     "directory": "/fixture-work"
+    },
+    "data": {
+     "sessionID": "ses_fixture0001",
+     "assistantMessageID": "msg_fixture0002"
+    }
+   }
+  },
+  {
+   "event": {
+    "id": "evt_fixture0015",
+    "created": 1700000000537,
+    "type": "session.step.ended",
+    "location": {
+     "directory": "/fixture-work"
+    },
+    "data": {
+     "sessionID": "ses_fixture0001",
+     "assistantMessageID": "msg_fixture0002",
+     "finish": "stop",
+     "rawFinish": "stop",
+     "tokens": {
+      "input": 100,
+      "output": 20,
+      "reasoning": 0,
+      "cache": {
+       "read": 0,
+       "write": 0
+      }
+     },
+     "cost": 0,
+     "snapshot": "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+     "files": []
+    }
+   }
+  },
+  {
+   "event": {
+    "id": "evt_fixture0012",
+    "created": 1700000146395,
+    "type": "session.reasoning.started",
+    "location": {
+     "directory": "/fixture-work"
+    },
+    "data": {
+     "sessionID": "ses_fixture0001",
+     "assistantMessageID": "msg_fixture0002",
+     "ordinal": 0,
+     "native": {
+      "reasoningField": "reasoning_content"
+     }
+    }
+   }
+  },
+  {
+   "event": {
+    "id": "evt_fixture0013",
+    "created": 1700000146499,
+    "type": "session.reasoning.delta",
+    "location": {
+     "directory": "/fixture-work"
+    },
+    "data": {
+     "sessionID": "ses_fixture0001",
+     "assistantMessageID": "msg_fixture0002",
+     "ordinal": 0,
+     "delta": "Let me "
+    }
+   }
+  },
+  {
+   "event": {
+    "id": "evt_fixture0017",
+    "created": 1700000146748,
+    "type": "session.tool.input.started",
+    "location": {
+     "directory": "/fixture-work"
+    },
+    "data": {
+     "sessionID": "ses_fixture0001",
+     "assistantMessageID": "msg_fixture0002",
+     "id": "call_fake_1",
+     "name": "shell"
+    }
+   }
+  },
+  {
+   "event": {
+    "id": "evt_fixture0018",
+    "created": 1700000147229,
+    "type": "session.reasoning.ended",
+    "location": {
+     "directory": "/fixture-work"
+    },
+    "data": {
+     "sessionID": "ses_fixture0001",
+     "assistantMessageID": "msg_fixture0002",
+     "ordinal": 0,
+     "text": "Let me think about it.",
+     "native": {
+      "reasoningField": "reasoning_content"
+     }
+    }
+   }
+  },
+  {
+   "event": {
+    "id": "evt_fixture0019",
+    "created": 1700000147232,
+    "type": "session.tool.input.ended",
+    "location": {
+     "directory": "/fixture-work"
+    },
+    "data": {
+     "sessionID": "ses_fixture0001",
+     "assistantMessageID": "msg_fixture0002",
+     "id": "call_fake_1",
+     "text": "{\"command\": \"echo hi\", \"description\": \"say hi\"}"
+    }
+   }
+  },
+  {
+   "event": {
+    "id": "evt_fixture0020",
+    "created": 1700000147234,
+    "type": "session.tool.called",
+    "location": {
+     "directory": "/fixture-work"
+    },
+    "data": {
+     "sessionID": "ses_fixture0001",
+     "assistantMessageID": "msg_fixture0002",
+     "id": "call_fake_1",
+     "input": {
+      "command": "echo hi",
+      "description": "say hi"
+     },
+     "executed": false
+    }
+   }
+  },
+  {
+   "event": {
+    "id": "evt_fixture0024",
+    "created": 1700000147250,
+    "type": "session.tool.progress",
+    "location": {
+     "directory": "/fixture-work"
+    },
+    "data": {
+     "sessionID": "ses_fixture0001",
+     "assistantMessageID": "msg_fixture0002",
+     "id": "call_fake_1",
+     "metadata": {
+      "shellID": "sh_fixture0001"
+     }
+    }
+   }
+  },
+  {
+   "event": {
+    "id": "evt_fixture0026",
+    "created": 1700000147254,
+    "type": "session.tool.success",
+    "location": {
+     "directory": "/fixture-work"
+    },
+    "data": {
+     "sessionID": "ses_fixture0001",
+     "assistantMessageID": "msg_fixture0002",
+     "id": "call_fake_1",
+     "content": [
+      {
+       "type": "text",
+       "text": "hi\n"
+      }
+     ],
+     "metadata": {
+      "status": "completed",
+      "truncated": false,
+      "exit": 0
+     },
+     "executed": false
+    }
+   }
+  },
+  {
+   "event": {
+    "id": "evt_fixture0022",
+    "created": 1700000001257,
+    "type": "session.tool.failed",
+    "location": {
+     "directory": "/fixture-work"
+    },
+    "data": {
+     "sessionID": "ses_fixture0001",
+     "assistantMessageID": "msg_fixture0002",
+     "id": "call_fake_1",
+     "error": {
+      "type": "tool.execution",
+      "message": "File not found: /nonexistent/nope.txt\n\nThe folder /nonexistent does not exist. The nearest folder that does is /."
+     },
+     "executed": false
+    }
+   }
+  },
+  {
+   "event": {
+    "id": "evt_fixture0017",
+    "created": 1700000001579,
+    "type": "session.step.failed",
+    "location": {
+     "directory": "/fixture-work"
+    },
+    "data": {
+     "sessionID": "ses_fixture0001",
+     "assistantMessageID": "msg_fixture0002",
+     "error": {
+      "type": "aborted",
+      "message": "Step interrupted"
+     },
+     "snapshot": "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+     "files": []
+    }
+   }
+  },
+  {
+   "event": {
+    "id": "evt_fixture0039",
+    "created": 1700000007202,
+    "type": "session.tool.failed",
+    "location": {
+     "directory": "/fixture-work"
+    },
+    "data": {
+     "sessionID": "ses_fixture0001",
+     "assistantMessageID": "msg_fixture0005",
+     "id": "call_fake_1",
+     "error": {
+      "type": "tool.execution",
+      "message": "[no output; output file: /fixture-data/opencode/shell/0000000000000000000000000000000000000001/sh_fixture0001.out]\n\nCommand interrupted by the user (shell ID: sh_fixture0001)."
+     },
+     "metadata": {
+      "shellID": "sh_fixture0001",
+      "interrupted": true,
+      "truncated": false,
+      "notice": "[no output; output file: /fixture-data/opencode/shell/0000000000000000000000000000000000000001/sh_fixture0001.out]\n\nCommand interrupted by the user (shell ID: sh_fixture0001)."
+     },
+     "executed": false
+    }
+   }
+  },
+  {
+   "event": {
+    "id": "evt_fixture0040",
+    "created": 1700000007215,
+    "type": "session.step.failed",
+    "location": {
+     "directory": "/fixture-work"
+    },
+    "data": {
+     "sessionID": "ses_fixture0001",
+     "assistantMessageID": "msg_fixture0005",
+     "error": {
+      "type": "aborted",
+      "message": "Step interrupted"
+     },
+     "rawFinish": "tool_calls",
+     "tokens": {
+      "input": 100,
+      "output": 20,
+      "reasoning": 0,
+      "cache": {
+       "read": 0,
+       "write": 0
+      }
+     },
+     "cost": 0,
+     "snapshot": "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+     "files": []
+    }
+   }
+  }
+ ],
+ "note": "Frames of OpenCode 2.5.1 for the turn (one for each shape of data), cut from the phase 3 recordings; sanitised."
+}
