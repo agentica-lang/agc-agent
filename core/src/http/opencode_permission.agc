@@ -30,7 +30,8 @@ def reply_name(decision: Protocol.Decision) -> String
 end
 
 ## `permission.asked` and the list's item: `resources` is what the call touches (the whole command or path) and
-## `metadata.input` the tool and what it would write; `save` is there only when `always` is allowed, with what it covers.
+## `metadata.input` the tool and what it would write; `save` is there only when `always` is allowed, with what it
+## covers.
 def encode_request(oc_session: String, request: Protocol.ApprovalRequested) -> String
   input = "{\"tool\":#{Wire.quoted(request.tool)}"
   if not request.detail.empty?
