@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- The stop of the server waits (up to a second) for the handlers of the sessions' watchers (`host.watch`), and cancels one that takes longer, so no handler outlives it.
 - On the compat listener, `GET /api/event` tells each turn as it happens, as the OpenCode app's reducer builds it: a message per user message with its text, reasoning and tool calls as parts (`session.step.*`, `session.text.*`, `session.reasoning.*`, `session.tool.*`), `session.inbox.enqueued`, `delivered` and `cancelled` for the user messages of a turn (also the prompts of other clients, which the app shows with their text), a turn's cost as the sum of its calls, and a stopped or failed turn ends its open parts, so the stream and a read of the finished turn give the app the same message. A client that connects or reads in the middle of a turn gets the rest of it from the frames and the whole of it from the next read.
 - On the compat listener, reasoning next to reasoning in a round is one part, and a call whose id an earlier call of the message already has (providers that send no call id give `call_0` to every round) is `call_0.1`, `call_0.2`, in the reads and in the events, since the app finds a tool part by its id.
 - Extensions: `turn_started` carries `model`, `provider` and `messages` (the id and text of each user message the turn starts from), and `message_queued` carries `id`, the id of the user message.
