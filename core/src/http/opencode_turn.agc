@@ -33,6 +33,16 @@ struct Run
   ordinal: Int = 0
 end
 
+## A part of the message as the stream told it: a finished run of text or reasoning, or a call with what is known of
+## its end. `id` is the id that the message gives the call.
+struct Part
+  kind: String
+  text: String = ""
+  id: String = ""
+  tool: Optional[Protocol.ToolStarted] = none
+  done: Optional[Protocol.ToolFinished] = none
+end
+
 ## An assistant message in progress, from the first thing that is shown (`begun` tells whether its start went out).
 ## `run` is the part that is open; `blank_text` and `blank_thought` what a run of the kind has said so far when it is
 ## nothing but blanks, which is no part until the run says more (the read drops a round's blank text and thinking, and
@@ -53,6 +63,7 @@ struct Open
   calls: List[String] = []
   counts: Map[String, Int] = {}
   waiting: Map[String, List[String]] = {}
+  parts: List[Part] = []
   tokens: Optional[Protocol.Usage] = none
   output: Int = 0
   reasoning: Int = 0
@@ -127,7 +138,8 @@ def tool_started(place: Place, open: Open, started: Protocol.ToolStarted) -> Ste
     message_frame(place, current, "session.tool.progress", ",\"id\":#{id},\"metadata\":#{metadata}"),
   ]
 
-  settled = current.with(answered: false, calls: calls, counts: counts, waiting: waiting)
+  parts = current.parts.push(Part(kind: "tool", id: call, tool: some(started)))
+  settled = current.with(answered: false, calls: calls, counts: counts, waiting: waiting, parts: parts)
   Step(open: settled, frames: closed.frames + fed.frames + frames)
 end
 
@@ -141,8 +153,30 @@ def tool_finished(place: Place, open: Open, done: Protocol.ToolFinished) -> Step
     waiting = open.waiting.delete(done.call_id)
   end
 
-  Step(open: open.with(waiting: waiting), frames: [tool_end(place, open, ids[0], done)])
+  ended = open.with(waiting: waiting, parts: open.parts.map { |part| ended_part(part, ids[0], done) })
+  Step(open: ended, frames: [tool_end(place, open, ids[0], done)])
 end
+
+## The parts of the message as the app holds them now, in the order the stream told them: the run that is open
+## has the text so far, and a call that never ended in a message that is over is one that failed.
+def shown_parts(open: Open, over: Bool, created_ms: Int) -> List[String]
+  parts = open.parts
+  for run in option_list(open.run)
+    parts = parts.push(Part(kind: run.kind, text: run.pieces.join("")))
+  end
+
+  parts.map do |part|
+    case part.tool
+      some(started) ->
+        item = Protocol.Message(role: Protocol.Role.Assistant, text: "", tool: part.tool, done: part.done)
+        Translate.encode_tool_part(item, started, part.id, over, created_ms)
+      none -> Translate.text_part(part.kind, part.text)
+    end
+  end
+end
+
+## The `finish` of a message that a steered message ended.
+def finish_after(open: Open) -> String = finish_text(open, none)
 
 ## The usage of a model call: it counts toward the tokens and the cost of the message that is open.
 def counted(open: Open, usage: Protocol.Usage) -> Open
@@ -186,6 +220,13 @@ def close(
 end
 
 private
+
+# What the app is told of a call's end is its summary alone, so that is what the part keeps.
+def ended_part(part: Part, id: String, done: Protocol.ToolFinished) -> Part
+  return part if part.id != id or part.tool.none?
+
+  part.with(done: some(done.with(output: none, diff: none)))
+end
 
 def blank_of(open: Open, kind: String) -> String
   return open.blank_thought if kind == "reasoning"
@@ -251,7 +292,7 @@ def close_run(place: Place, open: Open) -> Step
         ",\"ordinal\":#{run.ordinal},\"text\":#{Wire.quoted(run.pieces.join(""))}",
       )
 
-      closed = open.with(run: none)
+      closed = open.with(run: none, parts: open.parts.push(Part(kind: run.kind, text: run.pieces.join(""))))
       if run.kind == "text"
         closed = closed.with(answered: true)
       end

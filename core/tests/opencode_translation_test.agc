@@ -224,6 +224,24 @@ def test_a_track_that_lost_events_keeps_only_its_turn() -> Result[Void]
   ok()
 end
 
+# What a read of the running turn holds is what the stream told: the message that a steered message ended is over
+# with its finish, the one that goes on has its text so far, and a track that lost events gives no message, though it
+# keeps the turn it was in. The messages that wait are listed with their text until the turn reads them.
+def test_the_view_of_a_running_turn_is_what_the_stream_told() -> Result[Void]
+  turn = [begun(["msg_a"]), said("one "), called("c1"), queued("msg_b"), done("c1"), delivered("msg_b"), said("two")]
+  driven = drive(Events.Track(), turn)
+  groups = Events.live_groups(driven.track, 1000)
+  try Test.eq(groups.map { |group| group.completed }, [true, false])
+  try Test.eq(groups.map { |group| group.finish_name }, [some("tool-calls"), none])
+  try Test.eq(groups.map { |group| group.parts.unwrap_or([]).size }, [2, 1])
+  try Test.eq(Events.waiting_texts(driven.track), [])
+  waiting = drive(Events.Track(), [begun(["msg_a"]), queued("msg_b")])
+  try Test.eq(Events.waiting_texts(waiting.track), [["msg_b", "text of msg_b"]])
+  try Test.eq(Events.live_groups(Events.lost(driven.track), 1000).size, 0)
+  try Test.eq(Events.lost(driven.track).turn, "t1")
+  ok()
+end
+
 # A turn that says only blanks shows no message when it ends as asked, and the message that a stop or a failure leaves
 # is there empty, as the read has it.
 def test_a_turn_that_says_only_blanks_has_no_message() -> Result[Void]

@@ -201,6 +201,12 @@ def encode_config_entries(entries: List[Types.ConfigEntry]) -> String
   "[#{encoded}]"
 end
 
+## A user message that waits for a turn to read it: an inbox item as `GET /api/session/ID/inbox` lists it.
+def encode_inbox_item(id: String, session: String, text: String, created_ms: Int) -> String
+  head = "{\"id\":#{quoted(id)},\"sessionID\":#{quoted(session)},\"time\":{\"created\":#{created_ms}}"
+  "#{head},\"type\":\"user\",\"payload\":{\"text\":#{quoted(text)}},\"delivery\":\"steer\"}"
+end
+
 private
 
 def opt_string_field(name: String, value: Optional[String]) -> String
