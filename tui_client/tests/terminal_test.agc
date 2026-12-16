@@ -447,8 +447,8 @@ def test_an_early_stop_names_the_turn() -> Result[Void] = within(80, 24, &early_
 def queued_with_stop(app: App.Model) -> App.Model
   accepted = Protocol.MessageAccepted(turn_id: "t9", message_id: some("t9.1"))
   opened = app.opened
-  reply = TUI.Cmd.Run(-> { App.Msg.Sent(opened, "hi", ok(accepted)) })
-  app.with(outbox: ["hi"], stop_wanted: true, effects: app.effects.push(reply))
+  reply = TUI.Cmd.Run(-> { App.Msg.Sent(opened, State.Outgoing(text: "hi"), ok(accepted)) })
+  app.with(outbox: [State.Outgoing(text: "hi")], stop_wanted: true, effects: app.effects.push(reply))
 end
 
 # Esc while a turn runs stops it by the id its `turn_started` gave.
@@ -476,8 +476,8 @@ end
 def own_turn_accepted(app: App.Model) -> App.Model
   accepted = Protocol.MessageAccepted(turn_id: "t3")
   opened = app.opened
-  reply = TUI.Cmd.Run(-> { App.Msg.Sent(opened, "hi there", ok(accepted)) })
-  app.with(outbox: ["hi there"], effects: app.effects.push(reply))
+  reply = TUI.Cmd.Run(-> { App.Msg.Sent(opened, State.Outgoing(text: "hi there"), ok(accepted)) })
+  app.with(outbox: [State.Outgoing(text: "hi there")], effects: app.effects.push(reply))
 end
 
 def own_stop(rig: Rig) -> Result[Void]

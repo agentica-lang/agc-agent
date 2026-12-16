@@ -30,6 +30,15 @@ struct Waiting
   source: Optional[String] = none
 end
 
+## A message on its way: its text, the images that go beside it, and, when it has some, the prompt and the pastes it was
+## made from, which come back if the server refuses it.
+struct Outgoing
+  text: String
+  images: List[Protocol.ImageInput] = []
+  draft: String = ""
+  pastes: List[Input.Paste] = []
+end
+
 struct Model
   ## The calls on the server (`Client.http_backend`; a test gives its own).
   backend: Client.Backend
@@ -71,7 +80,7 @@ struct Model
   resyncs: Int = 0
   ## The messages to send, in order, one at a time: the first is on its way. The stream waits in `held` until every
   ## reply came, so its events meet the state the replies give (the turn this client started, the message it queued).
-  outbox: List[String] = []
+  outbox: List[Outgoing] = []
   held: List[Client.Item] = []
   ## Messages for after the turn (Alt+Enter), sent together when it ends.
   follow_ups: List[String] = []
@@ -81,8 +90,8 @@ struct Model
   ## The prompts sent, oldest first, and the one Up shows (none: the prompt being typed).
   history: List[String] = []
   recall: Optional[Int] = none
-  ## The large pastes behind the tokens of the prompt, until it is sent.
-  pastes: List[String] = []
+  ## The large pastes and the images behind the tokens of the prompt, until it is sent.
+  pastes: List[Input.Paste] = []
   ## The files of the session's folder once read, the selected one of the `@` or `/` list, the first one it shows, and
   ## the word that Esc closed.
   files: Optional[List[String]] = none
@@ -210,6 +219,8 @@ struct Model
   clipboard: Protocol.ClipboardSetting
   clipboard_known: Bool = true
   run: Fn[List[String], Bytes, Result[String]]
+  ## Reads the image of the clipboard with a program (a test gives its own).
+  read_image: Fn[List[String], Result[Bytes]]
   ## The monotonic ms and the wall clock s of the message being handled.
   now: Int = 0
   clock_s: Int = 0
@@ -301,8 +312,10 @@ enum Msg
   Copied(String, Clipboard.Method, Result[String], String)
   ## The server was checked again before the stream of a generation is read again.
   Rechecked(Int, Result[Void])
-  ## The reply to a message sent: the `opened` count when it was sent, and the text.
-  Sent(Int, String, Result[Protocol.MessageAccepted])
+  ## The reply to a message sent: the `opened` count when it was sent, and the message.
+  Sent(Int, Outgoing, Result[Protocol.MessageAccepted])
+  ## The image that the clipboard program gave, ready to attach.
+  Imaged(Result[Protocol.ImageInput])
   ## The reply to a stop.
   Stopped(String, Result[Bool])
   ## The spinner moves on.
@@ -363,6 +376,7 @@ def seed(
     clipboard: Protocol.ClipboardSetting(),
     keys: Client.defaults(),
     run: &Clipboard.run,
+    read_image: &Clipboard.image,
     editor: editor_of(System.env("VISUAL").unwrap_or(""), System.env("EDITOR").unwrap_or("")),
     now: Time.monotonic_ms,
     clock_s: Time.now_ms / 1000,

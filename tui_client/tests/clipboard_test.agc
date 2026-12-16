@@ -228,3 +228,16 @@ def test_run_gives_the_text_to_a_real_program() -> Result[Void]
   _ = Path.remove(dir)
   Test.eq(missing.ok?, false)
 end
+
+# The image of the clipboard is what the program prints, as bytes: a failure, an empty output or an error text on the
+# error output of a program that ended well are no image.
+def test_image_reads_the_bytes_that_a_real_program_prints() -> Result[Void]
+  try Test.eq(
+    Clipboard.image(["sh", "-c", "printf 'a\\0b'; echo warning >&2"]),
+    ok("a".bytes + Bytes.from_list([0]).unwrap! + "b".bytes),
+  )
+
+  try Test.eq(Clipboard.image(["sh", "-c", "echo 'no image' >&2; exit 1"]), error("exit code 1"))
+  try Test.eq(Clipboard.image(["sh", "-c", "exit 0"]), error("nothing printed"))
+  Test.error?(Clipboard.image(["no-such-clipboard-tool"]))
+end

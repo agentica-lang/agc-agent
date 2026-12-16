@@ -46,6 +46,13 @@ struct Choice
   label: String
 end
 
+## What a token of the prompt stands for until the prompt is sent: a large paste, or an image (whose `text` is its token,
+## so that the text around it stays as it is).
+struct Paste
+  text: String
+  image: Optional[Protocol.ImageInput] = none
+end
+
 def large?(text: String) -> Bool = text.split("\n").size > PASTE_LINES or text.length > PASTE_CHARS
 
 ## The token of the `number`th large paste.
@@ -56,28 +63,50 @@ def token(number: Int, text: String) -> String
   "[paste ##{number} +#{lines} lines]"
 end
 
+## The token of the `number`th paste, an image.
+def image_token(number: Int) -> String = "[Image #{number}]"
+
+## The paste that the image `image` stands for as the `number`th.
+def image_paste(number: Int, image: Protocol.ImageInput) -> Paste
+  Paste(text: image_token(number), image: some(image))
+end
+
 ## `text` with the first copy of each token of `pastes` put back as the paste it stands for, in one pass over `text`:
 ## a token inside a paste stays as it is.
-def expanded(text: String, pastes: List[String]) -> String
-  found: List[List[Int]] = []
-  for i in 0...pastes.size
-    case text.index_of(token(i + 1, pastes[i]))
-      some(at) -> found = found.push([at, i])
-      none -> nil
-    end
-  end
-
+def expanded(text: String, pastes: List[Paste]) -> String
   out = ""
   from = 0
-  for pair in found.sort_by { |pair| pair[0] }
-    next if pair[0] < from
-
-    piece = token(pair[1] + 1, pastes[pair[1]])
-    out = out + text.slice(from, pair[0] - from) + pastes[pair[1]]
-    from = pair[0] + piece.length
+  for pair in located(text, pastes)
+    out = out + text.slice(from, pair[0] - from) + pastes[pair[1]].text
+    from = pair[0] + token_of(pair[1] + 1, pastes[pair[1]]).length
   end
 
   out + text.slice(from, text.length - from)
+end
+
+## `text` without the tokens of the images of `pastes`: they go beside the text, not in it.
+def without_images(text: String, pastes: List[Paste]) -> String
+  left = text
+  for i in 0...pastes.size
+    if pastes[i].image.some?
+      left = left.replace(image_token(i + 1), "")
+    end
+  end
+
+  left
+end
+
+## The images whose tokens `text` has, in the order of the tokens.
+def images(text: String, pastes: List[Paste]) -> List[Protocol.ImageInput]
+  located(text, pastes).select { |pair| pastes[pair[1]].image.some? }.map { |pair| pastes[pair[1]].image.unwrap! }
+end
+
+## The pastes of a prompt that goes to the editor and back: the images stay at their numbers, the large pastes are in the
+## text.
+def images_kept(pastes: List[Paste]) -> List[Paste]
+  return [] if not pastes.any? { |paste| paste.image.some? }
+
+  pastes.map { |paste| kept_paste(paste) }
 end
 
 ## The `@` word the cursor ends, when the `@` starts a word and no space follows it.
@@ -206,6 +235,41 @@ def rows(found: List[Choice], selected: Int, top: Int, width: Int, room: Int) ->
 end
 
 private
+
+# Where the first copy of the token of each of `pastes` is in `text`, and which paste it is, in the order of the text;
+# the token inside a paste's own text is not one.
+def located(text: String, pastes: List[Paste]) -> List[List[Int]]
+  found: List[List[Int]] = []
+  for i in 0...pastes.size
+    case text.index_of(token_of(i + 1, pastes[i]))
+      some(at) -> found = found.push([at, i])
+      none -> nil
+    end
+  end
+
+  kept: List[List[Int]] = []
+  from = 0
+  for pair in found.sort_by { |pair| pair[0] }
+    next if pair[0] < from
+
+    kept = kept.push(pair)
+    from = pair[0] + token_of(pair[1] + 1, pastes[pair[1]]).length
+  end
+
+  kept
+end
+
+def kept_paste(paste: Paste) -> Paste
+  return paste if paste.image.some?
+
+  Paste(text: "")
+end
+
+def token_of(number: Int, paste: Paste) -> String
+  return image_token(number) if paste.image.some?
+
+  token(number, paste.text)
+end
 
 def space?(c: String) -> Bool = c == " " or c == "\n" or c == "\t"
 

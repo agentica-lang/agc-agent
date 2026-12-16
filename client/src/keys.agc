@@ -164,7 +164,8 @@ private
 
 # The keys that fixed functions use: line editing, quit, the answers of an approval, the new line and the word moves.
 FIXED = [
-  "ctrl+c", "ctrl+d", "ctrl+j", "ctrl+a", "ctrl+e", "ctrl+w", "ctrl+u", "ctrl+k", "ctrl+y", "ctrl+n", "alt+b", "alt+f",
+  "ctrl+c", "ctrl+d", "ctrl+j", "ctrl+v", "ctrl+a", "ctrl+e", "ctrl+w", "ctrl+u", "ctrl+k", "ctrl+y", "ctrl+n",
+  "alt+b", "alt+f",
 ]
 
 # What a terminal sends for these keys: they cannot be told apart from the keys they equal.

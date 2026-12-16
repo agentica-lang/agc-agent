@@ -53,7 +53,13 @@ def closed(app: State.Model, result: Result[String]) -> State.Model
         prompt = prompt.slice(0, prompt.length - 1)
       end
 
-      done.with(prompt: prompt, cursor: prompt.length, goal_column: none, prefilled: false, pastes: [])
+      done.with(
+        prompt: prompt,
+        cursor: prompt.length,
+        goal_column: none,
+        prefilled: false,
+        pastes: Input.images_kept(app.pastes),
+      )
     error(e) -> State.noted(done, "error: the prompt was not edited: #{Client.printable(e.message)}")
   end
 end

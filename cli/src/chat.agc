@@ -93,6 +93,8 @@ struct Chat
   ## A `!` command of this client runs.
   shell: Bool = false
   stopping: Bool = false
+  ## The folder of the session, from which `@path` reads an image.
+  cwd: String = "."
   ## Who sent each queued message that named a wake, by its message id, so its delivery names who answered.
   sources: Map[String, String] = {}
   pending: List[Protocol.ApprovalRequested] = []
@@ -246,6 +248,7 @@ def attach(chat: Chat, session: Protocol.Session, skip_replay: Bool) -> Chat
   from = Client.replay_from(session, skip_replay)
 
   fresh = shown.with(
+    cwd: session.cwd,
     known: session.history.size,
     used: shown.used or not session.history.empty?,
     turn: running,
@@ -414,7 +417,8 @@ end
 # A line sent while a turn runs is queued: the turn reads it before its next model call. A one-shot run that cannot
 # send its task fails.
 def send(chat: Chat, text: String) -> Result[Step]
-  case Client.send_message(chat.server, chat.id, text)
+  images = Client.image_mentions(text, chat.cwd)
+  case Client.send_message(chat.server, chat.id, text, images: images)
     ok(accepted) -> ok(Step(chat: chat.with(turn: true, yolo: Yolo.accepted(chat.yolo, accepted))))
     error(e) if e.kind == Protocol.KIND_SESSION_BUSY and chat.once ->
       ok(Step(chat: note(failed(chat, e.kind, e.message), "[error] #{e.message}"), exit: some(EXIT_FAILED)))
@@ -785,7 +789,8 @@ end
 
 # Sends the task and leaves the turn to the server: queued into the running one (`message_id`), or a new one.
 def detach(chat: Chat, text: String) -> Result[Int]
-  case Client.send_message(chat.server, chat.id, text, detach: true)
+  images = Client.image_mentions(text, chat.cwd)
+  case Client.send_message(chat.server, chat.id, text, detach: true, images: images)
     ok(accepted) ->
       _ = note(chat, accepted_note(accepted))
       if chat.options.json
