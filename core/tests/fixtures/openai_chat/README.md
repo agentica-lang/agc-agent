@@ -6,7 +6,7 @@ The fake LLM of the server tests streams these, in the order a test gives.
   same as `llm/tests/fixtures/openai_chat/text.sse`): a short answer.
 - The others are written by hand in the same shape: one tool call whose
   arguments come in two pieces, `finish_reason: "tool_calls"`, then the usage.
-  `write_file.sse` writes `hello.txt`, `bash.sse` runs `cat hello.txt | tee
+  `write_file.sse` writes `hello.txt`, `write_git.sse` writes `.git/x.txt`, `bash.sse` runs `cat hello.txt | tee
   copy.txt`, `bash_echo.sse` runs `echo other | tee other.txt`,
   `bash_read.sse` runs `cat hello.txt`,
   `slow_bash.sse` writes its pid to `pid.txt` and sleeps 30 s, `read_file.sse`

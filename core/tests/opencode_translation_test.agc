@@ -1,6 +1,7 @@
 import Protocol from "pkg/protocol/protocol"
 import Extensions from "../src/config/registry"
 import Events from "../src/http/opencode_events"
+import Translate from "../src/http/opencode_sessions"
 import Turn from "../src/http/opencode_turn"
 import Wire from "../src/http/opencode_wire"
 
@@ -318,5 +319,62 @@ def test_blank_reasoning_between_text_leads_no_later_reasoning() -> Result[Void]
 
   led = drive(Events.Track(), [begun(["msg_a"]), thought(" \n"), thought(" kept")])
   try Test.eq(of_type(led, "session.reasoning.delta").map { |frame| text_in(frame, "delta") }, [" \n kept"])
+  ok()
+end
+
+def asks(
+  id: String,
+  tool: String,
+  preview: String,
+  prefix: Optional[String] = none,
+  child: Optional[String] = none,
+) -> Protocol.Event
+  Protocol.Event.ApprovalRequested(
+    Protocol.ApprovalRequested(
+      approval_id: id,
+      call_id: "c#{id}",
+      tool: tool,
+      preview: preview,
+      detail: "what it writes",
+      prefix: prefix,
+      session: child,
+    ),
+  )
+end
+
+def strings(json: JSON.Value) -> List[String]
+  items: List[JSON.Value] = JSON.list(json).unwrap_or([])
+  items.map { |one| JSON.string(one).unwrap_or("") }
+end
+
+def answered(id: String, decision: Protocol.Decision) -> Protocol.Event
+  Protocol.Event.ApprovalResolved(
+    Protocol.ApprovalResolved(approval_id: id, decision: decision, source: Protocol.ApprovalSource.Client),
+  )
+end
+
+# What the app is told of an approval: the whole command or path, the tool and what it would write; `save` says what
+# `always` covers and is left out for a call that always asks; a child's request shows in the parent's session, named;
+# the answer is told however it came, and a request that the turn ends with is told refused.
+def test_an_approval_is_told_as_a_permission_request() -> Result[Void]
+  first = asks("a1", "bash", "ls -l | wc -l", prefix: some("ls *, wc *"))
+  turn = [begun(["msg_a"]), first, answered("a1", Protocol.Decision.Deny)]
+  child = asks("s9-child:a1", "bash", "rm x", child: some("s9-child"))
+  driven = drive(Events.Track(), turn + [asks("a2", "write_file", ".git/config"), child])
+  asked = of_type(driven, "permission.asked")
+  ids = asked.map { |frame| text_in(frame, "id") }
+  try Test.eq(ids.map { |id| id.slice(0, id.length - 13) }, ["per_a1", "per_a2", "per_s9-child~a1"])
+  try Test.eq(strings(key_of(asked[0], "resources")), ["ls -l | wc -l"])
+  try Test.eq(strings(key_of(asked[0], "save")), ["ls *", "wc *"])
+  try Test.eq(text_in(asked[0], "action"), "bash")
+  try Test.eq(JSON.get(key_of(asked[0], "metadata"), "input").ok?, true)
+  try Test.eq(JSON.get(data_of(asked[1]), "save").ok?, false)
+  try Test.eq(text_in(asked[2], "message"), "Asked by the subagent s9-child")
+  try Test.eq(text_in(asked[2], "sessionID"), Translate.session_id("s1-a"))
+  try Test.eq(of_type(driven, "permission.replied").map { |frame| text_in(frame, "reply") }, ["reject"])
+  ended = drive(driven.track, [answered("a2", Protocol.Decision.AllowSession), stopped(Protocol.StopReason.EndTurn)])
+  try Test.eq(of_type(ended, "permission.replied").map { |frame| text_in(frame, "reply") }, ["always", "reject"])
+  try Test.eq(of_type(ended, "permission.replied").map { |frame| text_in(frame, "requestID") }, [ids[1], ids[2]])
+
   ok()
 end
