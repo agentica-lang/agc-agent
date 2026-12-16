@@ -448,6 +448,34 @@ def test_sessions_round_trip_idle_and_mid_turn() -> Result[Void]
   ok()
 end
 
+# A message of images alone is allowed; an image sent with no data, or a name with a control character, is refused;
+# the replies carry the type and the size of an image, never its bytes.
+def test_images_round_trip_and_are_checked() -> Result[Void]
+  sent = try decode_fixture("send_message_images", &Protocol.decode_send_message, &Protocol.encode_send_message)
+  images = [Protocol.ImageInput(data: "aGk=", name: some("a.png")), Protocol.ImageInput(data: "aGk=")]
+  try Test.eq(sent, Protocol.SendMessage(text: "", images: some(images)))
+  try Test.eq(error_kind(Protocol.decode_send_message("{\"text\": \"\", \"images\": []}")), "protocol.invalid")
+  empty = "{\"text\": \"x\", \"images\": [{\"data\": \"\"}]}"
+  try Test.eq(error_kind(Protocol.decode_send_message(empty)), "protocol.invalid")
+  named = "{\"text\": \"x\", \"images\": [{\"data\": \"aGk=\", \"name\": \"a\\u001b[2Jb\"}]}"
+  try Test.eq(error_kind(Protocol.decode_send_message(named)), "protocol.invalid")
+  try Test.eq(
+    error_kind(Protocol.decode_send_message("{\"text\": \"x\", \"images\": [{\"type\": \"x\"}]}")),
+    "protocol.invalid",
+  )
+
+  info = Protocol.ImageInfo(media_type: "image/png", size: 68, name: some("a.png"))
+  history = (
+    "[{\"role\": \"user\", \"text\": \"look\", \"images\": [{\"media_type\": \"image/png\", \"size\": 68, \"name\": \"a.png\"}]}]"
+  )
+
+  session = try Protocol.decode_session(session_json(0, history))
+  try Test.eq(session.history[0].images, [info])
+  try Test.eq(Protocol.decode_session(Protocol.encode_session(session)), ok(session))
+  plain = session_json(0, "[{\"role\": \"user\", \"text\": \"look\"}]")
+  Test.eq((try Protocol.decode_session(plain)).history[0].images, [])
+end
+
 def test_invalid_input_is_a_typed_error() -> Result[Void]
   try Test.eq(error_kind(Protocol.decode_event("text_delta", "{}")), "protocol.invalid")
   try Test.eq(error_kind(Protocol.decode_event("usage", "{\"input\": \"1\"}")), "protocol.invalid")

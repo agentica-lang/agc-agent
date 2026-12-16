@@ -1,6 +1,7 @@
 ## The bodies the server answers with.
 
 import Events from "events"
+import Images from "images"
 import Kinds from "kinds"
 import Wire from "wire"
 
@@ -313,6 +314,8 @@ struct Message
   ## comes after its tool calls, still holds that text; a client that draws the history in its place shows it here and
   ## drops it from the answer.
   lead: Optional[String] = none
+  ## The images of a user message, in order, after its text.
+  images: List[Images.ImageInfo] = []
 end
 
 ## The answer of `GET /v1/sessions/ID`. Subscribe with `Last-Event-ID` set to `last_event_id` to miss and repeat no
@@ -685,6 +688,7 @@ struct MessageWire
   turn_id: JSON.Field[String]
   max_tokens: JSON.Field[Int]
   lead: JSON.Field[String]
+  images: JSON.Field[List[Images.ImageInfo]]
 end
 
 struct SessionWire
@@ -751,6 +755,7 @@ def message_wire(m: Message) -> MessageWire
     turn_id: Wire.field(m.stop.map { |f| f.turn_id }),
     max_tokens: Wire.field(m.stop.map { |f| f.max_tokens }.unwrap_or(none)),
     lead: Wire.field(m.lead),
+    images: Images.listed(m.images),
   )
 end
 
@@ -776,6 +781,7 @@ def message_of_wire(wire: MessageWire) -> Result[Message]
         )
       },
       lead: Wire.optional(wire.lead),
+      images: Wire.optional(wire.images).unwrap_or([]),
     ),
   )
 end

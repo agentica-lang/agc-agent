@@ -2,6 +2,7 @@
 ## and events do not (see `Wire`).
 
 import Regex from "std/regex"
+import Images from "images"
 import Kinds from "kinds"
 import Text from "text"
 import Wire from "wire"
@@ -61,12 +62,16 @@ end
 
 ## `POST /v1/sessions/ID/messages`.
 struct SendMessage
+  ## Empty only when `images` has some.
   text: String
   ## The id of the message, see `valid_message_id?`. The session keeps it; the same id again starts no turn.
   id: Optional[String] = none
   ## Detached work (`finn -p --detach`): no client reads its turn, so the disconnect grace leaves that turn and the
   ## subagents it reaches alone. Left out, the message is never detached work, whoever is attached.
   detach: Optional[Bool] = none
+  ## Images beside the text, in order, after it for the model: the session's model must take images (`image.unsupported`
+  ## otherwise), and each is checked by its first bytes and the server's limits (`image.invalid`, `image.too_large`).
+  images: Optional[List[Images.ImageInput]] = none
 end
 
 ## `POST /v1/sessions/ID/approvals/AID`.
@@ -208,11 +213,32 @@ def decode_new_session(text: String) -> Result[NewSession]
   ok(body)
 end
 
-def encode_send_message(body: SendMessage) -> String = JSON.encode(body)
+# Without images the body has no `images` key, so a server from before them still takes the message.
+def encode_send_message(body: SendMessage) -> String
+  encoded = JSON.encode(body)
+  return encoded if body.images.some?
+
+  case JSON.node(JSON.parse(encoded).unwrap_or(JSON.null()))
+    JSON.Node.Object(fields) -> JSON.encode(JSON.object(fields.delete("images")))
+    _ -> encoded
+  end
+end
 
 def decode_send_message(text: String) -> Result[SendMessage]
   body = try Wire.decode_strict(text, SendMessage.codec)
-  try Wire.non_empty("text", body.text)
+  if body.images.unwrap_or([]).empty?
+    try Wire.non_empty("text", body.text)
+  end
+
+  for image in body.images.unwrap_or([])
+    try Wire.non_empty("image data", image.data)
+    for given in Wire.option_list(image.name)
+      for why in Wire.option_list(title_problem(given))
+        return error("image #{why.replace("title", "name")}", kind: Kinds.KIND_INVALID)
+      end
+    end
+  end
+
   for id in Wire.option_list(body.id)
     if not valid_message_id?(id)
       return error("id is not a message id: letters, digits, _ and -, up to 128", kind: Kinds.KIND_INVALID)
@@ -313,6 +339,7 @@ def shape() -> List[String]
   records = [
     Wire.record("NewSession", NewSession.members),
     Wire.record("SendMessage", SendMessage.members),
+    Wire.record("ImageInput", Images.ImageInput.members),
     Wire.record("Approve", Approve.members),
     Wire.record("UpdateSession", UpdateSession.members),
     Wire.record("Compacted", Compacted.members),
