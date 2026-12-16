@@ -433,22 +433,30 @@ def in_flight(hub: Optional[Hub.Hub], session: String) -> Optional[Events.Track]
 end
 
 # The messages of the history, and those that the stream has told of the turn that runs, each after the user message
-# it answers. The history holds none of that turn's calls or text until it is over, so what stands in its place is
-# dropped; a track of another turn (the hub lost events, or the turn ended since) adds nothing.
+# it answers. The hub's frames leave their queues first, then the view and then the history are taken, so the view is
+# never older than the frames that the client has had; a turn that ended meanwhile, or another one, adds nothing. The
+# history holds none of that turn's calls or text until it is over, so what stands in its place is dropped.
 def groups_with_turn(
   sessions: Sessions.Sessions,
   hub: Optional[Hub.Hub],
   snapshot: Protocol.Session,
 ) -> List[Translate.MessageGroup]
-  groups = Translate.groups_of(snapshot.history, 0, snapshot.turn_id.some?)
-  case in_flight(hub, snapshot.id)
-    some(track) if snapshot.turn_id == some(track.turn) ->
-      for events in option_list(hub)
-        _ = Hub.flushed(events, FLUSH_MS)
-      end
+  for events in option_list(hub)
+    _ = Hub.flushed(events, FLUSH_MS)
+  end
 
-      live = Events.live_groups(track, updated_s_of(sessions, snapshot.id) * 1000)
-      placed(groups.select { |group| not own_answer?(group, track) }, live, track)
+  track = in_flight(hub, snapshot.id)
+  fresh = snapshot
+  case Sessions.snapshot(sessions, snapshot.id)
+    ok(now) -> fresh = now
+    error(_) -> nil
+  end
+
+  groups = Translate.groups_of(fresh.history, 0, fresh.turn_id.some?)
+  case track
+    some(live) if fresh.turn_id == some(live.turn) ->
+      shown = Events.live_groups(live, updated_s_of(sessions, snapshot.id) * 1000)
+      placed(groups.select { |group| not own_answer?(group, live) }, shown, live)
     _ -> groups
   end
 end

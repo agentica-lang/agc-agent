@@ -70,7 +70,9 @@ def live_groups(track: Track, created_ms: Int) -> List[Translate.MessageGroup]
   end
 
   for open in option_list(track.open)
-    groups = groups.push(live_group(open, false, created_ms))
+    if open.begun
+      groups = groups.push(live_group(open, false, created_ms))
+    end
   end
 
   groups
@@ -266,7 +268,7 @@ def closed(track: Track, place: Turn.Place, reason: Optional[Protocol.StopReason
 
   sealed = track.sealed
   if reason.none?
-    sealed = sealed.push(open)
+    sealed = sealed.push(Turn.settled(place, open))
   end
 
   Stepped(

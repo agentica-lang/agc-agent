@@ -175,6 +175,9 @@ def shown_parts(open: Open, over: Bool, created_ms: Int) -> List[String]
   end
 end
 
+## The message as `close` leaves it: its open run is a part of it, and nothing of it is open.
+def settled(place: Place, open: Open) -> Open = close_run(place, open.with(blank_text: "", blank_thought: "")).open
+
 ## The `finish` of a message that a steered message ended.
 def finish_after(open: Open) -> String = finish_text(open, none)
 

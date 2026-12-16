@@ -82,9 +82,13 @@ def open(hub: Hub, types: List[String]) -> Result[Channel[Bytes]]
   id = OpenSSL.Random.hex(8)
   queue: Channel[Bytes] = Channel.new(hub.options.queue)
   out: Channel[Bytes] = Channel.new(OUT_PIECES)
-  _ = queue.send(connected(), 0)
+  if queue.send(connected(), 0).ok?
+    _ = hub.counts.add("#{QUEUED}#{id}", 1)
+  end
+
   if not hub.joins.send(Join.Arrive(id, types, queue), 0).ok?
     _ = hub.counts.add(OPEN, -1)
+    ATS.delete(hub.counts, "#{QUEUED}#{id}")
     return error("the server is stopping", kind: KIND_STOPPING) if stopped?(hub)
 
     return error("the event hub is busy, try again", kind: KIND_BUSY)
@@ -115,9 +119,9 @@ def view(hub: Hub, session: String) -> Optional[Events.Track]
 end
 
 ## Waits, for at most `wait_ms`, until every frame that the hub gave to the connections has left their queues for the
-## sockets' channels. A read that takes the view first and waits after it has its answer sent behind the frames that
-## the view already holds, so a client that reads the stream and the answer in order gets no frame of the view twice.
-## A client that does not read keeps its frames queued, so the wait gives up and the answer goes without it.
+## sockets' channels. A read that waits first and takes the view after has its answer sent behind the frames that the
+## view holds, so a client that reads the stream and the answer in order gets no frame of the view twice. A client that
+## does not read keeps its frames queued, so the wait gives up and the answer goes without it.
 def flushed(hub: Hub, wait_ms: Int) -> Bool
   deadline = Time.monotonic_ms + wait_ms
   while Time.monotonic_ms < deadline

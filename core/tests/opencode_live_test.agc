@@ -1,5 +1,6 @@
 import HTTP from "std/http"
 import Exchange from "../src/providers/exchange"
+import Fake from "support/fake_llm"
 import Hub from "../src/http/opencode_hub"
 import H from "support/harness"
 import Model from "support/app_model"
@@ -791,6 +792,69 @@ def test_a_read_with_no_hub_gives_the_history() -> Result[Void]
     _ = try api(h, "POST", "/api/session/ses_live1/interrupt", "")
     H.release(h)
     left(first.feed)
+    ok()
+  end
+end
+
+# The bytes of a stream that have come, read without waiting for more.
+def arrived(feed: Feed) -> Result[Read]
+  buffer = feed.buffer
+  more = true
+  while more
+    case feed.stream.body.recv(0)
+      ok(bytes) -> buffer = "#{buffer}#{try String.from_bytes(bytes)}"
+      error(_) -> more = false
+    end
+  end
+
+  events: List[JSON.Value] = []
+  while buffer.include?("\n\n")
+    cut = buffer.index_of("\n\n").unwrap_or(0)
+    frame = buffer.slice(0, cut)
+    buffer = buffer.slice(cut + 2, buffer.length - cut - 2)
+    if frame.start_with?("data: ")
+      events = events.push(try JSON.parse(frame.slice(6, frame.length - 6)))
+    end
+  end
+
+  ok(Read(feed: feed.with(buffer: buffer), events: events))
+end
+
+def release_in(h: H.Harness, ms: Int) -> Void
+  Task.sleep(ms)
+  H.release(h)
+end
+
+# The frames that the turn tells while a read waits for the queues are in its answer: the read takes the view and the
+# history after the wait, not before it. A connection that does not read (a count the hub keeps for it) holds the wait
+# for all of FLUSH_MS and the model goes on in the middle of it. What the client ends with is what a read after the
+# turn gives, whatever it had before the answer.
+def test_frames_that_go_out_while_a_read_waits_are_in_its_answer() -> Result[Void]
+  H.using(setup_of(["live_tool.sse", "live_done.sse@hold"])) do |h|
+    hub = h.server.hub.unwrap!
+    _ = try made(h, "ses_live1")
+    feed = try opened(h)
+    _ = try prompt(h, "ses_live1", "msg_live1", "Go")
+    first = try read_until(feed, ["session.tool.progress"])
+    _ = try Fake.next_request(h.fake)
+    _ = try Fake.next_request(h.fake)
+    watcher = try opened(h)
+    _ = try read_until(watcher, ["server.connected"])
+    _ = hub.counts.add("queued:stuck", 1)
+    _ = Task.spawn(-> { release_in(h, 15) })
+    answer = try messages(h, "ses_live1")
+    before = try arrived(watcher)
+    ATS.delete(hub.counts, "queued:stuck")
+    rest = try read_until(first.feed, ENDS)
+    ended = Read(feed: before.feed, events: [])
+    if not types_of(before.events).any? { |type| ENDS.include?(type) }
+      ended = try read_until(before.feed, ENDS)
+    end
+
+    client = fold(Model.read(answer), ended.events)
+    try same_as_read(h, "ses_live1", client)
+    left(rest.feed)
+    left(ended.feed)
     ok()
   end
 end

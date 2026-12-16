@@ -242,6 +242,18 @@ def test_the_view_of_a_running_turn_is_what_the_stream_told() -> Result[Void]
   ok()
 end
 
+# The message that a steered message ended is as the stream ended it: one that ends in text is `stop`, though its text
+# was open when the next message came; and a first piece of only blanks opens no message of the view.
+def test_the_view_of_a_steered_turn_has_the_finish_the_stream_told() -> Result[Void]
+  turn = [begun(["msg_a"]), called("c1"), done("c1"), said("after the call "), queued("msg_b"), delivered("msg_b")]
+  driven = drive(Events.Track(), turn + [thought("next")])
+  try Test.eq(of_type(driven, "session.step.ended").map { |frame| text_in(frame, "finish") }, ["stop"])
+  try Test.eq(Events.live_groups(driven.track, 1000).map { |group| group.finish_name }, [some("stop"), none])
+  blank = drive(Events.Track(), [begun(["msg_a"]), said("\n"), thought(" ")])
+  try Test.eq(Events.live_groups(blank.track, 1000).size, 0)
+  ok()
+end
+
 # A turn that says only blanks shows no message when it ends as asked, and the message that a stop or a failure leaves
 # is there empty, as the read has it.
 def test_a_turn_that_says_only_blanks_has_no_message() -> Result[Void]
