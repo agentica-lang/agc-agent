@@ -113,8 +113,9 @@ A package is added by the phase that needs it, never as an empty folder.
 - `make smoke-monty`: the `monty` tests on the real worker (the pinned wheel
   from PyPI into `.tools/cache`, or `MONTY_BIN`). Record the fixtures again
   with `MONTY_RECORD=path/to/monty` set for `make unit`.
-- `make live-fireworks`: one real call to Fireworks (`FIREWORKS_API_KEY`,
-  `FIREWORKS_MODEL`); it skips without the key. It costs money: only with the
+- `make live-fireworks`: four small calls to Fireworks (text and an image, on
+  both OpenAI APIs; `FIREWORKS_API_KEY`, `FIREWORKS_MODEL`, a model that takes
+  images); it skips without the key. It costs money: only with the
   owner's yes, never in CI.
 - `make smoke-anthropic`: five calls to `claude-haiku-5-5` (text, a tool
   round, a cache read, the colour of an image) with `ANTHROPIC_API_KEY`, else `ANTHROPIC_AUTH_TOKEN`,
