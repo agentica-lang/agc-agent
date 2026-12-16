@@ -374,6 +374,7 @@ def block_kind(block: LLM.Block) -> String
     LLM.Block.ToolUse(call) ->
       "tool_use #{call.id} #{call.name} #{call.input_error.some?} #{call.kind == LLM.ToolKind.Custom}"
     LLM.Block.ToolResult(output) -> "tool_result #{output.tool_use_id} #{output.content} #{output.is_error}"
+    LLM.Block.Image(part) -> "image #{part.media_type}"
   end
 end
 

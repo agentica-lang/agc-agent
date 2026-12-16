@@ -193,7 +193,8 @@ def turn_started(before: Track, started: Protocol.TurnStarted, oc_id: String, ro
 
   frames: List[Turn.Frame] = []
   for at in (0...started.messages.size).to_a
-    waits = waiting_frames(moved, oc_id, root, ids[at], started.messages[at].text)
+    item = started.messages[at]
+    waits = waiting_frames(moved, oc_id, root, ids[at], Protocol.shown_text(item.text, item.images))
     moved = waits.track
     frames = frames + waits.frames
   end
@@ -295,9 +296,9 @@ def queued_step(track: Track, queued: Protocol.MessageQueued, oc_id: String, roo
   for own in option_list(queued.id)
     id = Translate.app_message_id(own)
     if not track.told.include?(id)
-      frames = [enqueued_frame(oc_id, root, id, queued.text)]
-      kept = track.with(told: track.told.push(id), waits: track.waits.put(id, queued.text))
-      return Stepped(track: kept, frames: frames)
+      shown = Protocol.shown_text(queued.text, queued.images)
+      kept = track.with(told: track.told.push(id), waits: track.waits.put(id, shown))
+      return Stepped(track: kept, frames: [enqueued_frame(oc_id, root, id, shown)])
     end
   end
 
@@ -311,7 +312,8 @@ def delivered_step(track: Track, place: Turn.Place, delivered: Protocol.MessageD
   moved = ended.track
   for own in option_list(delivered.id)
     id = Translate.app_message_id(own)
-    read = user_frames(moved, place.session, place.directory, id, delivered.text)
+    said = Protocol.shown_text(delivered.text, delivered.images)
+    read = user_frames(moved, place.session, place.directory, id, said)
     moved = read.track.with(anchor: some(id))
     frames = frames + read.frames
   end

@@ -219,21 +219,45 @@ def messages(request: Types.Request) -> List[JSON.Value]
   out
 end
 
-# Each tool result is a message of its own, before the text of the same user message.
+# Each tool result is a message of its own, before the text of the same user message. With an image, the content is the
+# list of parts in the order of the blocks; without one, the texts joined.
 def user_messages(blocks: List[Types.Block]) -> List[JSON.Value]
   out: List[JSON.Value] = []
   texts: List[String] = []
+  parts: List[JSON.Value] = []
   for block in blocks
     case block
       Types.Block.ToolResult(result) -> out = out.push(tool_message(result))
-      Types.Block.Text(part) -> texts = texts.push(part.text)
+      Types.Block.Text(part) ->
+        texts = texts.push(part.text)
+        if not part.text.empty?
+          parts = parts.push(JSON.object({"type": JSON.from("text"), "text": JSON.from(part.text)}))
+        end
+
+      Types.Block.Image(image) -> parts = parts.push(image_part(image))
       _ -> nil
     end
+  end
+
+  if blocks.any? { |b| image?(b) }
+    return out.push(JSON.object({"role": JSON.from("user"), "content": JSON.array(parts)}))
   end
 
   return out if texts.empty?
 
   out.push(role_text("user", texts.join("\n")))
+end
+
+def image?(block: Types.Block) -> Bool
+  case block
+    Types.Block.Image(_) -> true
+    _ -> false
+  end
+end
+
+def image_part(image: Types.ImagePart) -> JSON.Value
+  url = JSON.object({"url": JSON.from("data:#{image.media_type};base64,#{image.data}")})
+  JSON.object({"type": JSON.from("image_url"), "image_url": url})
 end
 
 def tool_message(result: Types.ToolOutput) -> JSON.Value

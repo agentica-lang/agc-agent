@@ -136,6 +136,7 @@ The `providers` list of your config file (`~/.config/finn/config.json`) adds an 
 - `api` is `openai` (chat completions, the default) or `openai_responses`.
 - With `key_env`, the provider is offered only when that variable is set or a login stored its key. Without it, the provider needs no key.
 - `models` are the names a client offers in `/model`.
+- `image_models` are the models that take images, as the catalog may not say so for a model of yours ([Sessions](sessions.md#images)).
 
 An entry that replaces a preset keeps what the preset sets besides the URL, the key variable and the models: the default model and the headers of `opencode-go`, that `opencode-go` serves each model with its own API, and where a login checks a key.
 

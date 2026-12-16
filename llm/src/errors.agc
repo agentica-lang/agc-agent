@@ -2,8 +2,11 @@
 ## failed before anything of its answer reached the client.
 
 import HTTP from "std/http"
+import Regex from "std/regex"
 
 MAX_MESSAGE_CHARS = 500
+# What a provider may echo of an image (a `data:` URL, or its base64): never in a message.
+LONG_BASE64 = /(data:[A-Za-z0-9.+\/-]*;base64,)?[A-Za-z0-9+\/=]{100,}/
 KIND_REQUEST_TOO_LARGE = "llm.request_too_large"
 KIND_CONTEXT_OVERFLOW = "llm.context_overflow"
 KIND_INVALID_REQUEST = "llm.invalid_request"
@@ -159,10 +162,14 @@ end
 # `{"error": {"message": ...}}` or `{"error": "..."}`, else the body itself, cut short.
 def api_message(body: Bytes) -> String
   text = String.from_bytes(body).unwrap_or("").strip
+  message = text
   case error_text(text)
-    ok(message) -> message
-    error(_) -> text.slice(0, [text.length, MAX_MESSAGE_CHARS].min.unwrap!)
+    ok(parsed) -> message = parsed
+    error(_) -> nil
   end
+
+  shown = Regex.replace(message, LONG_BASE64, "...").unwrap_or(message)
+  shown.slice(0, [shown.length, MAX_MESSAGE_CHARS].min.unwrap!)
 end
 
 def error_text(text: String) -> Result[String]

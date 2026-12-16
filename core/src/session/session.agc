@@ -11,6 +11,7 @@ import Protocol from "pkg/protocol/protocol"
 import Agent from "../agent/agent"
 import Approval from "../approval/approval"
 import Catalog from "../providers/catalog"
+import Images from "../providers/images"
 import Config from "../config/config"
 import Agents from "../ext/agents"
 import Commands from "../ext/commands"
@@ -452,12 +453,16 @@ def send(
   text: String,
   detached: Bool = false,
   message_id: Optional[String] = none,
+  images: List[Protocol.ImageInput] = [],
 ) -> Result[Protocol.MessageAccepted]
   for given in option_list(message_id)
     return error("not a message id: #{given}", kind: Protocol.KIND_INVALID) if not Protocol.valid_message_id?(given)
   end
 
-  SessionActor.send(try find(sessions, id), text, detached, message_id)
+  options = Config.applied(sessions.options)
+  attached = try Images.read(options.image_limits.unwrap_or(Images.Limits()), images)
+
+  SessionActor.send(try find(sessions, id), text, detached, message_id, attached)
 end
 
 def update(sessions: Sessions, id: String, change: Protocol.UpdateSession) -> Result[Void]
@@ -1474,6 +1479,7 @@ def entry(
     take_ms: options.take_ms,
     max_rounds: options.max_rounds.unwrap_or(Agent.MAX_ROUNDS),
     catalog_wait_ms: options.catalog_wait_ms,
+    image_limits: options.image_limits,
     approver: opened.approver,
     registry: options.registry.map { |served| served.registry },
     observers: options.observers,
@@ -1624,6 +1630,7 @@ def endpoint_of(options: Config.Options, provider: String, api: String) -> Resul
       api_key: if_local(model_api, options.api_key),
       compact_model: compact,
       catalog_provider: catalog_of(options, found),
+      image_models: found.images + options.image_models,
     ),
   )
 end

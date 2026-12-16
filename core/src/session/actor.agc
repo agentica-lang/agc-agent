@@ -17,6 +17,7 @@ import LLM from "pkg/llm/llm"
 import Protocol from "pkg/protocol/protocol"
 import Agent from "../agent/agent"
 import Compaction from "../agent/compaction"
+import Images from "../providers/images"
 import Extensions from "../config/registry"
 import Branch from "branch"
 import Export from "export"
@@ -97,9 +98,10 @@ def send(
   text: String,
   detached: Bool = false,
   id: Optional[String] = none,
+  images: List[Images.Attached] = [],
 ) -> Result[Protocol.MessageAccepted]
   sent: Result[Result[Protocol.MessageAccepted]] = Actor.call(address, Session.CALL_MS) do |reply|
-    Session.Msg.Send(text, detached, id, reply)
+    Session.Msg.Send(text, images, detached, id, reply)
   end
 
   ok(try try sent)
@@ -203,6 +205,7 @@ def switched(setup: Session.Setup, endpoint: Session.Endpoint) -> Session.Setup
     api_key: endpoint.api_key,
     compact_model: endpoint.compact_model,
     catalog_provider: endpoint.catalog_provider,
+    image_models: endpoint.image_models,
   )
 end
 
@@ -364,8 +367,8 @@ def handle(state: Session.State, msg: Session.Msg) -> Actor.Step[Session.State]
       Actor.reply(reply, Session.Load(running: running, asking: running and not state.pending.empty?))
       Actor.continue(state)
     Session.Msg.Subscribe(last, reply) -> Actor.continue(Stream.attach(state, last, reply))
-    Session.Msg.Send(text, detached, id, reply) ->
-      Actor.continue(Turn.start_turn(state, text, some(reply), detached: detached, user_id: id))
+    Session.Msg.Send(text, images, detached, id, reply) ->
+      Actor.continue(Turn.start_turn(state, text, some(reply), detached: detached, user_id: id, images: images))
     Session.Msg.Steer(_, expected, reply) if state.turn.map { |turn| turn.id } != some(expected) ->
       Actor.reply(reply, ok(Protocol.MessageAccepted(turn_id: "")))
       Actor.continue(state)
@@ -1030,27 +1033,8 @@ def end_cut_turn(state: Session.State, cut: Cut, messages: Int, folded: Optional
   history = out.history.take(messages)
   texts = case folded
     some(f) -> f.texts + Turn.answer_texts(history.drop(f.at))
-    none -> Turn.answer_texts(history.drop(turn_message(history) + 1))
+    none -> Turn.answer_texts(history.drop(Images.last_task(history) + 1))
   end
 
   Turn.ended(out, cut.turn_id, texts, Protocol.StopReason.Cancelled)
-end
-
-# Where the last turn began: its user message is the last one with text (tool results have none).
-def turn_message(history: List[LLM.Message]) -> Int
-  at = history.size
-  for i in 0...history.size
-    if history[i].role == LLM.Role.User and history[i].content.any? { |b| text_block?(b) }
-      at = i
-    end
-  end
-
-  at
-end
-
-def text_block?(block: LLM.Block) -> Bool
-  case block
-    LLM.Block.Text(_) -> true
-    _ -> false
-  end
 end

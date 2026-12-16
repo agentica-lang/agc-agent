@@ -144,6 +144,8 @@ A config file that does not read stays as it was, with the reason as a warning: 
 | `FINN_MODELS_URL` | the models.dev catalog of prices and windows; `off` for none |
 | `FINN_MODELS_PROVIDER` | the provider of the model in that catalog |
 | `FINN_DRAIN_MS` | how long `finn server stop` waits for the running turns (60000) |
+| `FINN_IMAGE_MODELS` | models that take images besides those the catalog says, a comma list of model ids, for every provider ([Sessions](sessions.md#images)) |
+| `FINN_MAX_IMAGE_BYTES`, `FINN_MAX_REQUEST_IMAGE_BYTES` | the bytes of one image (3750000) and the bytes of the images of a request, which sends those of the history again (12000000); at most 12582912 ([Sessions](sessions.md#images)) |
 | `FINN_WAKES_MAX` | how often an extension may wake a session per user message (100; `0` for no cap): past the cap a wake parks for the next user message; parked wakes are durable across a restart and a branch, while the count and the stop window are per-process; a fork starts with none |
 | `FINN_SUBAGENTS_MAX` | how many subagents of one session run at once (`0` for no cap): an `agent` call that does not fit is refused whole before any child starts ([Tools](tools.md#sub-agents)) |
 | `FINN_SUBAGENT_TIMEOUT_MS` | how long a subagent's turn runs before it is stopped (`0` for no timeout); its wake keeps the part of the answer there is ([Tools](tools.md#sub-agents)) |
