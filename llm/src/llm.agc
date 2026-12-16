@@ -46,6 +46,7 @@ export Stop.StopReason
 export Types.ANTHROPIC_MAX_TOKENS
 export Types.Block
 export Types.Event
+export Types.ImagePart
 export Types.Message
 export Types.Model
 export Types.Piece

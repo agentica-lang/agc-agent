@@ -45,6 +45,13 @@ struct ToolOutput
   is_error: Bool = false
 end
 
+## An image the user sent: its media type (`image/png`, `image/jpeg`, `image/gif` or `image/webp`) and its bytes in
+## base64. Each provider takes it natively; none of them gets a name or a path.
+struct ImagePart
+  media_type: String
+  data: String
+end
+
 ## A message: the system prompt is not one (it is a field of `Request`).
 struct Message
   role: Role
@@ -150,6 +157,8 @@ enum Block
   Thinking(ThinkingPart)
   ToolUse(ToolCall)
   ToolResult(ToolOutput)
+  ## Only in a user message, in its place among the text.
+  Image(ImagePart)
 end
 
 enum ToolKind

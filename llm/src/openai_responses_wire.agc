@@ -259,19 +259,22 @@ end
 # Each tool result is an item of its own, before the text of the same user message.
 def user_items(blocks: List[Types.Block], custom_ids: Set[String]) -> List[JSON.Value]
   out: List[JSON.Value] = []
-  texts: List[JSON.Value] = []
+  content: List[JSON.Value] = []
   for block in blocks
     case block
       Types.Block.ToolResult(result) -> out = out.push(output_item(result, custom_ids))
       Types.Block.Text(part) ->
-        texts = texts.push(JSON.object({"type": JSON.from("input_text"), "text": JSON.from(part.text)}))
+        content = content.push(JSON.object({"type": JSON.from("input_text"), "text": JSON.from(part.text)}))
+      Types.Block.Image(image) ->
+        url = "data:#{image.media_type};base64,#{image.data}"
+        content = content.push(JSON.object({"type": JSON.from("input_image"), "image_url": JSON.from(url)}))
       _ -> nil
     end
   end
 
-  return out if texts.empty?
+  return out if content.empty?
 
-  out.push(JSON.object({"type": JSON.from("message"), "role": JSON.from("user"), "content": JSON.array(texts)}))
+  out.push(JSON.object({"type": JSON.from("message"), "role": JSON.from("user"), "content": JSON.array(content)}))
 end
 
 def output_item(result: Types.ToolOutput, custom_ids: Set[String]) -> JSON.Value
@@ -299,6 +302,7 @@ def assistant_items(block: Types.Block) -> List[JSON.Value]
         .map { |item| if_sealed(item) }
     Types.Block.ToolUse(call) -> [call_item(call)]
     Types.Block.ToolResult(_) -> []
+    Types.Block.Image(_) -> []
   end
 end
 
