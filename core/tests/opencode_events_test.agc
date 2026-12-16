@@ -585,6 +585,22 @@ def test_a_client_that_never_reads_is_cut_off() -> Result[Void]
   finish(hub)
 end
 
+# The stop of the hub gives a connection the frames that were queued for it first: it ends when its queue is empty, not
+# when the hub's task is gone.
+def test_the_last_frames_of_a_stop_reach_the_client() -> Result[Void]
+  hub = Hub.start(Hub.Options(queue: 4096, send_ms: 60_000, heartbeat_ms: 60_000))
+  one = try Hub.open(hub, [])
+  for number in 1..300
+    try hub.observer.inbox.send(rename_seen("t#{number}"), WAIT_MS)
+  end
+
+  Hub.close(hub)
+  _ = Task.await(hub.observer.task, WAIT_MS)
+  pieces = read_out(one)
+  try Test.eq(pieces.size, 301)
+  Test.assert(pieces[300].include?("t300"), pieces[300])
+end
+
 # The hub's task is gone (it crashed, here it is cancelled): its connections end, with nothing but the pieces they had,
 # and no new one is taken.
 def test_a_hub_whose_task_ended_ends_its_connections() -> Result[Void]

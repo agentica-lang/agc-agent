@@ -325,6 +325,7 @@ def start_turn(
     from_event_id: state.counter,
     shown: state.display.size + items.size,
     first_item: state.display.size,
+    round_at: state.display.size + items.size,
   )
 
   started = state.with(
@@ -557,36 +558,65 @@ def emit_turn(state: Session.State, turn_id: String, event: Protocol.Event) -> S
   out = Stream.emit_counted(state, event)
   forward_to_parent(out, event)
   case event
-    Protocol.Event.TextDelta(delta) -> note_streamed(out, turn_id, delta.text)
+    Protocol.Event.TextDelta(delta) -> note_streamed(out, turn_id, delta.text, false)
+    Protocol.Event.ThinkingDelta(delta) -> note_streamed(out, turn_id, delta.text, true)
     _ -> out
   end
 end
 
-def note_streamed(state: Session.State, turn_id: String, text: String) -> Session.State
+def note_streamed(state: Session.State, turn_id: String, text: String, thinking: Bool) -> Session.State
   case state.turn
+    some(turn) if turn.id == turn_id and thinking ->
+      state.with(turn: some(turn.with(thought: turn.thought.push(text))))
     some(turn) if turn.id == turn_id -> state.with(turn: some(turn.with(streamed: turn.streamed.push(text))))
     _ -> state
   end
 end
 
-## A stop keeps the text that the model had streamed in the call that did not end: an assistant message of the
-## history and of the file, which the `cancelled` end of the turn follows. A tool call that did not end is never in it
-## (a round is committed with its results), nor is thinking, which a provider may refuse to see again.
-def keep_streamed(state: Session.State) -> Session.State
+## What the round that a stop or a failure cut added to the turn's lines: how many and its thinking.
+def cut_of(state: Session.State) -> Store.Cut
   for turn in option_list(state.turn)
-    text = turn.streamed.join("")
-    return state if text.strip.empty?
+    return Store.Cut(size: state.display.size - turn.round_at, thought: turn.thought.join(""))
+  end
 
-    message = LLM.Message(role: LLM.Role.Assistant, content: [Agent.text_block(text)])
-    case Stream.save(state, -> { Store.append_messages(state.setup.file, [message]) })
-      ok(_) ->
-        kept = turn.with(texts: turn.texts + [text], streamed: [])
-        return state.with(history: state.history.push(message), turn: some(kept), broken: none)
-      error(e) -> return Stream.broke(state, e)
-    end
+  Store.Cut()
+end
+
+## The lines of the round that a stop or a failure cut, as the history would show it had it ended: its thinking before
+## its calls and its text as the lead of the first of them (see `Store.with_thinking`), when it said any text: the
+## history keeps that text alone, and the file the size of the round and its thinking (`Store.Cut`).
+def show_cut_round(state: Session.State) -> Session.State
+  for turn in option_list(state.turn)
+    said = turn.streamed.join("")
+    return state if Store.blank?(said)
+
+    return state.with(display: Store.with_cut(state.display, cut_of(state), said))
   end
 
   state
+end
+
+## A stop keeps the text that the model had streamed in the call that did not end: an assistant message of the
+## history and of the file, which the `cancelled` end of the turn follows. A failure that ended a call keeps it the
+## same way. A tool call that did not end is never in it (a round is committed with its results), nor is thinking, which
+## a provider may refuse to see again; the file names the size of the round and its thinking, to read them in order.
+def keep_streamed(state: Session.State) -> Session.State
+  cut = cut_of(state)
+  shown = show_cut_round(state)
+  for turn in option_list(shown.turn)
+    text = turn.streamed.join("")
+    return shown if Store.blank?(text)
+
+    message = LLM.Message(role: LLM.Role.Assistant, content: [Agent.text_block(text)])
+    case Stream.save(shown, -> { Store.append_messages(shown.setup.file, [message], cut: some(cut)) })
+      ok(_) ->
+        kept = turn.with(texts: turn.texts + [text], streamed: [])
+        return shown.with(history: shown.history.push(message), turn: some(kept), broken: none)
+      error(e) -> return Stream.broke(shown, e)
+    end
+  end
+
+  shown
 end
 
 ## An event of the child session `child` on its parent's stream: stamped with the child's id for its provenance,
@@ -633,8 +663,14 @@ def finish(state: Session.State, reason: Protocol.StopReason, limit: Optional[In
         detached_turn: cleared_detached(kept, turn.id),
       )
     some(turn) ->
+      kept = state
+      if reason == Protocol.StopReason.Other("error")
+        kept = keep_streamed(state)
+        return kept if kept.turn.none?
+      end
+
       next_turn(
-        ended(state, turn.id, turn.texts, reason, limit).with(
+        ended(kept, turn.id, kept.turn.map { |t| t.texts }.unwrap_or(turn.texts), reason, limit).with(
           turn: none,
           detached_turn: cleared_detached(state, turn.id),
         ),
@@ -766,8 +802,11 @@ def commit(
 
   case Stream.save(shown, -> { Store.append_messages(state.setup.file, added, marks) })
     ok(_) ->
-      turn = shown.turn.map { |t| t.with(texts: t.texts + answer_texts(added), streamed: []) }
       display = Store.with_thinking(shown.display, added)
+      turn = shown.turn.map { |t|
+        t.with(texts: t.texts + answer_texts(added), streamed: [], thought: [], round_at: display.size)
+      }
+
       shown.with(history: history, turn: turn, broken: none, marks: shown.marks + marks, display: display)
     error(e) -> Stream.broke(shown, e)
   end
@@ -816,7 +855,7 @@ end
 
 def answer_texts(messages: List[LLM.Message]) -> List[String]
   said = messages.select { |m| m.role == LLM.Role.Assistant }.map { |m| Agent.assistant_text(m) }
-  said.select { |t| not t.empty? }
+  said.select { |t| not Store.blank?(t) }
 end
 
 ## The turn of the message of this id and its place in the queue: the running turn for a message that waits in its

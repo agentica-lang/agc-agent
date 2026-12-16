@@ -207,7 +207,7 @@ end
 
 ## Tells the observers of something about the session that is no event of its stream (`session_renamed`).
 def announce(state: Session.State, name: String, data: Map[String, JSON.Value]) -> Void
-  observers = state.setup.observers
+  observers = state.setup.observers + state.watchers
   return if not Extensions.wanted?(observers, name)
 
   setup = state.setup

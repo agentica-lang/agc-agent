@@ -125,6 +125,13 @@ struct Part
   text: String
 end
 
+## The round that a stop or a failure cut: the number of lines it had added to the turn's (its calls; none if it
+## began none) and its thinking.
+struct Cut
+  size: Int = 0
+  thought: String = ""
+end
+
 ## A wake parked for the next user message: its text and who sent it (`child:ID` or `extension`).
 struct Parked
   text: String
@@ -347,9 +354,20 @@ def append_pending(file: Ref, text: String, source: String) -> Result[Void]
 end
 
 ## The messages a round added to the history, in one record so that a call never goes without its result, with the
-## names extensions noted in the round.
-def append_messages(file: Ref, messages: List[LLM.Message], marks: List[String] = []) -> Result[Void]
+## names extensions noted in the round. `cut` is what a stop or a failure left of the round whose text this record keeps
+## (it has no calls or thinking of its own); an older Finn reads the record without it and shows the text after the call.
+def append_messages(
+  file: Ref,
+  messages: List[LLM.Message],
+  marks: List[String] = [],
+  cut: Optional[Cut] = none,
+) -> Result[Void]
   fields = {"type": JSON.from("messages"), "messages": JSON.array(messages.map { |m| encode_message(m) })}
+  for left in option_list(cut)
+    cut_fields = {"size": JSON.from(left.size), "thought": JSON.from(left.thought)}
+    fields = fields.put("cut", JSON.object(cut_fields))
+  end
+
   append(file, with_marks(fields, marks))
 end
 
@@ -537,7 +555,7 @@ def shown_after(shown: List[Protocol.Message], event: Protocol.Event) -> List[Pr
       # The call is among the last lines, the tool calls of the round that runs.
       i = shown.size - 1
       while i >= 0 and shown[i].tool.some?
-        if shown[i].tool.unwrap!.call_id == done.call_id
+        if shown[i].tool.unwrap!.call_id == done.call_id and shown[i].tool.unwrap!.session == done.session
           return shown.set(i, shown[i].with(done: some(done.with(output: none, diff: none))))
         end
 
@@ -553,29 +571,77 @@ def shown_after(shown: List[Protocol.Message], event: Protocol.Event) -> List[Pr
 end
 
 ## What the turn shows after a round of the model: its thinking goes before the tool calls it made, the last lines,
-## else at the end.
+## else at the end, and what it said before them (its text, which the turn's answer holds too) is the `lead` of the
+## first of them.
 def with_thinking(shown: List[Protocol.Message], messages: List[LLM.Message]) -> List[Protocol.Message]
-  said = messages.select { |m| m.role == LLM.Role.Assistant }.flat_map { |m| m.content }
+  assistant = messages.select { |m| m.role == LLM.Role.Assistant }
   thought: List[Protocol.Message] = []
   calls: List[String] = []
-  for block in said
+  said = ""
+  for block in assistant.flat_map { |m| m.content }
     case block
       LLM.Block.Thinking(part) if not part.text.strip.empty? ->
         thought = thought.push(Protocol.Message(role: Protocol.Role.Assistant, text: part.text, thinking: true))
       LLM.Block.ToolUse(call) -> calls = calls.push(call.id)
+      LLM.Block.Text(part) -> said = "#{said}#{part.text}"
       _ -> nil
     end
   end
 
-  return shown if thought.empty?
+  return shown if thought.empty? and (blank?(said) or calls.empty?)
 
+  # A round begins at its first call of its own. The lines of a child session (a subagent's calls, which may come late
+  # and carry ids like the parent's) are passed over, never taken for the round's own; a line already taken ends it.
   at = shown.size
-  while at > 0 and of_round?(calls, shown[at - 1].tool.map { |t| t.call_id }.unwrap_or(""))
-    at = at - 1
+  claimed: List[String] = []
+  line = shown.size
+  while line > 0
+    tool = shown[line - 1].tool
+    break if tool.none?
+
+    if tool.unwrap!.session.none?
+      id = tool.unwrap!.call_id
+      break if not of_round?(calls, id) or claimed.include?(id)
+
+      claimed = claimed.push(id)
+      at = line - 1
+    end
+
+    line = line - 1
   end
 
-  shown.take(at) + thought + shown.drop(at)
+  round = shown.drop(at)
+  if not blank?(said)
+    round = led_first(round, said)
+  end
+
+  shown.take(at) + thought + round
 end
+
+## The lines of a round that a stop or a failure cut, as `with_thinking` shows one that ended: its thinking before its
+## first call of its own and its text as the lead of that call. The round is the last `left.size` lines, the same live
+## and on load.
+def with_cut(shown: List[Protocol.Message], left: Cut, text: String) -> List[Protocol.Message]
+  start = [shown.size - left.size, 0].max.unwrap!
+  round = led_first(shown.drop(start), text)
+  place = round.size
+  for at in (0...round.size).to_a
+    if own?(round[at])
+      place = at
+      break
+    end
+  end
+
+  lines = shown.take(start) + round.take(place)
+  if not left.thought.strip.empty?
+    lines = lines.push(Protocol.Message(role: Protocol.Role.Assistant, text: left.thought, thinking: true))
+  end
+
+  lines + round.drop(place)
+end
+
+## Whether a text is nothing to show (empty or only blank): it is no lead and no piece of the answer.
+def blank?(text: String) -> Bool = text.strip.empty?
 
 ## The first line of a file: the session, without reading the rest.
 def header(file: Ref) -> Result[Header] = decode_header(try JSON.parse(try file.port.first_line.call(file.path)))
@@ -1257,13 +1323,12 @@ def added(saved: Saved, json: JSON.Value) -> Result[Saved]
         messages = messages.push(try decode_message(item))
       end
 
-      ok(
-        saved.with(
-          history: saved.history + messages,
-          shown: with_thinking(saved.shown, messages),
-          marks: saved.marks + marks_of(json),
-        ),
-      )
+      shown = with_thinking(saved.shown, messages)
+      for left in option_list(cut_of(json))
+        shown = with_cut(shown, left, texts_of(messages))
+      end
+
+      ok(saved.with(history: saved.history + messages, shown: shown, marks: saved.marks + marks_of(json)))
     "compaction" ->
       compaction = Compaction.Compaction(
         from: try JSON.int(try JSON.get(json, "from")),
@@ -1294,6 +1359,36 @@ def added(saved: Saved, json: JSON.Value) -> Result[Saved]
     _ -> error("unknown record #{kind}")
   end
 end
+
+def cut_of(json: JSON.Value) -> Optional[Cut]
+  left = JSON.get(json, "cut")
+  return none if not left.ok?
+
+  size = JSON.int(JSON.get(left.unwrap!, "size").unwrap_or(JSON.from(0))).unwrap_or(0)
+  some(Cut(size: size, thought: optional_string(left.unwrap!, "thought").unwrap_or("")))
+end
+
+def texts_of(messages: List[LLM.Message]) -> String
+  messages.flat_map { |m| m.content }.map { |block| text_block_of(block) }.join("")
+end
+
+def text_block_of(block: LLM.Block) -> String
+  case block
+    LLM.Block.Text(part) -> part.text
+    _ -> ""
+  end
+end
+
+# The lines with `text` as the lead of the first call of their own (not a child's).
+def led_first(lines: List[Protocol.Message], text: String) -> List[Protocol.Message]
+  for place in (0...lines.size).to_a
+    return lines.set(place, lines[place].with(lead: some(text))) if own?(lines[place])
+  end
+
+  lines
+end
+
+def own?(line: Protocol.Message) -> Bool = line.tool.map { |t| t.session.none? }.unwrap_or(false)
 
 def settings_of(json: JSON.Value) -> Result[Settings]
   effort = optional_string(json, "effort")

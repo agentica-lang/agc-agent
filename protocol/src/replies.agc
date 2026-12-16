@@ -309,6 +309,10 @@ struct Message
   tool: Optional[Events.ToolStarted] = none
   done: Optional[Events.ToolFinished] = none
   stop: Optional[Events.TurnFinished] = none
+  ## On the first tool call of a round that said something before it: the text of that round. The turn's answer, which
+  ## comes after its tool calls, still holds that text; a client that draws the history in its place shows it here and
+  ## drops it from the answer.
+  lead: Optional[String] = none
 end
 
 ## The answer of `GET /v1/sessions/ID`. Subscribe with `Last-Event-ID` set to `last_event_id` to miss and repeat no
@@ -680,6 +684,7 @@ struct MessageWire
   stop: JSON.Field[String]
   turn_id: JSON.Field[String]
   max_tokens: JSON.Field[Int]
+  lead: JSON.Field[String]
 end
 
 struct SessionWire
@@ -745,6 +750,7 @@ def message_wire(m: Message) -> MessageWire
     stop: Wire.field(m.stop.map { |f| Events.stop_reason_name(f.stop_reason) }),
     turn_id: Wire.field(m.stop.map { |f| f.turn_id }),
     max_tokens: Wire.field(m.stop.map { |f| f.max_tokens }.unwrap_or(none)),
+    lead: Wire.field(m.lead),
   )
 end
 
@@ -769,6 +775,7 @@ def message_of_wire(wire: MessageWire) -> Result[Message]
           max_tokens: Wire.optional(wire.max_tokens),
         )
       },
+      lead: Wire.optional(wire.lead),
     ),
   )
 end
