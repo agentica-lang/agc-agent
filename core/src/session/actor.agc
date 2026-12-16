@@ -41,6 +41,8 @@ export Session.Fold
 ## The command outputs that wait for the next message, and their size together.
 MAX_SHELLS = 20
 MAX_SHELL_BYTES = 1_048_576
+## How long the stop of the server waits for a session to name its watchers: a stuck one must not use up the stop.
+WATCHERS_MS = 500
 
 ## Starts a session; from what its file saved when there is one.
 def start(setup: Session.Setup, saved: Optional[Store.Saved] = none) -> Actor.Ref[Session.State, Session.Msg]
@@ -294,7 +296,7 @@ end
 ## The observers that watch the session (`Watch`): closing the session never waits for them, since a handler may be
 ## the one that deletes it, so the stop of the server asks for them and waits after the actor is gone.
 def watchers(address: Address[Session.Msg]) -> Result[List[Extensions.Observer]]
-  Actor.call(address, Session.CALL_MS) do |reply| Session.Msg.Watchers(reply) end
+  Actor.call(address, WATCHERS_MS) do |reply| Session.Msg.Watchers(reply) end
 end
 
 ## The folder of the session and what its rules hide, for reads outside the actor.
