@@ -26,6 +26,8 @@ curl -s -H "Authorization: Bearer $token" "http://127.0.0.1:$port/v1/sessions"
 
 ## OpenCode app compatibility
 
+How to connect the app is on [OpenCode app](opencode-app.md); this section is the detail of the listener.
+
 With `FINN_COMPAT_PASSWORD` set, the server also opens a second listener speaking the OpenCode v2 API, so the OpenCode app can add this server by URL and password: user `opencode`, the password of that variable; `FINN_COMPAT_HOST` (default `127.0.0.1`) and `FINN_COMPAT_PORT` (default `4096`) choose where it listens, `FINN_COMPAT_CORS` lists extra browser origins allowed to call it, comma-separated, and without `FINN_COMPAT_PASSWORD` there is no such listener and the `/v1` API above is unchanged.
 
 For now the compat listener answers `GET /api/info` (with CORS preflight, which reflects the headers the browser asks for), the session reads (list, one, active, its messages, one message by id and its inbox) and the model, provider, agent, location, project and config reads, with OpenCode-shaped errors for the rest of `/api/*`; `GET /api/event` is described below. A read that names a location (`location[directory]` or the `x-opencode-directory` header) only answers the sessions of that folder; a read that names none is global.
