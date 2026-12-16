@@ -498,7 +498,8 @@ def with_a_subagent(stop: Bool) -> Result[Void]
     end
 
     done = try read_until(feed, ENDS)
-    _ = try H.until(sub, Protocol.EventKind.TurnFinished)
+    finished = try H.until(sub, Protocol.EventKind.TurnFinished)
+    H.close(finished)
     app = fold(Model.App(), done.events)
     calls = app.messages[1].parts.select { |part| part.kind == "tool" }
     try Test.eq(calls.map { |part| part.id }, ["call_0", "call_1"])

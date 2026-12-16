@@ -82,8 +82,14 @@ end
 
 ## A piece of text or of reasoning (`kind`): it goes to the run that is open, or starts one after closing the other once
 ## it is more than blanks.
-def delta(place: Place, open: Open, kind: String, piece: String) -> Step
-  return Step(open: open, frames: []) if piece.empty?
+def delta(place: Place, before: Open, kind: String, piece: String) -> Step
+  return Step(open: before, frames: []) if piece.empty?
+
+  # Text after blank reasoning ends that block, which the read drops: its blanks lead no later reasoning.
+  open = before
+  if kind == "text"
+    open = before.with(blank_thought: "")
+  end
 
   case open.run
     some(run) if run.kind == kind ->

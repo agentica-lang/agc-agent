@@ -29,7 +29,8 @@ struct Options
   ## The events that the observer may be behind by.
   inbox: Int = 4096
   version: String = ""
-  ## What turns an event into frames; none is `Events.step`. A test gives one that fails, to see the hub go on.
+  ## What turns an event into frames; none is `Events.step`. Only a test sets it (the server never does), with one that
+  ## fails, to see the hub go on.
   stepper: Optional[Fn[Events.Track, Extensions.Seen, String, Events.Stepped]] = none
 end
 

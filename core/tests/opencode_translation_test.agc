@@ -54,6 +54,8 @@ end
 
 def said(text: String) -> Protocol.Event = Protocol.Event.TextDelta(Protocol.TextDelta(text: text))
 
+def thought(text: String) -> Protocol.Event = Protocol.Event.ThinkingDelta(Protocol.ThinkingDelta(text: text))
+
 def usage(cost: Float, session: Optional[String] = none) -> Protocol.Event
   call = Protocol.Usage(
     input: 10,
@@ -250,8 +252,18 @@ def test_a_long_text_is_told_whole() -> Result[Void]
   ended = of_type(turn, "session.text.ended")
   try Test.eq(ended.size, 1)
   try Test.eq(text_in(ended[0], "text").length, 1_200_000)
-  special = "a \"quoted\" \\ line\nnext\ttab é中😀"
-  try Test.eq(JSON.string(try JSON.parse(Wire.quoted(special))), ok(special))
+  ok()
+end
+
+# What the app gets of a text that JSON has to treat with care: DEL and a control character are escaped, the line
+# separator U+2028 and a character outside the BMP go as they are, and it reads back as the same text.
+def test_quoted_text_reads_back_as_the_same_text() -> Result[Void]
+  separator = String.from_bytes(Bytes.from_list([0xE2, 0x80, 0xA8]).unwrap!).unwrap!
+  del = String.from_bytes(Bytes.from_list([0x7F]).unwrap!).unwrap!
+  control = String.from_bytes(Bytes.from_list([0x01]).unwrap!).unwrap!
+  text = "a#{del}b#{separator}c😀d#{control}e \"q\" \\ \n\t é中"
+  try Test.eq(Wire.quoted(text), "\"a\\u007fb#{separator}c😀d\\u0001e \\\"q\\\" \\\\ \\n\\t é中\"")
+  try Test.eq(JSON.string(try JSON.parse(Wire.quoted(text))), ok(text))
   ok()
 end
 
@@ -263,5 +275,18 @@ def test_ten_thousand_deltas_are_translated_one_by_one() -> Result[Void]
   turn = drive(Events.Track(), [begun(["msg_a"])] + deltas + [stopped(Protocol.StopReason.EndTurn)])
   try Test.eq(of_type(turn, "session.text.delta").size, 10_000)
   try Test.eq(text_in(of_type(turn, "session.text.ended")[0], "text").length, 10_000 * piece.length)
+  ok()
+end
+
+# A block of reasoning that is nothing but blanks, with text after it, is a block that the read drops: its blanks do
+# not lead the reasoning that comes later, and a block that says more than blanks keeps its own leading blanks.
+def test_blank_reasoning_between_text_leads_no_later_reasoning() -> Result[Void]
+  turn = [begun(["msg_a"]), said("first"), thought(" \n"), said(" second"), thought("idea")]
+  driven = drive(Events.Track(), turn + [stopped(Protocol.StopReason.EndTurn)])
+  try Test.eq(of_type(driven, "session.reasoning.delta").map { |frame| text_in(frame, "delta") }, ["idea"])
+  try Test.eq(of_type(driven, "session.text.ended").map { |frame| text_in(frame, "text") }, ["first second"])
+
+  led = drive(Events.Track(), [begun(["msg_a"]), thought(" \n"), thought(" kept")])
+  try Test.eq(of_type(led, "session.reasoning.delta").map { |frame| text_in(frame, "delta") }, [" \n kept"])
   ok()
 end
