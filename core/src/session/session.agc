@@ -9,6 +9,7 @@ import Actor from "std/actor"
 import LLM from "pkg/llm/llm"
 import Protocol from "pkg/protocol/protocol"
 import Agent from "../agent/agent"
+import Approval from "../approval/approval"
 import Catalog from "../providers/catalog"
 import Config from "../config/config"
 import Agents from "../ext/agents"
@@ -379,6 +380,10 @@ def delete(sessions: Sessions, id: String) -> Result[Void]
   inner = try deleted
   inner
 end
+
+## Whether a call always asks, whatever the session was told before (a change under `.git/` or `.finn/`): an answer
+## that allows it for the session allows nothing.
+def always_asks?(tool: String, target: String) -> Bool = Approval.protected?(tool, target)
 
 def snapshot(sessions: Sessions, id: String) -> Result[Protocol.Session]
   own = try SessionActor.snapshot(try find(sessions, id))

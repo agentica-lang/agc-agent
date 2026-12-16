@@ -12,6 +12,7 @@ import Cli from "../config/cli"
 import EventTypes from "opencode_event_types"
 import Events from "opencode_events"
 import Hub from "opencode_hub"
+import Permission from "opencode_permission"
 import Config from "../config/config"
 import Sessions from "../session/session"
 import Auth from "opencode_auth"
@@ -109,6 +110,7 @@ def with_reads(app: Bond.App, sessions: Sessions.Sessions, hub: Optional[Hub.Hub
     |> Bond.get("/api/session/:sessionID/message", ->(conn) { list_messages(sessions, hub, conn) })
     |> Bond.get("/api/session/:sessionID/message/:messageID", ->(conn) { get_message(sessions, hub, conn) })
     |> Bond.get("/api/session/:sessionID/inbox", ->(conn) { list_inbox(sessions, hub, conn) })
+    |> Bond.get("/api/session/:sessionID/permission", ->(conn) { list_permissions(sessions, conn) })
     |> Bond.get("/api/model", ->(conn) { list_models(sessions, conn) })
     |> Bond.get("/api/model/default", ->(conn) { default_model(sessions, conn) })
     |> Bond.get("/api/provider", ->(conn) { list_providers(sessions, conn) })
@@ -132,6 +134,7 @@ def with_writes(app: Bond.App, sessions: Sessions.Sessions, claims: ATS[String, 
     |> Bond.delete(one, ->(conn) { delete_session(sessions, claims, conn) })
     |> Bond.post("#{one}/agent", ->(conn) { switch_agent(sessions, conn) })
     |> Bond.post("#{one}/model", ->(conn) { switch_model(sessions, conn) })
+    |> Bond.post("#{one}/permission/:requestID/reply", ->(conn) { reply_permission(sessions, conn) })
     |> Bond.post("#{one}/view", ->(conn) { settle_session(sessions, conn) })
     |> Bond.post("#{one}/background", ->(conn) { settle_session(sessions, conn) })
     |> Bond.delete("#{one}/inbox/:inboxID", ->(conn) { settle_session(sessions, conn) })
@@ -370,6 +373,34 @@ def list_inbox(sessions: Sessions.Sessions, hub: Optional[Hub.Hub], conn: Bond.C
       ok(json(conn, 200, "{\"data\":[#{body}]}"))
 
     error(e) -> ok(session_error(conn, oc_id, e))
+  end
+end
+
+## The approvals that wait in the session, a child's included: from the session itself, so the list is right after a
+## reconnect or a restart of the app, as the stream only tells the ones that come.
+def list_permissions(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.Conn]
+  oc_id = try Bond.param(conn, "sessionID")
+  case Sessions.snapshot(sessions, Translate.finn_session_id(oc_id))
+    ok(snapshot) ->
+      return ok(session_not_found(conn, oc_id)) if not in_named_location(conn, snapshot.cwd)
+
+      ok(json(conn, 200, Permission.encode_list(oc_id, snapshot.pending_approvals)))
+
+    error(e) -> ok(session_error(conn, oc_id, e))
+  end
+end
+
+## The app's answer to a request: `204`; `404` for a request that does not wait in this session (or no longer).
+def reply_permission(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.Conn]
+  oc_id = try Bond.param(conn, "sessionID")
+  request = try Bond.param(conn, "requestID")
+  case Permission.reply(sessions, Translate.finn_session_id(oc_id), request, text_of_body(conn))
+    ok(_) -> ok(Bond.text(conn, 204, ""))
+    error(e) if e.kind == Permission.KIND_PERMISSION_NOT_FOUND ->
+      head = "{\"_tag\":\"PermissionNotFoundError\",\"requestID\":#{Wire.quoted(request)}"
+      ok(json(conn, 404, "#{head},\"message\":#{Wire.quoted(e.message)}}"))
+
+    error(e) -> ok(write_failure(sessions, conn, oc_id, e))
   end
 end
 

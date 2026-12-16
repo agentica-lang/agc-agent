@@ -6,6 +6,7 @@
 
 import Protocol from "pkg/protocol/protocol"
 import Extensions from "../config/registry"
+import Permission from "opencode_permission"
 import Translate from "opencode_sessions"
 import Turn from "opencode_turn"
 import Wire from "opencode_wire"
@@ -22,6 +23,8 @@ NAMES = [
   "tool_finished",
   "message_queued",
   "message_delivered",
+  "approval_requested",
+  "approval_resolved",
   "turn_finished",
   "usage",
   "error",
@@ -32,7 +35,8 @@ NAMES = [
 ## met. `anchor` is the message's id as the app knows it. `open` is the assistant message in progress, `told` the user
 ## messages the app was told are waiting or in (the ones a turn that failed leaves unread stay, for the turn that
 ## starts from them) with their text in `waits`, `delivered` those it was told are in, `sealed` the messages of the turn
-## that a steered message ended, `turn` the running turn's id, and `model` and `provider` what the turn runs.
+## that a steered message ended, `turn` the running turn's id, `asked` the approvals that the app was told wait (the
+## app's id of each, by the approval's), and `model` and `provider` what the turn runs.
 struct Track
   turn: String = ""
   anchor: Optional[String] = none
@@ -44,6 +48,7 @@ struct Track
   waits: Map[String, String] = {}
   delivered: List[String] = []
   sealed: List[Turn.Open] = []
+  asked: Map[String, String] = {}
 end
 
 struct Stepped
@@ -52,12 +57,14 @@ struct Stepped
 end
 
 ## Whether the track holds nothing: a session with no turn, no error and no message that waits has no entry.
-def idle?(track: Track) -> Bool = track.anchor.none? and track.failure.none? and track.told.empty?
+def idle?(track: Track) -> Bool
+  track.anchor.none? and track.failure.none? and track.told.empty? and track.asked.empty?
+end
 
 ## What a track keeps when events were lost: the turn it was in, no message or text of it, as the end of the turn that
 ## may have been lost would otherwise find them.
 def lost(track: Track) -> Track
-  Track(turn: track.turn, anchor: track.anchor, model: track.model, provider: track.provider)
+  Track(turn: track.turn, anchor: track.anchor, model: track.model, provider: track.provider, asked: track.asked)
 end
 
 ## The messages of the running turn as the stream has told them, in order, for a read in the middle of it: the ones a
@@ -149,6 +156,9 @@ def turn_step(track: Track, seen: Extensions.Seen, oc_id: String) -> Stepped
     Protocol.Event.ToolFinished(done) if done.session.none? -> told(track, place, done)
     Protocol.Event.MessageQueued(queued) -> queued_step(track, queued, oc_id, seen.root)
     Protocol.Event.MessageDelivered(delivered) -> delivered_step(track, place, delivered)
+    Protocol.Event.ApprovalRequested(request) -> asked(track, oc_id, seen.root, request)
+    Protocol.Event.ApprovalResolved(resolved) ->
+      replied(track, oc_id, seen.root, resolved.approval_id, resolved.decision)
     Protocol.Event.Error(failure) -> failed(track, oc_id, seen.root, failure)
     Protocol.Event.Usage(usage) -> Stepped(track: counted(track, usage), frames: usage_frames(oc_id, usage))
     Protocol.Event.TurnFinished(finished) ->
@@ -159,7 +169,8 @@ def turn_step(track: Track, seen: Extensions.Seen, oc_id: String) -> Stepped
         kept = Track(told: left, waits: track.waits.select { |id, _text| left.include?(id) })
       end
 
-      Stepped(track: kept, frames: ended.frames + finished_frames(track, oc_id, finished))
+      cleared = track.asked.keys.map { |id| replied(track, oc_id, seen.root, id, Protocol.Decision.Deny).frames[0] }
+      Stepped(track: kept, frames: ended.frames + cleared + finished_frames(track, oc_id, finished))
     _ -> Stepped(track: track, frames: [])
   end
 end
@@ -316,6 +327,28 @@ def failed(track: Track, oc_id: String, root: String, failure: Protocol.Failure)
   gone = waiting(track)
   frames = gone.map { |id| inbox_frame("session.inbox.cancelled", oc_id, root, id, "") }
   Stepped(track: track.with(told: track.told.select { |id| not gone.include?(id) }), frames: frames)
+end
+
+# A request that waits is told once; its answer is told whoever gave it (the app, a terminal, the timeout, a stop), and
+# one that the turn ends with is told refused, so the app keeps no request that nothing waits for.
+def asked(track: Track, oc_id: String, root: String, request: Protocol.ApprovalRequested) -> Stepped
+  return Stepped(track: track, frames: []) if track.asked.key?(request.approval_id)
+
+  frame = Turn.Frame(type: "permission.asked", directory: root, data: Permission.encode_request(oc_id, request))
+  Stepped(
+    track: track.with(asked: track.asked.put(request.approval_id, Permission.request_id(request))),
+    frames: [frame],
+  )
+end
+
+def replied(track: Track, oc_id: String, root: String, approval_id: String, decision: Protocol.Decision) -> Stepped
+  case track.asked.get(approval_id)
+    some(request) ->
+      data = Permission.encode_replied(oc_id, request, decision)
+      frame = Turn.Frame(type: "permission.replied", directory: root, data: data)
+      Stepped(track: track.with(asked: track.asked.delete(approval_id)), frames: [frame])
+    none -> Stepped(track: track, frames: [])
+  end
 end
 
 def live_group(open: Turn.Open, over: Bool, created_ms: Int) -> Translate.MessageGroup

@@ -858,3 +858,175 @@ def test_frames_that_go_out_while_a_read_waits_are_in_its_answer() -> Result[Voi
     ok()
   end
 end
+
+def asking(replies: List[String]) -> H.Setup = H.Setup(replies: replies, compat_password: "secret")
+
+def permissions(h: H.Harness, sid: String) -> Result[List[JSON.Value]]
+  listed = try api(h, "GET", "/api/session/#{sid}/permission", "")
+  ok(Model.items_of(field(try JSON.parse(try String.from_bytes(listed.body)), "data")))
+end
+
+def answered(h: H.Harness, sid: String, request: String, body: String) -> Result[HTTP.Response]
+  api(h, "POST", "/api/session/#{sid}/permission/#{request}/reply", body)
+end
+
+def tag_of(answer: HTTP.Response) -> String
+  text_of(JSON.parse(String.from_bytes(answer.body).unwrap_or("")).unwrap_or(JSON.null()), "_tag")
+end
+
+def replies_of(events: List[JSON.Value]) -> List[String]
+  events.select { |event| text_of(event, "type") == "permission.replied" }
+    .map { |event| text_of(field(event, "data"), "reply") }
+end
+
+def request_of(read: Read) -> JSON.Value = field(read.events.last, "data")
+
+def strings_of(json: JSON.Value) -> List[String] = Model.items_of(json).map { |one| JSON.string(one).unwrap_or("") }
+
+# A call that asks reaches the app as a request with the whole command, the app's list has it, and the app's answer is
+# the call's: `reject` runs nothing and `once` runs it, each told as replied; a request answered twice, or one that
+# nothing waits for, is `404`.
+def test_the_app_refuses_or_approves_a_call_that_asks() -> Result[Void]
+  H.using(asking(["bash_rm.sse", "text.sse", "bash_rm.sse", "text.sse"])) do |h|
+    _ = try made(h, "ses_live1")
+    try File.write_text("#{h.work}/open.txt", "gone\n")
+    feed = try opened(h)
+    _ = try prompt(h, "ses_live1", "msg_live1", "Go")
+    asked = try read_until(feed, ["permission.asked"])
+    id = text_of(request_of(asked), "id")
+    try Test.eq([text_of(request_of(asked), "action"), text_of(request_of(asked), "sessionID")], ["bash", "ses_live1"])
+    try Test.eq(strings_of(field(request_of(asked), "resources")), ["rm open.txt"])
+    try Test.eq((try permissions(h, "ses_live1")).map { |item| text_of(item, "id") }, [id])
+    try Test.eq((try answered(h, "ses_live1", id, "{\"decision\":\"reject\"}")).status, 204)
+    done = try read_until(asked.feed, ENDS)
+    try Test.eq(replies_of(done.events), ["reject"])
+    try Test.eq(File.stat("#{h.work}/open.txt").ok?, true)
+    try Test.eq((try permissions(h, "ses_live1")).size, 0)
+    again = try answered(h, "ses_live1", id, "{\"decision\":\"once\"}")
+    try Test.eq("#{again.status} #{tag_of(again)}", "404 PermissionNotFoundError")
+    _ = try prompt(h, "ses_live1", "msg_live2", "Again")
+    second = try read_until(done.feed, ["permission.asked"])
+    try Test.eq(
+      (try answered(h, "ses_live1", text_of(request_of(second), "id"), "{\"decision\":\"once\"}")).status,
+      204,
+    )
+
+    ended = try read_until(second.feed, ENDS)
+    try Test.eq(replies_of(ended.events), ["once"])
+    try Test.eq(File.stat("#{h.work}/open.txt").ok?, false)
+    left(ended.feed)
+    ok()
+  end
+end
+
+# `always` is an allow for this session and nothing else: the same file written again does not ask, a call of another
+# tool does; `save` says what it covers, the call itself or, for a command that has one, its prefix.
+def test_always_allows_the_same_call_in_the_session_and_nothing_more() -> Result[Void]
+  H.using(asking(["write_file.sse", "text.sse", "write_file.sse", "text.sse", "bash_echo.sse", "text.sse"])) do |h|
+    _ = try made(h, "ses_live1")
+    feed = try opened(h)
+    _ = try prompt(h, "ses_live1", "msg_live1", "Go")
+    asked = try read_until(feed, ["permission.asked"])
+    try Test.eq(strings_of(field(request_of(asked), "save")), ["hello.txt"])
+    try Test.eq(
+      (try answered(h, "ses_live1", text_of(request_of(asked), "id"), "{\"decision\":\"always\"}")).status,
+      204,
+    )
+
+    first = try read_until(asked.feed, ENDS)
+    try Test.eq(replies_of(first.events), ["always"])
+    try Test.eq(File.stat("#{h.work}/hello.txt").ok?, true)
+    try File.write_text("#{h.work}/hello.txt", "stale\n")
+    _ = try prompt(h, "ses_live1", "msg_live2", "Again")
+    second = try read_until(first.feed, ENDS)
+    try Test.eq(types_of(second.events).include?("permission.asked"), false)
+    try Test.assert(try File.read_text("#{h.work}/hello.txt") != "stale\n", "the second write did not run")
+    _ = try prompt(h, "ses_live1", "msg_live3", "Other")
+    other = try read_until(second.feed, ["permission.asked"])
+    try Test.eq(text_of(request_of(other), "action"), "bash")
+    try Test.eq(strings_of(field(request_of(other), "save")), ["echo *", "tee other.txt"])
+    try Test.eq(
+      (try answered(h, "ses_live1", text_of(request_of(other), "id"), "{\"decision\":\"always\"}")).status,
+      204,
+    )
+
+    third = try read_until(other.feed, ENDS)
+    try Test.eq(File.stat("#{h.work}/other.txt").ok?, true)
+    left(third.feed)
+    ok()
+  end
+end
+
+# A request that is answered from the terminal's route is told replied with that answer, and so is one that a stop
+# denies, so the app keeps none that nothing waits for; a change under `.git/` is never allowed for the session: it has
+# no `save` and `always` for it is refused.
+def test_every_way_a_request_ends_is_told_and_a_protected_call_has_no_always() -> Result[Void]
+  H.using(asking(["write_git.sse", "text.sse", "bash_rm.sse"])) do |h|
+    _ = try made(h, "ses_live1")
+    feed = try opened(h)
+    _ = try prompt(h, "ses_live1", "msg_live1", "Go")
+    asked = try read_until(feed, ["permission.asked"])
+    id = text_of(request_of(asked), "id")
+    try Test.eq(JSON.get(request_of(asked), "save").ok?, false)
+    always = try answered(h, "ses_live1", id, "{\"decision\":\"always\"}")
+    try Test.eq("#{always.status} #{tag_of(always)}", "400 InvalidRequestError")
+    try Test.eq((try permissions(h, "ses_live1")).size, 1)
+    finn = Translate.finn_session_id("ses_live1")
+    try Test.eq((try H.approve(h, finn, "a1", Protocol.Decision.Allow)).status, 200)
+    first = try read_until(asked.feed, ENDS)
+    try Test.eq(replies_of(first.events), ["once"])
+    _ = try prompt(h, "ses_live1", "msg_live2", "Again")
+    waiting = try read_until(first.feed, ["permission.asked"])
+    try Test.eq((try permissions(h, "ses_live1")).size, 1)
+    _ = try api(h, "POST", "/api/session/ses_live1/interrupt", "")
+    stopped = try read_until(waiting.feed, ENDS)
+    try Test.eq(replies_of(stopped.events), ["reject"])
+    try Test.eq((try permissions(h, "ses_live1")).size, 0)
+    left(stopped.feed)
+    ok()
+  end
+end
+
+# What is not one of the three answers is refused and never allows: the request goes on waiting, nothing ran. A request
+# of another session or one that does not exist answers nothing.
+def test_an_answer_that_is_not_once_always_or_reject_allows_nothing() -> Result[Void]
+  H.using(asking(["bash_rm.sse", "text.sse"])) do |h|
+    _ = try made(h, "ses_live1")
+    _ = try made(h, "ses_live2")
+    try File.write_text("#{h.work}/open.txt", "kept\n")
+    feed = try opened(h)
+    _ = try prompt(h, "ses_live1", "msg_live1", "Go")
+    asked = try read_until(feed, ["permission.asked"])
+    id = text_of(request_of(asked), "id")
+    bodies = [
+      "",
+      "not json",
+      "[]",
+      "{}",
+      "{\"decision\":1}",
+      "{\"decision\":null}",
+      "{\"decision\":\"allow\"}",
+      "{\"decision\":\"ONCE\"}",
+      "{\"decision\":\"once \"}",
+      "{\"decision\":[\"once\"]}",
+    ]
+
+    for body in bodies
+      refused = try answered(h, "ses_live1", id, body)
+      try Test.eq("#{body} #{refused.status} #{tag_of(refused)}", "#{body} 400 InvalidRequestError")
+    end
+
+    for other in [["ses_live2", id], ["ses_live1", "per_a9"], ["ses_live1", "per_a1"], ["ses_nobody", id]]
+      lost = try answered(h, other[0], other[1], "{\"decision\":\"once\"}")
+      try Test.eq("#{other[0]} #{lost.status}", "#{other[0]} 404")
+    end
+
+    try Test.eq((try permissions(h, "ses_live1")).size, 1)
+    try Test.eq((try permissions(h, "ses_live2")).size, 0)
+    try Test.eq(File.stat("#{h.work}/open.txt").ok?, true)
+    try Test.eq((try answered(h, "ses_live1", id, "{\"decision\":\"reject\"}")).status, 204)
+    done = try read_until(asked.feed, ENDS)
+    left(done.feed)
+    ok()
+  end
+end
