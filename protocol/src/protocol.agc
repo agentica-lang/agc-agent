@@ -58,6 +58,7 @@ export Images.MAX_IMAGE_BYTES
 export Images.MAX_MESSAGE_IMAGES
 export Images.MAX_REQUEST_IMAGES
 export Images.MAX_REQUEST_IMAGE_BYTES
+export Images.shown_text
 export Images.MAX_MESSAGE_BODY_BYTES
 export Images.ImageInput
 export Images.ImageInfo

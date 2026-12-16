@@ -69,8 +69,9 @@ struct SendMessage
   ## Detached work (`finn -p --detach`): no client reads its turn, so the disconnect grace leaves that turn and the
   ## subagents it reaches alone. Left out, the message is never detached work, whoever is attached.
   detach: Optional[Bool] = none
-  ## Images beside the text, in order, after it for the model: the session's model must take images (`image.unsupported`
-  ## otherwise), and each is checked by its first bytes and the server's limits (`image.invalid`, `image.too_large`).
+  ## Images beside the text, in order, after it for the model: the session's model must take images
+  ## (`image.unsupported` otherwise), and each is checked by its first bytes and the server's limits (`image.invalid`,
+  ## `image.too_large`).
   images: Optional[List[Images.ImageInput]] = none
 end
 

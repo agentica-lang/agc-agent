@@ -220,7 +220,10 @@ def encode_group(
   fallback_ms: Int,
 ) -> EncodedMessage
   id = id_of(group, session_key)
-  return encode_user(id, group.items[0].text, fallback_ms) if group.kind == "user"
+  if group.kind == "user"
+    return encode_user(id, Protocol.shown_text(group.items[0].text, group.items[0].images), fallback_ms)
+  end
+
   return encode_idle(id, outcome_of(group.finish), fallback_ms) if group.kind == "idle"
 
   parts = parts_of(group.items, group.completed, fallback_ms)

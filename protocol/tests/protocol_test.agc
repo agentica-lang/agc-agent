@@ -96,7 +96,11 @@ def test_child_session_fields_round_trip() -> Result[Void]
     message_id: some("msg_a"),
     messages: [
       Protocol.StartedMessage(id: "msg_b", text: "first"),
-      Protocol.StartedMessage(id: "msg_a", text: "second"),
+      Protocol.StartedMessage(
+        id: "msg_a",
+        text: "second",
+        images: [Protocol.ImageInfo(media_type: "image/png", size: 68)],
+      ),
     ],
   )
 
@@ -465,9 +469,8 @@ def test_images_round_trip_and_are_checked() -> Result[Void]
   )
 
   info = Protocol.ImageInfo(media_type: "image/png", size: 68, name: some("a.png"))
-  history = (
-    "[{\"role\": \"user\", \"text\": \"look\", \"images\": [{\"media_type\": \"image/png\", \"size\": 68, \"name\": \"a.png\"}]}]"
-  )
+  shown = "{\"media_type\": \"image/png\", \"size\": 68, \"name\": \"a.png\"}"
+  history = "[{\"role\": \"user\", \"text\": \"look\", \"images\": [#{shown}]}]"
 
   session = try Protocol.decode_session(session_json(0, history))
   try Test.eq(session.history[0].images, [info])
@@ -846,4 +849,13 @@ def test_agent_list_round_trips_with_and_without_worktree() -> Result[Void]
   encoded = Protocol.encode_agent_list(list)
   try Test.eq(Protocol.decode_agent_list(encoded), ok(list))
   Test.eq(Protocol.agents_path("s1"), "/v1/sessions/s1/agents")
+end
+
+# A client that draws text alone shows an image-only message as a line for each image, never as an empty bubble.
+def test_shown_text_names_the_images() -> Result[Void]
+  named = Protocol.ImageInfo(media_type: "image/png", size: 68, name: some("a.png"))
+  bare = Protocol.ImageInfo(media_type: "image/webp", size: 12)
+  try Test.eq(Protocol.shown_text("", [named, bare]), "[Image: a.png]\n[Image: image/webp]")
+  try Test.eq(Protocol.shown_text("look", [named]), "look\n[Image: a.png]")
+  Test.eq(Protocol.shown_text("look", []), "look")
 end

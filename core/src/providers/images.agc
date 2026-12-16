@@ -1,9 +1,14 @@
-## The images of a message: what the server takes (PNG, JPEG, GIF and WebP, by their first bytes), the limits it holds,
-## and whether a model takes them. The bytes of an image never go into an error.
+## The images of a message: what the server takes (PNG, JPEG, GIF and WebP, by their first bytes), the limits it
+## holds, and whether a model takes them. The bytes of an image never go into an error.
 
 import LLM from "pkg/llm/llm"
 import Protocol from "pkg/protocol/protocol"
 import Catalog from "catalog"
+
+## The longest line of a session file: a record of a message holds its text and its images as base64. A byte limit
+## of the images cannot be over what the line takes of them.
+RECORD_BYTES = 16_777_216
+MAX_LIMIT_BYTES = (RECORD_BYTES / 4) * 3
 
 ## The limits of the server. An image, a message and a request (the history's images with the new ones) each have one.
 struct Limits
@@ -32,10 +37,7 @@ end
 ## whatever a client says) within the limits. Errors: `image.invalid`, `image.too_large`.
 def read(limits: Limits, inputs: List[Protocol.ImageInput]) -> Result[List[Attached]]
   if inputs.size > limits.message_images
-    return refused(
-      "a message takes at most #{limits.message_images} images, not #{inputs.size}",
-      "FINN_MAX_MESSAGE_IMAGES",
-    )
+    return refused("a message takes at most #{limits.message_images} images, not #{inputs.size}")
   end
 
   out: List[Attached] = []
@@ -55,6 +57,10 @@ def read(limits: Limits, inputs: List[Protocol.ImageInput]) -> Result[List[Attac
     kind = media_type(bytes)
     return error("#{label} is not a PNG, JPEG, GIF or WebP image", kind: Protocol.KIND_IMAGE_INVALID) if kind.none?
 
+    if not whole?(kind.unwrap!, bytes)
+      return error("#{label} ends before its header does", kind: Protocol.KIND_IMAGE_INVALID)
+    end
+
     total = total + bytes.size
     if total > limits.request_bytes
       return refused("the images of a message are over #{limits.request_bytes} bytes", "FINN_MAX_REQUEST_IMAGE_BYTES")
@@ -72,7 +78,7 @@ def fit(limits: Limits, history: List[LLM.Message], waiting: List[Attached], add
   held = images_of(history) + (waiting + added).map { |image| image.part }
   if held.size > limits.request_images
     message = "the request would carry #{held.size} images, over #{limits.request_images}"
-    return refused(message, "FINN_MAX_REQUEST_IMAGES")
+    return refused(message)
   end
 
   bytes = held.map { |part| decoded_size(part.data) }.sum
@@ -101,24 +107,38 @@ def takes(models: Models, model: String) -> Optional[Bool]
   none
 end
 
-## The error of `model` taking no images when `held` of them come with the message or the history.
-def unsupported(model: String, known: Optional[Bool], history: Bool) -> Result[Void]
+## Whether `model`, of which `known` says whether it takes images, may get them: a model that is known to take them
+## does; one that is not known to takes only those that are in the history already, never new ones (`added`); one
+## known not to takes none. Error `image.unsupported`.
+def unsupported(model: String, known: Optional[Bool], added: Bool) -> Result[Void]
+  return ok() if known == some(true) or (known.none? and not added)
+
   why = "Finn does not know that it takes images"
   if known == some(false)
     why = "the model catalog lists it as text only"
   end
 
-  way = "add it to `image_models` of its provider in the config file or to FINN_IMAGE_MODELS if it does"
-  if history
-    way = "switch to a model that takes images (/model), or fork the session from before them"
-  end
-
-  subject = "the message has images"
-  if history
-    subject = "the session's history has images"
+  way = "switch to a model that takes images (/model), or fork the session from before them"
+  subject = "the session's history has images"
+  if added
+    way = "add it to `image_models` of its provider in the config file or to FINN_IMAGE_MODELS if it does"
+    subject = "the message has images"
   end
 
   error("#{subject} and the model #{model} takes none: #{why}; #{way}", kind: Protocol.KIND_IMAGE_UNSUPPORTED)
+end
+
+## The index of the last user message that holds text or an image (a task; the tool results hold neither), or the size
+## when there is none.
+def last_task(history: List[LLM.Message]) -> Int
+  at = history.size
+  for i in 0...history.size
+    if history[i].role == LLM.Role.User and history[i].content.any? { |block| task?(block) }
+      at = i
+    end
+  end
+
+  at
 end
 
 ## The images in `messages`, in order.
@@ -144,6 +164,14 @@ def blocks(text: String, images: List[Attached]) -> List[LLM.Block]
   parts
 end
 
+## The bytes that the record of a user message takes in the session file for `texts` and `images`: a text is in the
+## record up to three times (the text, what was typed, its part).
+def record_bytes(texts: List[String], images: List[Attached]) -> Int
+  text = texts.map { |each| JSON.encode(JSON.from(each)).bytesize }.sum
+  data = images.map { |image| image.part.data.bytesize + NAME_ROOM }.sum
+  text * 3 + data
+end
+
 ## What clients see of an image.
 def info(image: Attached) -> Protocol.ImageInfo
   Protocol.ImageInfo(media_type: image.part.media_type, size: decoded_size(image.part.data), name: image.name)
@@ -163,7 +191,28 @@ end
 
 private
 
-def refused[T](what: String, setting: String) -> Result[T]
+NAME_ROOM = 512
+
+def task?(block: LLM.Block) -> Bool
+  case block
+    LLM.Block.Text(_), LLM.Block.Image(_) -> true
+    _ -> false
+  end
+end
+
+# An image that ends before its header does is a cut file, which a provider refuses.
+def whole?(kind: String, bytes: Bytes) -> Bool
+  case kind
+    "image/png" -> bytes.size >= 33 and bytes.drop(12).take(4) == "IHDR".bytes
+    "image/jpeg" -> bytes.size >= 20
+    "image/gif" -> bytes.size >= 13
+    _ -> bytes.size >= 20 and ["VP8 ", "VP8L", "VP8X"].any? { |chunk| bytes.drop(12).take(4) == chunk.bytes }
+  end
+end
+
+def refused[T](what: String, setting: String = "") -> Result[T]
+  return error(what, kind: Protocol.KIND_IMAGE_TOO_LARGE) if setting.empty?
+
   error("#{what} (the limit is set by #{setting})", kind: Protocol.KIND_IMAGE_TOO_LARGE)
 end
 

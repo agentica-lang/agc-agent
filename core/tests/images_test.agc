@@ -8,10 +8,26 @@ import H from "support/harness"
 MODEL = "qwen2.5-0.5b-instruct"
 PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC"
 GIF = "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"
+JPEG = (
+  "/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP////////////////////////////////////////////////////////////////////////" +
+  "//////wgALCAABAAEBAREA/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxA="
+)
+WEBP = "UklGRhoAAABXRUJQVlA4TA0AAAAvAAAAEAcQERGIiP4HAA=="
+WAV = "UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQAAAAA="
+SIGNATURE = "iVBORw0KGgo="
 
 def png() -> Protocol.ImageInput = Protocol.ImageInput(data: PNG, name: some("shot.png"))
 
 def gif() -> Protocol.ImageInput = Protocol.ImageInput(data: GIF)
+
+def large(size: Int) -> Protocol.ImageInput
+  head = Base64.strict_decode64(PNG).unwrap!.take(33)
+  Protocol.ImageInput(data: Base64.strict_encode64(head + ("x" * (size - 33)).bytes))
+end
+
+def attached(data: String) -> Images.Attached
+  Images.Attached(part: LLM.ImagePart(media_type: "image/png", data: data))
+end
 
 def vision() -> H.Setup = H.Setup(replies: ["text.sse", "text.sse"], image_models: [MODEL])
 
@@ -80,8 +96,7 @@ def test_text_and_two_images_reach_the_model_in_order_and_survive_a_restart() ->
 end
 
 # A model that does not take images gets no request and stores nothing, and the error says how to turn it on; the
-# draft can go as text after. The same goes for a session whose history has images once the model changes: it is
-# refused, never sent without them, until the model takes them again.
+# draft can go as text after.
 def test_a_model_without_images_gets_no_request_and_nothing_is_stored() -> Result[Void]
   H.using(H.Setup(replies: ["text.sse"])) do |h|
     id = try H.new_session(h)
@@ -99,25 +114,68 @@ def test_a_model_without_images_gets_no_request_and_nothing_is_stored() -> Resul
   end
 end
 
-def test_a_switch_to_a_model_without_images_refuses_the_next_message_and_back_works() -> Result[Void]
-  H.using(vision()) do |h|
+# A switch to a model that Finn does not know to take images keeps the session going with text, since the history's
+# images are what the model that took them left; a new image is refused there.
+def test_a_switch_to_a_model_not_known_to_take_images_goes_on_with_text_and_refuses_new_images() -> Result[Void]
+  H.using(H.Setup(replies: ["text.sse", "text.sse", "text.sse"], image_models: [MODEL])) do |h|
     id = try H.new_session(h)
     sub = try H.subscribe(h, id)
     _ = try H.send_images(h, id, "Look.", [png()])
     sub = try H.until(sub, Protocol.EventKind.TurnFinished)
     other = Protocol.UpdateSession(model: some("other-model"))
     try Test.eq((try H.update(h, id, other)).status, 200)
-    refused = try H.send(h, id, "And?")
+    refused = try H.send_images(h, id, "More.", [png()])
     try Test.eq(refused.status, 409)
-    failure = try failure_of(refused)
-    try Test.eq(failure.kind, Protocol.KIND_IMAGE_UNSUPPORTED)
-    try Test.assert(failure.message.include?("history"), failure.message)
-    try Test.eq((try H.session(h, id)).history.size, 2)
+    try Test.assert((try failure_of(refused)).message.include?("other-model"), refused.text)
+    try Test.eq((try H.send(h, id, "And?")).status, 202)
+    sub = try H.until(sub.with(seen: []), Protocol.EventKind.TurnFinished)
     _ = try H.update(h, id, Protocol.UpdateSession(model: some(MODEL)))
-    _ = try H.send(h, id, "And?")
+    _ = try H.send_images(h, id, "Again.", [png()])
     sub = try H.until(sub.with(seen: []), Protocol.EventKind.TurnFinished)
     H.close(sub)
-    Test.eq((try H.session(h, id)).history.size, 4)
+    Test.eq((try H.session(h, id)).history.size, 6)
+  end
+end
+
+# The running turn keeps its model while the session's changes, so a message queued into it is checked against the
+# turn's: a text model gets no image after a switch to one that takes them.
+def test_a_queued_image_is_checked_against_the_running_turns_model() -> Result[Void]
+  H.using(H.Setup(replies: ["text_length.sse@hold", "text.sse"], image_models: [MODEL])) do |h|
+    id = try H.new_session(h)
+    sub = try H.subscribe(h, id)
+    try Test.eq((try H.update(h, id, Protocol.UpdateSession(model: some("other-model")))).status, 200)
+    _ = try H.send(h, id, "Hi.")
+    sub = try H.until(sub, Protocol.EventKind.TurnStarted)
+    try Test.eq((try H.update(h, id, Protocol.UpdateSession(model: some(MODEL)))).status, 200)
+    refused = try H.send_images(h, id, "Look.", [png()])
+    try Test.eq(refused.status, 409)
+    try Test.eq((try failure_of(refused)).kind, Protocol.KIND_IMAGE_UNSUPPORTED)
+    H.release(h)
+    sub = try H.until(sub, Protocol.EventKind.TurnFinished)
+    H.close(sub)
+    Test.eq((try H.idle(h, id)).history.select { |m| not m.images.empty? }.size, 0)
+  end
+end
+
+# The turn that a cut answer ends starts the next one with the model of then: when that model cannot take the queue's
+# images, the queue is dropped and told with `queue_dropped`, as a stop does, and no request is made.
+def test_a_queue_that_the_next_turns_model_cannot_take_is_dropped_and_told() -> Result[Void]
+  H.using(H.Setup(replies: ["text_length.sse@hold", "text.sse"], image_models: [MODEL])) do |h|
+    id = try H.new_session(h)
+    sub = try H.subscribe(h, id)
+    _ = try H.send(h, id, "Hi.")
+    sub = try H.until(sub, Protocol.EventKind.TurnStarted)
+    try Test.eq((try H.send_images(h, id, "", [png()])).status, 202)
+    try Test.eq((try H.send(h, id, "More.")).status, 202)
+    try Test.eq((try H.update(h, id, Protocol.UpdateSession(model: some("other-model")))).status, 200)
+    H.release(h)
+    sub = try H.until(sub, Protocol.EventKind.Error)
+    H.close(sub)
+    told = error_messages(sub.seen)
+    try Test.eq(told.size, 1)
+    try Test.assert(told[0].include?("2 queued message(s) were not sent") and told[0].include?("other-model"), told[0])
+    try Test.eq(sub.seen.select { |s| Protocol.event_kind(s.event) == Protocol.EventKind.TurnStarted }.size, 1)
+    Test.eq((try H.idle(h, id)).history.select { |m| m.text == "More." }.size, 0)
   end
 end
 
@@ -170,8 +228,7 @@ def delivered_images(event: Protocol.Event) -> List[Protocol.ImageInfo]
 end
 
 # Bytes that are no PNG, JPEG, GIF or WebP, whatever the name says, and text that is no base64, are
-# `image.invalid`; each
-# limit is `image.too_large` and names the setting; nothing of a refused message is stored.
+# `image.invalid`; each limit is `image.too_large`; nothing of a refused message is stored.
 def test_wrong_bytes_and_each_limit_are_refused_before_anything_is_stored() -> Result[Void]
   limits = Images.Limits(image_bytes: 50, message_images: 2, request_images: 3, request_bytes: 60)
   setup = H.Setup(replies: ["text.sse"], image_models: [MODEL], image_limits: some(limits))
@@ -185,7 +242,7 @@ def test_wrong_bytes_and_each_limit_are_refused_before_anything_is_stored() -> R
     end
 
     try too_large(h, id, [png()], "FINN_MAX_IMAGE_BYTES")
-    try too_large(h, id, [gif(), gif(), gif()], "FINN_MAX_MESSAGE_IMAGES")
+    try too_large(h, id, [gif(), gif(), gif()], "at most 2 images")
     try Test.eq((try H.session(h, id)).history.size, 0)
     sub = try H.subscribe(h, id)
     _ = try H.send_images(h, id, "One.", [gif()])
@@ -262,4 +319,122 @@ def test_the_catalog_says_which_models_take_images() -> Result[Void]
 
   models = try Catalog.parse(listed)
   Test.eq(models.map { |m| [m.id, m.images.to_s] }, [["reads", "false"], ["sees", "true"], ["silent", "false"]])
+end
+
+def refusal_of[T](result: Result[T]) -> String
+  case result
+    ok(_) -> "none"
+    error(e) -> "#{e.kind} #{e.message}"
+  end
+end
+
+# The four limits hold at the edge (an image of exactly the size, a message of exactly the count, the bytes of a
+# message and the images and bytes of a request exactly full) and refuse one over, naming the setting.
+def test_each_limit_holds_at_the_edge_and_refuses_one_over() -> Result[Void]
+  limits = Images.Limits(image_bytes: 69, message_images: 2, request_images: 3, request_bytes: 207)
+  two = [png(), png()]
+  try Test.eq(refusal_of(Images.read(limits, two)), "none")
+  try Test.assert(refusal_of(Images.read(limits, two + [png()])).include?("at most 2 images"), "count")
+  try Test.assert(refusal_of(Images.read(limits.with(image_bytes: 68), two)).include?("FINN_MAX_IMAGE_BYTES"), "size")
+  small = limits.with(request_bytes: 137)
+  try Test.assert(refusal_of(Images.read(small, two)).include?("FINN_MAX_REQUEST_IMAGE_BYTES"), "bytes")
+
+  held = LLM.Message(role: LLM.Role.User, content: Images.blocks("", [attached(PNG), attached(PNG)]))
+  try Test.eq(Images.fit(limits, [held], [attached(PNG)], []).ok?, true)
+  try Test.eq(Images.fit(limits, [held], [], [attached(PNG)]).ok?, true)
+  over = Images.fit(limits, [held], [attached(PNG)], [attached(PNG)])
+  try Test.assert(refusal_of(over).include?("over 3"), "request images")
+  tight = Images.fit(limits.with(request_bytes: 206), [held], [attached(PNG)], [])
+  Test.assert(refusal_of(tight).include?("FINN_MAX_REQUEST_IMAGE_BYTES"), "request bytes")
+end
+
+# The first bytes decide the format: JPEG, GIF and WebP as well as PNG, and a WAV (RIFF too) or a file that ends at
+# its signature or header is no image.
+def test_the_first_bytes_decide_the_format() -> Result[Void]
+  inputs = [PNG, JPEG, GIF, WEBP].map { |data| Protocol.ImageInput(data: data) }
+  read = try Images.read(Images.Limits(), inputs)
+  try Test.eq(read.map { |image| image.part.media_type }, ["image/png", "image/jpeg", "image/gif", "image/webp"])
+  for data in [WAV, SIGNATURE, "R0lGODlhAQAB", "/9j/"]
+    refused = refusal_of(Images.read(Images.Limits(), [Protocol.ImageInput(data: data)]))
+    try Test.assert(refused.start_with?(Protocol.KIND_IMAGE_INVALID), "#{data}: #{refused}")
+  end
+
+  ok()
+end
+
+def error_messages(seen: List[H.Seen]) -> List[String]
+  seen.flat_map do |s|
+    case s.event
+      Protocol.Event.Error(failure) -> [failure.message]
+      _ -> []
+    end
+  end
+end
+
+# A message accepted into a running turn is committed with the others as one record of the session file, which has a
+# line: one whose text and images would pass it is refused with 413, and the turn goes on.
+def test_a_queue_over_a_record_of_the_file_is_refused_and_the_turn_goes_on() -> Result[Void]
+  setup = H.Setup(replies: ["write_file.sse", "text.sse"], image_models: [MODEL])
+  H.using(setup) do |h|
+    id = try H.new_session(h)
+    sub = try H.subscribe(h, id)
+    _ = try H.send(h, id, "Write hello.txt.")
+    sub = try H.until(sub, Protocol.EventKind.ApprovalRequested)
+    images = [large(3_700_000), large(3_700_000), large(3_700_000)]
+    refused = try H.send_images(h, id, "x" * 1_000_000, images)
+    try Test.eq(refused.status, 413)
+    _ = try H.approve(h, id, (try H.approval(sub)).approval_id, Protocol.Decision.Allow)
+    sub = try H.until(sub, Protocol.EventKind.TurnFinished)
+    H.close(sub)
+    Test.eq(error_messages(sub.seen), [])
+  end
+end
+
+# A turn that began with an image alone and was cut by a restart does not take the answer of the turn before as its
+# own: the session shows it, and the model gets it, once.
+def test_a_cut_turn_of_an_image_only_message_keeps_the_earlier_answer_once() -> Result[Void]
+  setup = H.Setup(replies: ["text.sse", "write_file.sse", "text.sse"], image_models: [MODEL])
+  H.using(setup) do |h|
+    id = try H.new_session(h)
+    sub = try H.subscribe(h, id)
+    _ = try H.send(h, id, "Hi.")
+    sub = try H.until(sub, Protocol.EventKind.TurnFinished)
+    _ = try H.send_images(h, id, "", [png()])
+    sub = try H.until(sub, Protocol.EventKind.ApprovalRequested)
+    H.close(sub)
+    H.restarted(h, setup, "") do |r|
+      shown = (try H.session(r, id)).history.select { |m| m.text.include?("pleasure") }
+      try Test.eq(shown.size, 1)
+      _ = try H.send(r, id, "Next.")
+      _ = try H.idle(r, id)
+      messages = try H.request_messages(r, 3)
+      Test.eq(messages.select { |m| JSON.encode(m).include?("pleasure") }.size, 1)
+    end
+  end
+end
+
+# Messages queued with an image each, which a cut answer leaves for the next turn, go to the model as one message
+# with both images after the text, and each is delivered with its own.
+def test_the_images_of_merged_messages_reach_the_model() -> Result[Void]
+  setup = H.Setup(replies: ["text_length.sse@hold", "text.sse"], image_models: [MODEL])
+  H.using(setup) do |h|
+    id = try H.new_session(h)
+    sub = try H.subscribe(h, id)
+    _ = try H.send(h, id, "Hi.")
+    sub = try H.until(sub, Protocol.EventKind.TurnStarted)
+    _ = try H.send_images(h, id, "A.", [png()])
+    _ = try H.send_images(h, id, "B.", [gif()])
+    H.release(h)
+    sub = try H.until(sub, Protocol.EventKind.TurnFinished)
+    sub = try H.until(sub, Protocol.EventKind.TurnFinished)
+    H.close(sub)
+    delivered = sub.seen.map { |s| s.event }.flat_map { |e| [delivered_images(e).size] }.select { |n| n > 0 }
+    try Test.eq(delivered, [1, 1])
+    _ = try H.next_request(h)
+    messages = try JSON.list(try JSON.get(try JSON.parse((try H.next_request(h)).body), "messages"))
+    content = try JSON.list(try JSON.get(messages.last, "content"))
+    try Test.eq(content.size, 3)
+    try Test.eq(content.drop(1), [image_part("image/png", PNG), image_part("image/gif", GIF)])
+    ok()
+  end
 end

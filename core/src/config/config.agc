@@ -135,10 +135,10 @@ struct Options
   max_tokens: Optional[Int] = none
   ## How many times a session may be woken (`Core.Host`) per user message (`FINN_WAKES_MAX`); 0 has no cap.
   wakes_max: Int = WAKES_MAX
-  ## The limits of the images of a message and of a request (`FINN_MAX_IMAGE_BYTES`, `FINN_MAX_MESSAGE_IMAGES`,
-  ## `FINN_MAX_REQUEST_IMAGES`, `FINN_MAX_REQUEST_IMAGE_BYTES`); none takes the defaults of `Images.Limits`.
+  ## The byte limits of an image and of the images of a request (`FINN_MAX_IMAGE_BYTES`,
+  ## `FINN_MAX_REQUEST_IMAGE_BYTES`); none takes the defaults of `Images.Limits`.
   image_limits: Optional[Images.Limits] = none
-  ## The models that take images besides those the catalog says (`FINN_IMAGE_MODELS`, a comma list), for every provider.
+  ## The models that take images besides those the catalog says (`FINN_IMAGE_MODELS`, a comma list), for all.
   image_models: List[String] = []
   ## How many subagents of one session (`agent`) run at once (`FINN_SUBAGENTS_MAX`); 0 has no cap.
   subagents_max: Int = 0
@@ -1245,8 +1245,6 @@ def image_limits(read: Fn[String, Result[String]]) -> Result[Images.Limits]
   ok(
     Images.Limits(
       image_bytes: try image_limit(read, "FINN_MAX_IMAGE_BYTES", defaults.image_bytes),
-      message_images: try image_limit(read, "FINN_MAX_MESSAGE_IMAGES", defaults.message_images),
-      request_images: try image_limit(read, "FINN_MAX_REQUEST_IMAGES", defaults.request_images),
       request_bytes: try image_limit(read, "FINN_MAX_REQUEST_IMAGE_BYTES", defaults.request_bytes),
     ),
   )
@@ -1255,8 +1253,8 @@ end
 def image_limit(read: Fn[String, Result[String]], name: String, fallback: Int) -> Result[Int]
   for text in option_list(set(read, name))
     case text.to_i
-      ok(limit) if limit > 0 -> return ok(limit)
-      _ -> return error("#{name} must be a number above 0, not #{text.inspect}")
+      ok(limit) if limit > 0 and limit <= Images.MAX_LIMIT_BYTES -> return ok(limit)
+      _ -> return error("#{name} must be a number of bytes from 1 to #{Images.MAX_LIMIT_BYTES}, not #{text.inspect}")
     end
   end
 

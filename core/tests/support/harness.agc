@@ -614,7 +614,14 @@ end
 def auth(h: Harness) -> List[HTTP.Header] = [HTTP.Header(name: "Authorization", value: "Bearer #{h.token}")]
 
 def call(h: Harness, method: String, path: String, body: String, headers: List[HTTP.Header]) -> Result[Answer]
-  got = try Exchange.whole(method, "#{h.url}#{path}", body.bytes, headers, HTTP.ClientOptions(timeout_ms: WAIT_MS))
+  got = try Exchange.whole(
+    method,
+    "#{h.url}#{path}",
+    body.bytes,
+    headers,
+    HTTP.ClientOptions(timeout_ms: WAIT_MS, max_body_bytes: 25_000_000),
+  )
+
   ok(Answer(status: got.status, text: try String.from_bytes(got.body)))
 end
 
@@ -659,13 +666,13 @@ def send(h: Harness, id: String, text: String) -> Result[Answer]
   post(h, Protocol.messages_path(id), Protocol.encode_send_message(Protocol.SendMessage(text: text)))
 end
 
-## A send with the message id the client picked.
 ## A send with images beside the text.
 def send_images(h: Harness, id: String, text: String, images: List[Protocol.ImageInput]) -> Result[Answer]
   body = Protocol.encode_send_message(Protocol.SendMessage(text: text, images: some(images)))
   post(h, Protocol.messages_path(id), body)
 end
 
+## A send with the message id the client picked.
 def send_as(h: Harness, id: String, text: String, message_id: String) -> Result[Answer]
   post(
     h,

@@ -84,6 +84,15 @@ end
 struct StartedMessage
   id: String
   text: String
+  ## Its images, as `message_queued` tells them.
+  images: List[Images.ImageInfo] = []
+end
+
+## A message without images has no `images` key, as an older server sent it.
+struct StartedMessageWire
+  id: String
+  text: String
+  images: JSON.Field[List[Images.ImageInfo]]
 end
 
 struct TextDelta
@@ -500,6 +509,7 @@ def shape() -> List[String]
   records = [
     Wire.record("TurnStarted", TurnStarted.members),
     Wire.record("StartedMessage", StartedMessage.members),
+    Wire.record("StartedMessageWire", StartedMessageWire.members),
     Wire.record("TextDelta", TextDelta.members),
     Wire.record("ThinkingDelta", ThinkingDelta.members),
     Wire.record("ToolStarted", ToolStarted.members),
@@ -741,7 +751,7 @@ struct TurnStartedWire
   message_id: JSON.Field[String]
   model: JSON.Field[String]
   provider: JSON.Field[String]
-  messages: JSON.Field[List[StartedMessage]]
+  messages: JSON.Field[List[StartedMessageWire]]
 end
 
 struct TurnFinishedWire
@@ -833,17 +843,18 @@ def decode_resolved(data: String) -> Result[Event]
   ok(Event.ApprovalResolved(ApprovalResolved(approval_id: wire.approval_id, decision: decision, source: source)))
 end
 
-def listed(field: JSON.Field[List[StartedMessage]]) -> List[StartedMessage]
+def listed(field: JSON.Field[List[StartedMessageWire]]) -> List[StartedMessage]
   case field
-    JSON.Field.Value(found) -> found
+    JSON.Field.Value(found) ->
+      found.map { |m| StartedMessage(id: m.id, text: m.text, images: Wire.optional(m.images).unwrap_or([])) }
     _ -> []
   end
 end
 
-def started_messages(found: List[StartedMessage]) -> JSON.Field[List[StartedMessage]]
+def started_messages(found: List[StartedMessage]) -> JSON.Field[List[StartedMessageWire]]
   return JSON.Field.Absent if found.empty?
 
-  JSON.Field.Value(found)
+  JSON.Field.Value(found.map { |m| StartedMessageWire(id: m.id, text: m.text, images: Images.listed(m.images)) })
 end
 
 def decode_turn_started(data: String) -> Result[Event]

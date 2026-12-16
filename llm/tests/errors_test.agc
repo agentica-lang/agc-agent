@@ -484,6 +484,15 @@ def refused(result: Result[LLM.Stream]) -> String
   end
 end
 
+def test_a_parsed_message_is_cut_short_and_holds_no_image_data() -> Result[Void]
+  echo = "bad image data:image/png;base64,#{"QUJD" * 5000} and more"
+  body = JSON.encode(JSON.from({"error": {"message": echo}})).bytes
+  e = try failure(400, body)
+  try Test.eq(e.kind, INVALID)
+  try Test.eq(e.message.include?("QUJDQUJD"), false)
+  Test.eq(e.message.length < 600, true)
+end
+
 def failure(status: Int, body: Bytes) -> Result[Error]
   result: Result[Void] = Errors.from_status(status, [], body)
   case result

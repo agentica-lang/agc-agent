@@ -28,6 +28,12 @@ struct ImageInfo
   name: Optional[String] = none
 end
 
+## What a client that draws text alone shows of a message: its text, then a line `[Image: name]` for each image.
+def shown_text(text: String, images: List[ImageInfo]) -> String
+  notes = images.map { |image| "[Image: #{image.name.unwrap_or(image.media_type)}]" }
+  ([text].select { |said| not said.empty? } + notes).join("\n")
+end
+
 ## The images of a message as a field of its wire record, left out when it has none.
 def listed(images: List[ImageInfo]) -> JSON.Field[List[ImageInfo]]
   return JSON.Field.Absent if images.empty?

@@ -32,6 +32,7 @@ export Http.transport
 export Http.close_transport
 export Errors.KIND_REQUEST_TOO_LARGE
 export Errors.KIND_CONTEXT_OVERFLOW
+export Errors.KIND_INVALID_REQUEST
 export Anthropic.anthropic
 export OpenAIChat.openai_chat
 export OpenAIResponses.openai_responses

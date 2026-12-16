@@ -28,8 +28,9 @@ core/src/            one folder per domain: config/ (settings, CLI, the extensio
                      file, which reach the files only through the port of storage.agc (`disk`, or `memory` for tests);
                      the prompt; builtins.agc: the skills, MCP and the approval on the extension registry), agent/ (the
                      loop, compaction), providers/ (the presets and the user's providers, what a server offers, the
-                     stored keys and logins, the model catalog, the images of a message: formats, limits, which models take them), tools/ (the tools and their sandbox), ext/ (MCP,
-                     skills), approval/ (the approval extension: rules, session allows); core/tests stay flat
+                     stored keys and logins, the model catalog, the images of a message: formats, limits, which
+                     models take them), tools/ (the tools and their sandbox), ext/ (MCP, skills), approval/ (the approval
+                     extension: rules, session allows); core/tests stay flat
 core/tests/mcp_*     the MCP client is the `mcp` package of agentica-lang/packages; tests/fixtures/mcp_http_peer.py is
                      the HTTP server that mcp_test.agc runs against (Python standard library)
 client/              what every client shares: finding or starting the server, the HTTP calls and `Backend` (them
@@ -115,8 +116,8 @@ A package is added by the phase that needs it, never as an empty folder.
 - `make live-fireworks`: one real call to Fireworks (`FIREWORKS_API_KEY`,
   `FIREWORKS_MODEL`); it skips without the key. It costs money: only with the
   owner's yes, never in CI.
-- `make smoke-anthropic`: four calls to `claude-haiku-5-5` (text, a tool
-  round, a cache read) with `ANTHROPIC_API_KEY`, else `ANTHROPIC_AUTH_TOKEN`,
+- `make smoke-anthropic`: five calls to `claude-haiku-5-5` (text, a tool
+  round, a cache read, the colour of an image) with `ANTHROPIC_API_KEY`, else `ANTHROPIC_AUTH_TOKEN`,
   else the token of `ant auth login`; it skips without any. It costs money:
   only with the owner's yes, never in CI. The token is never printed.
 - `make live-anthropic-core`: a core session on `claude-haiku-5-5` (three

@@ -290,6 +290,8 @@ struct Running
   shown: Int = 0
   ## The place in the display of the turn's first user message: those from there on, queued ones too, are the turn's.
   first_item: Int = 0
+  ## The setup the turn started with: the session's model may change while it runs, the turn's does not.
+  setup: Optional[Setup] = none
 end
 
 ## A command a client runs in the session folder.

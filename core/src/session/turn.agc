@@ -142,8 +142,23 @@ def start_turn(
   case admitted(state, carried)
     error(e) ->
       answer(reply, error(e.message, kind: e.kind))
-      return state
+      return told_dropped(state, source, e.message)
     ok(_) -> nil
+  end
+
+  # The queue is committed as one record, and the next turn's user record holds the same texts and images: both stay
+  # under the line of the file, since a message accepted into a running turn has no one to tell when they do not.
+  held = carried
+  queued_texts = [typed]
+  if state.turn.some?
+    held = state.queued.flat_map { |waiting| waiting.images } + images
+    queued_texts = texts(state.queued) + [typed]
+  end
+
+  if not held.empty? and Images.record_bytes(queued_texts, held) > Images.RECORD_BYTES
+    message = "the message and its images would not fit a record of the session file (#{Images.RECORD_BYTES} bytes)"
+    answer(reply, error(message, kind: Protocol.KIND_IMAGE_TOO_LARGE))
+    return state
   end
 
   for running in option_list(state.turn)
@@ -363,6 +378,7 @@ def start_turn(
     shown: state.display.size + items.size,
     first_item: state.display.size,
     round_at: state.display.size + items.size,
+    setup: some(state.setup),
   )
 
   started = state.with(
@@ -387,7 +403,7 @@ def start_turn(
     message_id: items[items.size - 1].id,
     model: some(state.setup.model),
     provider: some(provider_of(state.setup)),
-    messages: items.map { |m| Protocol.StartedMessage(id: m.id.unwrap_or(""), text: m.text) },
+    messages: items.map { |m| Protocol.StartedMessage(id: m.id.unwrap_or(""), text: m.text, images: m.images) },
   )
 
   Stream.emit(noted(started, source), Protocol.Event.TurnStarted(begun))
@@ -1028,14 +1044,20 @@ struct Job
   address: Address[Session.Msg]
 end
 
-# Images go to a model that takes them, within the limits of the request: those of the session's history, those
-# that wait
-# in its queue and the `added` ones. Nothing is stored or sent before this passes.
+# Images go to a model that takes them, within the limits of the request: those of the session's history, those that
+# wait in its queue and the `added` ones. Nothing is stored or sent before this passes. The running turn keeps its own
+# model whatever the session's is now, so a message queued into it is checked against that one; the next turn is
+# checked again with the model it gets. A model that is not known to take images refuses new images only: those that
+# are there already are refused on a known "no".
 def admitted(state: Session.State, added: List[Images.Attached]) -> Result[Void]
   waiting = state.queued.flat_map { |unread| unread.images }
   return ok() if added.empty? and waiting.empty? and Images.images_of(state.history).empty?
 
   setup = state.setup
+  for running in option_list(state.turn)
+    setup = running.setup.unwrap_or(setup)
+  end
+
   models = Images.Models(
     catalog: setup.catalog,
     provider: setup.catalog_provider,
@@ -1043,10 +1065,8 @@ def admitted(state: Session.State, added: List[Images.Attached]) -> Result[Void]
     wait_ms: setup.catalog_wait_ms,
   )
 
-  known = Images.takes(models, setup.model)
-  return Images.unsupported(setup.model, known, added.empty?) if known != some(true)
-
-  Images.fit(setup.image_limits.unwrap_or(Images.Limits()), state.history, waiting, added)
+  try Images.unsupported(setup.model, Images.takes(models, setup.model), not added.empty?)
+  Images.fit(state.setup.image_limits.unwrap_or(Images.Limits()), state.history, waiting, added)
 end
 
 def run_turn(job: Job) -> Void
@@ -1252,11 +1272,11 @@ def next_turn(state: Session.State) -> Session.State
   return state if state.queued.empty?
   return Stream.unsent(state) if state.broken.some?
 
+  # The model may have changed since the messages were queued: the queue that its images or the history's make
+  # impossible to send is dropped, told as a stop does.
   idle = state.with(queued: [])
   case admitted(idle, state.queued.flat_map { |waiting| waiting.images })
-    error(e) ->
-      message = "#{state.queued.size} queued message(s) were not sent: #{e.message}"
-      return Stream.emit(idle, Protocol.Event.Error(Protocol.Failure(kind: e.kind, message: message)))
+    error(e) -> return not_sent(idle, state.queued.size, e.message)
     ok(_) -> nil
   end
 
@@ -1275,7 +1295,7 @@ def next_turn(state: Session.State) -> Session.State
   end
 
   started = start_turn(
-    state.with(queued: []),
+    idle,
     texts(state.queued).join("\n\n"),
     none,
     first,
@@ -1301,6 +1321,23 @@ def next_turn(state: Session.State) -> Session.State
   end
 
   started
+end
+
+# A wake that cannot start a turn (the model cannot take the history's images) is told to the user, who has no other
+# way to know that it was not sent.
+def told_dropped(state: Session.State, source: Optional[String], why: String) -> Session.State
+  for from in option_list(source)
+    message = "a note from #{from} was not sent: #{why}"
+    failure = Protocol.Failure(kind: Protocol.KIND_QUEUE_DROPPED, message: message)
+    return Stream.emit(state, Protocol.Event.Error(failure))
+  end
+
+  state
+end
+
+def not_sent(state: Session.State, count: Int, why: String) -> Session.State
+  message = "#{count} queued message(s) were not sent: #{why}"
+  Stream.emit(state, Protocol.Event.Error(Protocol.Failure(kind: Protocol.KIND_QUEUE_DROPPED, message: message)))
 end
 
 # The headers of the provider's calls, with the id of the session where they ask for it.

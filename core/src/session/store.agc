@@ -30,7 +30,7 @@ TITLE_EXTENSION = ".title.json"
 TITLE_LINES = 64
 TITLE_BYTES = 262_144
 CONTENT = ["user", "queued", "messages", "answer", "compaction", "parked", "parked_set", "pending"]
-MAX_LINE_BYTES = 16_777_216
+MAX_LINE_BYTES = Images.RECORD_BYTES
 MAX_WRITE_BYTES = 1_048_576
 ## A node of the tree has this much of its answer.
 ANSWER_CHARS = 200

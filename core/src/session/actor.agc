@@ -1033,27 +1033,8 @@ def end_cut_turn(state: Session.State, cut: Cut, messages: Int, folded: Optional
   history = out.history.take(messages)
   texts = case folded
     some(f) -> f.texts + Turn.answer_texts(history.drop(f.at))
-    none -> Turn.answer_texts(history.drop(turn_message(history) + 1))
+    none -> Turn.answer_texts(history.drop(Images.last_task(history) + 1))
   end
 
   Turn.ended(out, cut.turn_id, texts, Protocol.StopReason.Cancelled)
-end
-
-# Where the last turn began: its user message is the last one with text (tool results have none).
-def turn_message(history: List[LLM.Message]) -> Int
-  at = history.size
-  for i in 0...history.size
-    if history[i].role == LLM.Role.User and history[i].content.any? { |b| text_block?(b) }
-      at = i
-    end
-  end
-
-  at
-end
-
-def text_block?(block: LLM.Block) -> Bool
-  case block
-    LLM.Block.Text(_) -> true
-    _ -> false
-  end
 end

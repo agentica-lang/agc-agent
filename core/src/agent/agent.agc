@@ -218,10 +218,13 @@ def run(started: Turn) -> Outcome
           end
         end
 
-        turn.link.emit.call(
-          Protocol.Event.Error(Protocol.Failure(kind: e.kind, message: failure_text(turn, e, folded.on))),
-        )
+        message = failure_text(turn, e, folded.on)
+        if e.kind == LLM.KIND_INVALID_REQUEST and not Images.images_of(messages).empty?
+          way = "use /tree to go back before it, or fork the session from before it"
+          message = "#{message}; an image of the history may be the cause: #{way}"
+        end
 
+        turn.link.emit.call(Protocol.Event.Error(Protocol.Failure(kind: e.kind, message: message)))
         return Outcome(history: messages, reason: Protocol.StopReason.Other("error"))
     end
 

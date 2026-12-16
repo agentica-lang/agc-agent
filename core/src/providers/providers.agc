@@ -1,9 +1,9 @@
 ## The model providers a server offers, by name. Built in: `local` (the OpenAI APIs at `FINN_BASE_URL` with
 ## `FINN_API_KEY`, a llama-server by default), `anthropic` (`ANTHROPIC_*`), and the presets below, each offered only
 ## when its key variable is set. The user's config file adds or replaces providers under `providers`:
-## `[{"name", "api", "base_url", "key_env", "models", "image_models"}]`, where `api` is `openai` (the default) or `openai_responses`,
-## and a provider with a `key_env` is offered only when that variable is set, or when a login stored its key
-## (`Auth`); the variable wins.
+## `[{"name", "api", "base_url", "key_env", "models", "image_models"}]`, where `api` is `openai` (the default) or
+## `openai_responses`, and a provider with a `key_env` is offered only when that variable is set, or when a login
+## stored its key (`Auth`); the variable wins.
 
 import LLM from "pkg/llm/llm"
 

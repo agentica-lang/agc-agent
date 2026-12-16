@@ -454,8 +454,9 @@ def send(
     return error("not a message id: #{given}", kind: Protocol.KIND_INVALID) if not Protocol.valid_message_id?(given)
   end
 
-  limits = Config.applied(sessions.options).image_limits.unwrap_or(Images.Limits())
-  attached = try Images.read(limits, images)
+  options = Config.applied(sessions.options)
+  attached = try Images.read(options.image_limits.unwrap_or(Images.Limits()), images)
+
   SessionActor.send(try find(sessions, id), text, detached, message_id, attached)
 end
 
