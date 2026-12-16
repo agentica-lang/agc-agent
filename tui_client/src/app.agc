@@ -382,7 +382,8 @@ def handled(app: State.Model, msg: State.Msg) -> State.Model
     State.Msg.Sent(opened, outgoing, result) if opened == app.opened and not app.outbox.empty? ->
       Session.released(Turn.next_send(Turn.sent_reply(app.with(outbox: app.outbox.drop(1)), outgoing, result)))
     State.Msg.Sent(_, _, _) -> app
-    State.Msg.Imaged(result) -> Keys.image_attached(app, result)
+    State.Msg.Imaged(opened, result) if opened == app.opened -> Keys.image_attached(app, result)
+    State.Msg.Imaged(_, _) -> app
     State.Msg.Stopped(what, result) -> Turn.stop_reply(app, what, result)
     State.Msg.Spin -> app.with(spin: (app.spin + 1) % State.SPINNER.size)
     State.Msg.Leveled(result) -> Level.level_reply(app, result)

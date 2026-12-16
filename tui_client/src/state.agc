@@ -30,8 +30,8 @@ struct Waiting
   source: Optional[String] = none
 end
 
-## A message on its way: its text, the images that go beside it, and, when it has some, the prompt and the pastes it was
-## made from, which come back if the server refuses it.
+## A message on its way: its text, the images that go beside it, and, when some come from tokens of the prompt, the prompt
+## and the pastes it was made from, which come back if the server refuses it.
 struct Outgoing
   text: String
   images: List[Protocol.ImageInput] = []
@@ -314,8 +314,8 @@ enum Msg
   Rechecked(Int, Result[Void])
   ## The reply to a message sent: the `opened` count when it was sent, and the message.
   Sent(Int, Outgoing, Result[Protocol.MessageAccepted])
-  ## The image that the clipboard program gave, ready to attach.
-  Imaged(Result[Protocol.ImageInput])
+  ## The image that the clipboard program gave, ready to attach: the `opened` count when it was asked, and the image.
+  Imaged(Int, Result[Protocol.ImageInput])
   ## The reply to a stop.
   Stopped(String, Result[Bool])
   ## The spinner moves on.

@@ -737,3 +737,18 @@ def test_default_command_falls_back_without_proc_cmdline() -> Result[Void]
     error(e) -> Test.eq(e.kind, Client.KIND_SERVER)
   end
 end
+
+# The `@` words that name image files: punctuation around the name is not part of it unless the file with that name
+# exists; a file that is not an image, not there or named twice gives no image or one.
+def test_image_mentions_read_the_files_that_the_words_name() -> Result[Void]
+  dir = "#{System.env("TMPDIR").unwrap_or("/tmp")}/finn-mentions-#{System.pid}"
+  try Dir.mkdir_private(dir)
+  for name in ["photo.png", "odd.png?", "notes.md"]
+    try File.write_text("#{dir}/#{name}", name)
+  end
+
+  text = "see (@photo.png), @odd.png? @photo.png @notes.md @gone.png x@photo.png"
+  names = Client.image_mentions(text, dir).map { |image| image.name.unwrap_or("") }
+  _ = Path.remove(dir)
+  Test.eq(names, ["photo.png", "odd.png?"])
+end

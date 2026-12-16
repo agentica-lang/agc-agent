@@ -417,8 +417,7 @@ end
 # A line sent while a turn runs is queued: the turn reads it before its next model call. A one-shot run that cannot
 # send its task fails.
 def send(chat: Chat, text: String) -> Result[Step]
-  images = Client.image_mentions(text, chat.cwd)
-  case Client.send_message(chat.server, chat.id, text, images: images)
+  case post(chat, text, false)
     ok(accepted) -> ok(Step(chat: chat.with(turn: true, yolo: Yolo.accepted(chat.yolo, accepted))))
     error(e) if e.kind == Protocol.KIND_SESSION_BUSY and chat.once ->
       ok(Step(chat: note(failed(chat, e.kind, e.message), "[error] #{e.message}"), exit: some(EXIT_FAILED)))
@@ -426,6 +425,20 @@ def send(chat: Chat, text: String) -> Result[Step]
     error(e) if chat.once ->
       ok(Step(chat: note(failed(chat, e.kind, e.message), "[error] #{e.message}"), exit: some(EXIT_FAILED)))
     error(e) -> ok(Step(chat: note(chat, "[error] #{e.message}")))
+  end
+end
+
+# The image files that the text names with `@` go beside it. A model that takes no images gets the text alone,
+# which its
+# tools read as they did before images.
+def post(chat: Chat, text: String, detached: Bool) -> Result[Protocol.MessageAccepted]
+  images = Client.image_mentions(text, chat.cwd)
+  sent = Client.send_message(chat.server, chat.id, text, detach: detached, images: images)
+  case sent
+    error(e) if e.kind == Protocol.KIND_IMAGE_UNSUPPORTED and not images.empty? ->
+      _ = note(chat, "[the model takes no images: sent as text]")
+      Client.send_message(chat.server, chat.id, text, detach: detached)
+    _ -> sent
   end
 end
 
@@ -789,8 +802,7 @@ end
 
 # Sends the task and leaves the turn to the server: queued into the running one (`message_id`), or a new one.
 def detach(chat: Chat, text: String) -> Result[Int]
-  images = Client.image_mentions(text, chat.cwd)
-  case Client.send_message(chat.server, chat.id, text, detach: true, images: images)
+  case post(chat, text, true)
     ok(accepted) ->
       _ = note(chat, accepted_note(accepted))
       if chat.options.json

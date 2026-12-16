@@ -384,15 +384,16 @@ def test_clipboard_images_are_attached_by_ctrl_v_and_sent_in_the_order_of_the_te
   without_first = shown.with(prompt: "compare  and [Image 2]")
   drafts = [shown, without_first]
   wanted = [[one, two], [two]]
+  wanted_text = ["compare [Image 1] and [Image 2]", "compare  and [Image 2]"]
   for at in 0...2
     sending = App.update(drafts[at], enter())
     replied = App.update(sending.model, run(sending.cmds[0])[0]).model
-    try Test.eq(sent.recv(0), ok(Protocol.SendMessage(text: "compare  and", images: some(wanted[at]))))
+    try Test.eq(sent.recv(0), ok(Protocol.SendMessage(text: wanted_text[at], images: some(wanted[at]))))
     try Test.eq(replied.entries.last.text.split("\n").drop(1), wanted[at].map { |_i| "[Image: clipboard.png]" })
     try Test.eq([replied.prompt, "#{replied.pastes.size}"], ["", "0"])
   end
 
-  Test.eq(texts(App.update(shown.with(prompt: "[Image 2]"), enter()).model.outbox), [""])
+  Test.eq(texts(App.update(shown.with(prompt: "[Image 2]"), enter()).model.outbox), ["[Image 2]"])
 end
 
 # A refusal of the server leaves the draft, its token and its image as they were, with the reason of the server: the
@@ -400,7 +401,7 @@ end
 def test_a_message_that_the_server_refuses_keeps_its_draft_and_images() -> Result[Void]
   image = Client.image_of("one".bytes, "clipboard.png")
   reason = "the model takes no images: set images on in the model's config"
-  model = model_of(60, 12).with(id: "s1", prompt: "what is [Image 1]?", pastes: [Input.image_paste(1, image)])
+  model = model_of(60, 12).with(id: "s1", prompt: "what is [Image 1]?", pastes: [Input.image_paste([], image)])
   sending = App.update(model, enter())
   try Test.eq([sending.model.prompt, "#{sending.model.pastes.size}"], ["", "0"])
   refused = App.update(
@@ -409,11 +410,11 @@ def test_a_message_that_the_server_refuses_keeps_its_draft_and_images() -> Resul
   )
 
   try Test.eq(refused.model.prompt, "what is [Image 1]?")
-  try Test.eq(refused.model.pastes, [Input.image_paste(1, image)])
+  try Test.eq(refused.model.pastes, [Input.image_paste([], image)])
   try Test.assert(refused.model.entries.last.text.include?(reason), refused.model.entries.last.text)
   again = App.update(refused.model, enter()).model
   try Test.eq(again.outbox[0].images, [image])
-  Test.eq(again.outbox[0].text, "what is ?")
+  Test.eq(again.outbox[0].text, "what is [Image 1]?")
 end
 
 # No image in the clipboard, no program for it, or SSH: a note that says what to do, and the draft does not change.
@@ -428,7 +429,7 @@ def test_ctrl_v_without_an_image_only_says_what_to_do() -> Result[Void]
   empty = draft.with(read_image: ->(_argv: List[String]) { error("exit code 1") })
   pasting = App.update(empty, ctrl("v"))
   failed = App.update(pasting.model, run(pasting.cmds[0])[0]).model
-  try Test.assert(failed.entries.last.text.include?("no image in the clipboard"), failed.entries.last.text)
+  try Test.assert(failed.entries.last.text.include?("no PNG image in the clipboard"), failed.entries.last.text)
   try Test.assert(failed.entries.last.text.include?("@path"), failed.entries.last.text)
   try Test.eq([failed.prompt, "#{failed.pastes.size}"], ["draft", "0"])
   for host in [Clipboard.Host(), Clipboard.Host(wayland: true, ssh: true, tools: ["wl-paste"])]
@@ -472,6 +473,62 @@ def test_the_transcript_shows_images_as_a_line_each() -> Result[Void]
   )
 
   Test.eq(shown.model.entries.map { |entry| entry.text }, ["look\n[Image: a.png]"])
+end
+
+# An image token goes through the editor as text and comes back with its image.
+def test_an_image_token_goes_to_the_editor_and_back_with_its_image() -> Result[Void]
+  folder = "#{System.env("TMPDIR").unwrap_or("/tmp")}/tui-editor-#{Random.int(0, 999_999_999)}"
+  try Dir.mkdir_private(folder)
+  image = Client.image_of("one".bytes, "clipboard.png")
+  paste = Input.image_paste([], image)
+  draft = model_of(40, 8).with(
+    id: "s1",
+    prompt: "look #{paste.text} now",
+    pastes: [paste],
+    editor: "true",
+    edits: Editor.folder_of(folder, Time.now_ms / 1000),
+  )
+
+  opening = App.update(draft, ctrl("g"))
+  back = App.update(opening.model, run(opening.cmds[0])[0]).model
+  _ = Path.remove(folder)
+  try Test.eq(back.prompt, "look [Image 1] now")
+  try Test.eq(back.pastes, [paste])
+  Test.eq(App.update(back, enter()).model.outbox[0].images, [image])
+end
+
+# A model that takes no images gets a message whose images are files named with `@` as the text alone, once, with a
+# note; an image of Ctrl+V is refused as it is (the test of the refusal above). Punctuation around the name is not part
+# of it. A late read of the clipboard does not write into another session.
+def test_at_images_fall_back_to_text_and_a_command_takes_no_image() -> Result[Void]
+  dir = "#{System.env("TMPDIR").unwrap_or("/tmp")}/finn-images-test-#{System.pid}-text"
+  try Dir.mkdir_private(dir)
+  try File.write_text("#{dir}/logo.png", "png bytes")
+  prompt = "why does (@logo.png) look blurry?"
+  model = model_of(60, 12).with(id: "s1", cwd: dir, prompt: prompt)
+  sending = App.update(model, enter()).model
+  _ = Path.remove(dir)
+  try Test.eq(sending.outbox[0].images, [Client.image_of("png bytes".bytes, "logo.png")])
+  refusal: Result[Protocol.MessageAccepted] = error("no images", kind: Protocol.KIND_IMAGE_UNSUPPORTED)
+  again = App.update(sending, App.Msg.Sent(0, sending.outbox[0], refusal))
+  try Test.eq([again.model.outbox.size.to_s, again.cmds.size.to_s], ["1", "1"])
+  try Test.eq(again.model.outbox[0], State.Outgoing(text: prompt))
+  try Test.eq(again.model.entries.last.text, "the model takes no images: sent as text")
+
+  image = Client.image_of("one".bytes, "clipboard.png")
+  stale = App.update(model_of(40, 8).with(opened: 1), App.Msg.Imaged(0, ok(image))).model
+  try Test.eq([stale.prompt, "#{stale.pastes.size}"], ["", "0"])
+  for line in ["!ls [Image 1]", "/model [Image 1]"]
+    refused = App.update(model.with(prompt: line, pastes: [Input.image_paste([], image)]), enter())
+    try Test.eq(
+      [refused.model.prompt, "#{refused.model.pastes.size}", "#{refused.model.outbox.size}"],
+      [line, "1", "0"],
+    )
+
+    try Test.assert(refused.model.entries.last.text.include?("takes no images"), refused.model.entries.last.text)
+  end
+
+  ok()
 end
 
 # Messages typed one after another go one at a time, in order; Esc before the turn started stops it once it has.

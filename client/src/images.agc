@@ -5,13 +5,35 @@ import Protocol from "pkg/protocol/protocol"
 
 EXTENSIONS = ["png", "jpg", "jpeg", "gif", "webp"]
 
-## The image files named by the `@path` words of `text`, in order, each once; a relative path is read from `folder`. A
-## word that names no image file that can be read, or one over the server's limit for an image, stays text, as every
-## other `@` word does.
+## The image files named by the `@path` words of `text`, in order, each once; a relative path is read from `folder`
+## (the current folder when it is empty). Punctuation around a word does not belong to the path, unless a file with the
+## name as written exists. A word that names no image file that can be read, or one over the server's limit for an
+## image, stays text, as every other `@` word does.
 def image_mentions(text: String, folder: String) -> List[Protocol.ImageInput]
-  words = text.replace("\n", " ").replace("\t", " ").split(" ").select { |word| image_word?(word) }
-  paths = words.map { |word| path_of(word, folder) }.uniq
-  paths.map { |path| read(path) }.select { |read| read.some? }.map { |read| read.unwrap! }
+  base = folder
+  if base == ""
+    base = "."
+  end
+
+  words = text.replace("\n", " ").replace("\t", " ").split(" ").select { |word| word.include?("@") }
+  images: List[Protocol.ImageInput] = []
+  seen: List[String] = []
+  for word in words
+    for name in names(word)
+      path = path_of(name, base)
+      next if seen.include?(path)
+
+      case read(path)
+        some(image) ->
+          images = images.push(image)
+          seen = seen.push(path)
+          break
+        none -> nil
+      end
+    end
+  end
+
+  images
 end
 
 ## An image from `bytes` with the `name` that its message shows.
@@ -21,15 +43,39 @@ end
 
 private
 
-def image_word?(word: String) -> Bool
-  word.start_with?("@") and word.include?(".") and EXTENSIONS.include?(word.split(".").last.downcase)
+OPENING = ["(", "[", "{", "\"", "'", "<"]
+CLOSING = [".", ",", ";", ":", "!", "?", ")", "]", "}", "\"", "'", ">"]
+
+# What the word may name, as written first, then without the punctuation around it; only an image file's name.
+def names(word: String) -> List[String]
+  clean = trimmed(word)
+  return [] if not clean.start_with?("@") or not EXTENSIONS.include?(clean.split(".").last.downcase)
+
+  found = [clean]
+  if word.start_with?("@") and word != clean
+    found = [word, clean]
+  end
+
+  found.map { |candidate| candidate.slice(1, candidate.length - 1) }
 end
 
-def path_of(word: String, folder: String) -> String
-  path = word.slice(1, word.length - 1)
-  return path if path.start_with?("/")
+def trimmed(word: String) -> String
+  chars = word.split("")
+  while not chars.empty? and OPENING.include?(chars[0])
+    chars = chars.drop(1)
+  end
 
-  "#{folder}/#{path}"
+  while not chars.empty? and CLOSING.include?(chars.last)
+    chars = chars.take(chars.size - 1)
+  end
+
+  chars.join("")
+end
+
+def path_of(name: String, folder: String) -> String
+  return name if name.start_with?("/")
+
+  "#{folder}/#{name}"
 end
 
 def read(path: String) -> Optional[Protocol.ImageInput]

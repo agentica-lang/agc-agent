@@ -43,9 +43,9 @@ end
 def image_attached(app: State.Model, result: Result[Protocol.ImageInput]) -> State.Model
   case result
     ok(image) ->
-      pastes = app.pastes.push(Input.image_paste(app.pastes.size + 1, image))
-      typed(app.with(pastes: pastes), Input.image_token(pastes.size))
-    error(_) -> State.noted(app, "no image in the clipboard: copy one, or name the file with @path")
+      paste = Input.image_paste(app.pastes, image)
+      typed(app.with(pastes: app.pastes.push(paste)), paste.text)
+    error(_) -> State.noted(app, "no PNG image in the clipboard: copy one, or name the file with @path")
   end
 end
 
@@ -240,7 +240,8 @@ def image_wanted(app: State.Model) -> State.Model
   case Clipboard.image_command(app.host)
     some(argv) ->
       read = app.read_image
-      State.effect(app, TUI.Cmd.Run(-> { State.Msg.Imaged(clipboard_image(read, argv)) }))
+      opened = app.opened
+      State.effect(app, TUI.Cmd.Run(-> { State.Msg.Imaged(opened, clipboard_image(read, argv)) }))
     none -> State.noted(app, NO_CLIPBOARD_TOOL)
   end
 end
@@ -406,7 +407,11 @@ def send(app: State.Model) -> State.Model
   typed_text = app.prompt.strip
   return app if typed_text == ""
 
-  images = Input.images(typed_text, app.pastes) + Client.image_mentions(typed_text, app.cwd)
+  tokens = Input.images(typed_text, app.pastes)
+  if not tokens.empty? and (Client.parse_command(typed_text).some? or Client.parse_shell(typed_text).some?)
+    return State.noted(app, "a / or ! command takes no images: delete the image token first")
+  end
+
   text = Turn.expanded(app, typed_text)
   base = app.with(history: Turn.remembered(app.history, text), recall: none, cursor: 0, mention_closed: none)
   secret_line = ["/login", "/logout"].any? { |name| typed_text.start_with?(name) }
@@ -429,8 +434,8 @@ def send(app: State.Model) -> State.Model
     return Turn.shell_send(base.with(prompt: "", scroll: 0, pastes: []), request)
   end
 
-  outgoing = State.Outgoing(text: text, images: images)
-  if not images.empty?
+  outgoing = State.Outgoing(text: text, images: tokens + Client.image_mentions(typed_text, app.cwd))
+  if not tokens.empty?
     outgoing = outgoing.with(draft: app.prompt, pastes: app.pastes)
   end
 

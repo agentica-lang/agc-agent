@@ -28,15 +28,10 @@ def after_turn(app: State.Model, reason: Protocol.StopReason) -> State.Model
   sending(queued, outgoing)
 end
 
-def expanded(app: State.Model, text: String) -> String
-  full = Input.expanded(text, app.pastes)
-  return full if not app.pastes.any? { |paste| paste.image.some? }
-
-  Input.without_images(full, app.pastes).strip
-end
+def expanded(app: State.Model, text: String) -> String = Input.expanded(text, app.pastes)
 
 def remembered(history: List[String], text: String) -> List[String]
-  return history if text == "" or (not history.empty? and history.last == text)
+  return history if not history.empty? and history.last == text
 
   history.push(text)
 end
@@ -101,13 +96,18 @@ def sent_reply(app: State.Model, outgoing: State.Outgoing, result: Result[Protoc
       return started if not app.stop_wanted
 
       stop(started.with(stop_wanted: false), some(accepted.turn_id))
+    # A model that takes no images gets a message whose images are all files named with `@` as the text alone, which
+    # its tools read, as before images; an image pasted with Ctrl+V is no text and is refused.
+    error(e) if e.kind == Protocol.KIND_IMAGE_UNSUPPORTED and not outgoing.images.empty? and outgoing.draft == "" ->
+      noted = State.noted(app, "the model takes no images: sent as text")
+      noted.with(outbox: [State.Outgoing(text: text)] + app.outbox)
     # The text stays in the note: put back in the prompt, it would take the keys typed after it.
     error(e) if e.kind == Client.KIND_TIMEOUT ->
       State.noted(app, "error: the message may not have been sent (#{e.message}): #{Client.printable(text)}")
     error(e) ->
       failed = State.noted(app, "error: the message was not sent: #{e.message}: #{Client.printable(text)}")
       return failed if app.prompt != ""
-      return failed.with(prompt: text, cursor: text.length, goal_column: none) if outgoing.images.empty?
+      return failed.with(prompt: text, cursor: text.length, goal_column: none) if outgoing.draft == ""
 
       failed.with(prompt: outgoing.draft, cursor: outgoing.draft.length, goal_column: none, pastes: outgoing.pastes)
   end
