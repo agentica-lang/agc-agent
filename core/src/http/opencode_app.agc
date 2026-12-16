@@ -10,6 +10,7 @@ import Bond from "pkg/bond/bond"
 import Protocol from "pkg/protocol/protocol"
 import Cli from "../config/cli"
 import EventTypes from "opencode_event_types"
+import Events from "opencode_events"
 import Hub from "opencode_hub"
 import Config from "../config/config"
 import Sessions from "../session/session"
@@ -22,6 +23,8 @@ import Writes from "opencode_writes"
 
 CHALLENGE = "Basic realm=\"Secure Area\""
 UNAUTHORIZED_MESSAGE = "Authentication required"
+## How long a read of a running turn waits for the frames of its view to reach the sockets (see `Hub.flushed`).
+FLUSH_MS = 50
 MESSAGE_TYPES = [
   "agent-switched",
   "model-switched",
@@ -55,7 +58,7 @@ def app(
   case sessions
     some(real) ->
       claims: ATS[String, String] = ATS.new()
-      built = with_writes(with_reads(built, real), real, claims)
+      built = with_writes(with_reads(built, real, hub), real, claims)
     none -> nil
   end
 
@@ -98,14 +101,14 @@ end
 
 ## The phase 2 reads over Finn's sessions: the session list, active, one and its messages (one by id, and the
 ## inbox), and the model, provider, agent, location, project and config reads.
-def with_reads(app: Bond.App, sessions: Sessions.Sessions) -> Bond.App
+def with_reads(app: Bond.App, sessions: Sessions.Sessions, hub: Optional[Hub.Hub]) -> Bond.App
   app
     |> Bond.get("/api/session", ->(conn) { list_sessions(sessions, conn) })
     |> Bond.get("/api/session/active", ->(conn) { active_sessions(sessions, conn) })
     |> Bond.get("/api/session/:sessionID", ->(conn) { get_session(sessions, conn) })
-    |> Bond.get("/api/session/:sessionID/message", ->(conn) { list_messages(sessions, conn) })
-    |> Bond.get("/api/session/:sessionID/message/:messageID", ->(conn) { get_message(sessions, conn) })
-    |> Bond.get("/api/session/:sessionID/inbox", ->(conn) { list_inbox(sessions, conn) })
+    |> Bond.get("/api/session/:sessionID/message", ->(conn) { list_messages(sessions, hub, conn) })
+    |> Bond.get("/api/session/:sessionID/message/:messageID", ->(conn) { get_message(sessions, hub, conn) })
+    |> Bond.get("/api/session/:sessionID/inbox", ->(conn) { list_inbox(sessions, hub, conn) })
     |> Bond.get("/api/model", ->(conn) { list_models(sessions, conn) })
     |> Bond.get("/api/model/default", ->(conn) { default_model(sessions, conn) })
     |> Bond.get("/api/provider", ->(conn) { list_providers(sessions, conn) })
@@ -118,7 +121,7 @@ def with_reads(app: Bond.App, sessions: Sessions.Sessions) -> Bond.App
 end
 
 ## The writes of a chat: create, prompt, interrupt, rename, delete, the agent and model switches, and the calls the
-## app makes around a turn that Finn has nothing to do for (`view`, `background`, an inbox cancel: always empty).
+## app makes around a turn that Finn has nothing to do for (`view`, `background`, an inbox cancel).
 def with_writes(app: Bond.App, sessions: Sessions.Sessions, claims: ATS[String, String]) -> Bond.App
   one = "/api/session/:sessionID"
   app
@@ -323,26 +326,26 @@ def session_data(sessions: Sessions.Sessions, snapshot: Protocol.Session) -> Str
   "{\"data\":#{Wire.encode_session_info(info)}}"
 end
 
-def list_messages(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.Conn]
+def list_messages(sessions: Sessions.Sessions, hub: Optional[Hub.Hub], conn: Bond.Conn) -> Result[Bond.Conn]
   oc_id = try Bond.param(conn, "sessionID")
   case Sessions.snapshot(sessions, Translate.finn_session_id(oc_id))
     ok(snapshot) ->
       return ok(session_not_found(conn, oc_id)) if not in_named_location(conn, snapshot.cwd)
 
-      ok(messages_answer(sessions, conn, snapshot))
+      ok(messages_answer(sessions, hub, conn, snapshot))
 
     error(e) -> ok(session_error(conn, oc_id, e))
   end
 end
 
-def get_message(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.Conn]
+def get_message(sessions: Sessions.Sessions, hub: Optional[Hub.Hub], conn: Bond.Conn) -> Result[Bond.Conn]
   oc_id = try Bond.param(conn, "sessionID")
   message_id = try Bond.param(conn, "messageID")
   case Sessions.snapshot(sessions, Translate.finn_session_id(oc_id))
     ok(snapshot) ->
       return ok(session_not_found(conn, oc_id)) if not in_named_location(conn, snapshot.cwd)
 
-      groups = Translate.groups_of(snapshot.history, 0, snapshot.turn_id.some?)
+      groups = groups_with_turn(sessions, hub, snapshot)
       found = groups.select { |group| Translate.id_of(group, snapshot.id) == message_id }
       return ok(json(conn, 404, Wire.encode_message_not_found(oc_id, message_id))) if found.empty?
 
@@ -352,21 +355,30 @@ def get_message(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.Con
   end
 end
 
-## Finn keeps a message sent during a turn in the session's own state until the turn reads it, and no snapshot
-## lists it, so the inbox is always empty here: the message shows in the history once read.
-def list_inbox(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.Conn]
+## Finn keeps a message sent during a turn in the session's own state until the turn reads it, and no snapshot lists
+## it: the inbox is what the event hub has told the app waits (`session.inbox.enqueued` and not yet delivered or
+## cancelled), so it is empty for a message that the hub did not see.
+def list_inbox(sessions: Sessions.Sessions, hub: Optional[Hub.Hub], conn: Bond.Conn) -> Result[Bond.Conn]
   oc_id = try Bond.param(conn, "sessionID")
   case Sessions.snapshot(sessions, Translate.finn_session_id(oc_id))
     ok(snapshot) ->
       return ok(session_not_found(conn, oc_id)) if not in_named_location(conn, snapshot.cwd)
 
-      ok(json(conn, 200, "{\"data\":[]}"))
+      created = updated_s_of(sessions, snapshot.id) * 1000
+      items = in_flight(hub, snapshot.id).map { |track| Events.waiting_texts(track) }.unwrap_or([])
+      body = items.map { |item| Wire.encode_inbox_item(item[0], oc_id, item[1], created) }.join(",")
+      ok(json(conn, 200, "{\"data\":[#{body}]}"))
 
     error(e) -> ok(session_error(conn, oc_id, e))
   end
 end
 
-def messages_answer(sessions: Sessions.Sessions, conn: Bond.Conn, snapshot: Protocol.Session) -> Bond.Conn
+def messages_answer(
+  sessions: Sessions.Sessions,
+  hub: Optional[Hub.Hub],
+  conn: Bond.Conn,
+  snapshot: Protocol.Session,
+) -> Bond.Conn
   limit = 50
   limit_text = query_text(conn, "limit")
   if not limit_text.empty?
@@ -396,7 +408,7 @@ def messages_answer(sessions: Sessions.Sessions, conn: Bond.Conn, snapshot: Prot
     return invalid_request(conn, "type is not a message type", "type")
   end
 
-  groups = Translate.groups_of(snapshot.history, 0, snapshot.turn_id.some?)
+  groups = groups_with_turn(sessions, hub, snapshot)
   filtered = filter_groups(groups, state.kind)
   ordered = filtered
   if state.order != "asc"
@@ -410,6 +422,75 @@ def messages_answer(sessions: Sessions.Sessions, conn: Bond.Conn, snapshot: Prot
   previous = messages_cursor_at(state, previous_start(state.start, limit))
   next = messages_cursor_at(state, next_start(state.start, limit, ordered.size))
   json(conn, 200, "{\"data\":[#{page.join(",")}],\"cursor\":#{Wire.encode_cursor(previous, next)}}")
+end
+
+# The hub's track of a session, once the hub has stopped, none; the read does not wait for the hub's task.
+def in_flight(hub: Optional[Hub.Hub], session: String) -> Optional[Events.Track]
+  case hub
+    some(events) -> Hub.view(events, session)
+    none -> none
+  end
+end
+
+# The messages of the history, and those that the stream has told of the turn that runs, each after the user message
+# it answers. The hub's frames leave their queues first, then the view and then the history are taken, so the view is
+# not older than the frames that the client has had; a turn that ended meanwhile, or another one, adds nothing. The
+# history holds none of that turn's calls or text until it is over, so what stands in its place is dropped.
+def groups_with_turn(
+  sessions: Sessions.Sessions,
+  hub: Optional[Hub.Hub],
+  snapshot: Protocol.Session,
+) -> List[Translate.MessageGroup]
+  return Translate.groups_of(snapshot.history, 0) if snapshot.turn_id.none?
+
+  for events in option_list(hub)
+    _ = Hub.flushed(events, FLUSH_MS)
+  end
+
+  track = in_flight(hub, snapshot.id)
+  fresh = snapshot
+  case Sessions.snapshot(sessions, snapshot.id)
+    ok(now) -> fresh = now
+    error(_) -> nil
+  end
+
+  groups = Translate.groups_of(fresh.history, 0, fresh.turn_id.some?)
+  case track
+    some(live) if fresh.turn_id == some(live.turn) ->
+      shown = Events.live_groups(live, updated_s_of(sessions, snapshot.id) * 1000)
+      placed(groups.select { |group| not own_answer?(group, live) }, shown, live)
+    _ -> groups
+  end
+end
+
+def own_answer?(group: Translate.MessageGroup, track: Events.Track) -> Bool
+  group.kind != "user" and group.anchor.map { |anchor| track.delivered.include?(anchor) }.unwrap_or(false)
+end
+
+# Each user message after the group before it, and what the stream told of the answers after the user message they
+# answer. A message that the turn read and the history does not hold yet (one that was steered in) comes after the
+# groups, from the text that the stream told.
+def placed(
+  groups: List[Translate.MessageGroup],
+  live: List[Translate.MessageGroup],
+  track: Events.Track,
+) -> List[Translate.MessageGroup]
+  out: List[Translate.MessageGroup] = []
+  for group in groups
+    out = out.push(group)
+    if group.kind == "user"
+      out = List.concat(out, live.select { |one| one.anchor == group.anchor })
+    end
+  end
+
+  for id in track.delivered
+    if not groups.any? { |group| group.kind == "user" and group.anchor == some(id) }
+      out = out.push(Events.user_group(track, id))
+      out = List.concat(out, live.select { |one| one.anchor == some(id) })
+    end
+  end
+
+  out
 end
 
 # The catalog offers only `build` in this phase, so messages name it whatever Finn profile the session has.
@@ -952,4 +1033,11 @@ def filter_groups(groups: List[Translate.MessageGroup], kind: String) -> List[Tr
   end
 
   filtered
+end
+
+def option_list[T](value: Optional[T]) -> List[T]
+  case value
+    some(item) -> [item]
+    none -> []
+  end
 end

@@ -142,7 +142,8 @@ end
 
 def part_of(part: JSON.Value) -> Part
   kind = text_of(part, "type")
-  return Part(kind: kind, text: text_of(part, "text"), done: true) if kind != "tool"
+  closed = JSON.get(field(part, "time"), "completed").ok?
+  return Part(kind: kind, text: text_of(part, "text"), done: closed) if kind != "tool"
 
   state = field(part, "state")
   status = text_of(state, "status")

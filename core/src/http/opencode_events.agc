@@ -31,15 +31,19 @@ NAMES = [
 ## the turn read, as the reads name it: the one that began it, then each that it delivered) and the error that the turn
 ## met. `anchor` is the message's id as the app knows it. `open` is the assistant message in progress, `told` the user
 ## messages the app was told are waiting or in (the ones a turn that failed leaves unread stay, for the turn that
-## starts from them), `delivered` those it was told are in, and `model` and `provider` what the turn runs.
+## starts from them) with their text in `waits`, `delivered` those it was told are in, `sealed` the messages of the turn
+## that a steered message ended, `turn` the running turn's id, and `model` and `provider` what the turn runs.
 struct Track
+  turn: String = ""
   anchor: Optional[String] = none
   failure: Optional[Protocol.Failure] = none
   model: String = ""
   provider: String = ""
   open: Optional[Turn.Open] = none
   told: List[String] = []
+  waits: Map[String, String] = {}
   delivered: List[String] = []
+  sealed: List[Turn.Open] = []
 end
 
 struct Stepped
@@ -52,7 +56,39 @@ def idle?(track: Track) -> Bool = track.anchor.none? and track.failure.none? and
 
 ## What a track keeps when events were lost: the turn it was in, no message or text of it, as the end of the turn that
 ## may have been lost would otherwise find them.
-def lost(track: Track) -> Track = Track(anchor: track.anchor, model: track.model, provider: track.provider)
+def lost(track: Track) -> Track
+  Track(turn: track.turn, anchor: track.anchor, model: track.model, provider: track.provider)
+end
+
+## The messages of the running turn as the stream has told them, in order, for a read in the middle of it: the ones a
+## steered message ended and the one in progress, each after the user message it answers. `created_ms` is the time
+## the reads give the messages that have none of their own.
+def live_groups(track: Track, created_ms: Int) -> List[Translate.MessageGroup]
+  groups: List[Translate.MessageGroup] = []
+  for open in track.sealed
+    groups = groups.push(live_group(open, true, created_ms))
+  end
+
+  for open in option_list(track.open)
+    if open.begun
+      groups = groups.push(live_group(open, false, created_ms))
+    end
+  end
+
+  groups
+end
+
+## The user message `id` of the running turn, from the text that the stream told, for a read of a history that does
+## not hold it yet.
+def user_group(track: Track, id: String) -> Translate.MessageGroup
+  item = Protocol.Message(role: Protocol.Role.User, text: track.waits.get(id).unwrap_or(""), id: some(id))
+  Translate.MessageGroup(kind: "user", first_index: 0, items: [item], anchor: some(id))
+end
+
+## The user messages that the app was told wait for the turn to read them, with their text.
+def waiting_texts(track: Track) -> List[List[String]]
+  waiting(track).map { |id| [id, track.waits.get(id).unwrap_or("")] }
+end
 
 ## What `seen` makes of the session's events.
 def step(track: Track, seen: Extensions.Seen, version: String) -> Stepped
@@ -119,7 +155,8 @@ def turn_step(track: Track, seen: Extensions.Seen, oc_id: String) -> Stepped
       ended = closed(track, place, some(finished.stop_reason))
       kept = Track()
       if finished.stop_reason != Protocol.StopReason.Cancelled
-        kept = Track(told: waiting(track))
+        left = waiting(track)
+        kept = Track(told: left, waits: track.waits.select { |id, _text| left.include?(id) })
       end
 
       Stepped(track: kept, frames: ended.frames + finished_frames(track, oc_id, finished))
@@ -130,10 +167,12 @@ end
 def turn_started(before: Track, started: Protocol.TurnStarted, oc_id: String, root: String) -> Stepped
   anchor = started.message_id.map { |own| Translate.app_message_id(own) }
   moved = Track(
+    turn: started.turn_id,
     anchor: anchor,
     model: started.model.unwrap_or(""),
     provider: started.provider.unwrap_or(""),
     told: before.told,
+    waits: before.waits,
   )
 
   ids = started.messages.map { |message| Translate.app_message_id(message.id) }
@@ -169,7 +208,8 @@ end
 def waiting_frames(track: Track, oc_id: String, root: String, id: String, text: String) -> Stepped
   return Stepped(track: track, frames: []) if track.told.include?(id) or track.delivered.include?(id)
 
-  Stepped(track: track.with(told: track.told.push(id)), frames: [enqueued_frame(oc_id, root, id, text)])
+  kept = track.with(told: track.told.push(id), waits: track.waits.put(id, text))
+  Stepped(track: kept, frames: [enqueued_frame(oc_id, root, id, text)])
 end
 
 def reading_frames(track: Track, oc_id: String, root: String, id: String) -> Stepped
@@ -226,7 +266,15 @@ def closed(track: Track, place: Turn.Place, reason: Optional[Protocol.StopReason
     frames = begun.frames
   end
 
-  Stepped(track: track.with(open: none), frames: frames + Turn.close(place, open, reason, track.failure))
+  sealed = track.sealed
+  if reason.none?
+    sealed = sealed.push(Turn.settled(place, open))
+  end
+
+  Stepped(
+    track: track.with(open: none, sealed: sealed),
+    frames: frames + Turn.close(place, open, reason, track.failure),
+  )
 end
 
 # A message that waits for the turn to read it: a user's, not a wake of an extension or a child.
@@ -237,7 +285,8 @@ def queued_step(track: Track, queued: Protocol.MessageQueued, oc_id: String, roo
     id = Translate.app_message_id(own)
     if not track.told.include?(id)
       frames = [enqueued_frame(oc_id, root, id, queued.text)]
-      return Stepped(track: track.with(told: track.told.push(id)), frames: frames)
+      kept = track.with(told: track.told.push(id), waits: track.waits.put(id, queued.text))
+      return Stepped(track: kept, frames: frames)
     end
   end
 
@@ -267,6 +316,24 @@ def failed(track: Track, oc_id: String, root: String, failure: Protocol.Failure)
   gone = waiting(track)
   frames = gone.map { |id| inbox_frame("session.inbox.cancelled", oc_id, root, id, "") }
   Stepped(track: track.with(told: track.told.select { |id| not gone.include?(id) }), frames: frames)
+end
+
+def live_group(open: Turn.Open, over: Bool, created_ms: Int) -> Translate.MessageGroup
+  parts = Turn.shown_parts(open, over, created_ms)
+  finish: Optional[String] = none
+  if over
+    finish = some(Turn.finish_after(open))
+  end
+
+  Translate.MessageGroup(
+    kind: "assistant",
+    first_index: 0,
+    items: [],
+    completed: over,
+    anchor: some(open.anchor),
+    parts: some(parts),
+    finish_name: finish,
+  )
 end
 
 def enqueued_frame(oc_id: String, root: String, id: String, text: String) -> Turn.Frame

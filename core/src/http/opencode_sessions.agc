@@ -47,6 +47,9 @@ struct MessageGroup
   completed: Bool = true
   ## The id of the user message that begins the group, or that the group answers; none for a message saved before ids.
   anchor: Optional[String] = none
+  ## The parts and the `finish` of a message of the turn that runs, as the stream told them (no `items` then).
+  parts: Optional[List[String]] = none
+  finish_name: Optional[String] = none
 end
 
 ## The OpenCode id of a Finn session, and one id for each: a server-made id (`s3-1a2b3c4d`) gets `ses_` before it, any
@@ -224,8 +227,14 @@ def encode_group(
   return encode_idle(id, outcome_of(group.finish), fallback_ms) if group.kind == "idle"
 
   parts = parts_of(group.items, group.completed, fallback_ms)
+  finish = finish_text_of(group)
+  for live in option_list(group.parts)
+    parts = live
+    finish = group.finish_name
+  end
+
   finish_text = ""
-  case finish_text_of(group)
+  case finish
     some(text) -> finish_text = ",\"finish\":#{Wire.quoted(text)}#{error_field(group.finish)}"
     none -> nil
   end
