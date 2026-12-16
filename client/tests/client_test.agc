@@ -749,6 +749,15 @@ def test_image_mentions_read_the_files_that_the_words_name() -> Result[Void]
 
   text = "see (@photo.png), @odd.png? @photo.png @notes.md @gone.png x@photo.png"
   names = Client.image_mentions(text, dir).map { |image| image.name.unwrap_or("") }
+  large = ["1.png", "2.png", "3.png", "4.png", "5.png"]
+  for name in large
+    for _part in 0...3
+      try File.append_text("#{dir}/#{name}", "x" * 1_000_000)
+    end
+  end
+
+  fitting = Client.image_mentions(large.map { |name| "@#{name}" }.join(" "), dir).map { |image| image.name }
   _ = Path.remove(dir)
+  try Test.eq(fitting, large.take(4).map { |name| some(name) })
   Test.eq(names, ["photo.png", "odd.png?"])
 end

@@ -21,6 +21,7 @@ export Backends.http_backend
 export Backends.unreachable_backend
 export Images.image_mentions
 export Images.image_of
+export Images.images_refused?
 export Sessions.new_session
 export Sessions.replay_from
 export Sessions.resume_hint

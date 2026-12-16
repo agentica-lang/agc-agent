@@ -77,8 +77,8 @@ def next_send(app: State.Model) -> State.Model
 end
 
 ## A message sent while a turn runs is queued; its `message_queued` event shows it. A message that was not sent goes
-## back to an empty prompt, with its images; one that may have been sent (a timeout) stays only in the note, so it is not
-## sent twice.
+## back to an empty prompt, with its images; one that may have been sent (a timeout) stays only in the note, so it is
+## not sent twice.
 def sent_reply(app: State.Model, outgoing: State.Outgoing, result: Result[Protocol.MessageAccepted]) -> State.Model
   text = outgoing.text
   case result
@@ -96,10 +96,10 @@ def sent_reply(app: State.Model, outgoing: State.Outgoing, result: Result[Protoc
       return started if not app.stop_wanted
 
       stop(started.with(stop_wanted: false), some(accepted.turn_id))
-    # A model that takes no images gets a message whose images are all files named with `@` as the text alone, which
-    # its tools read, as before images; an image pasted with Ctrl+V is no text and is refused.
-    error(e) if e.kind == Protocol.KIND_IMAGE_UNSUPPORTED and not outgoing.images.empty? and outgoing.draft == "" ->
-      noted = State.noted(app, "the model takes no images: sent as text")
+    # When the images that the server refuses are all files named with `@`, the text goes alone and the model's tools
+    # read the files; an image pasted with Ctrl+V is in no file, so its message is refused.
+    error(e) if Client.images_refused?(e.kind) and not outgoing.images.empty? and outgoing.draft == "" ->
+      noted = State.noted(app, "sent as text, without its images: #{e.message}")
       noted.with(outbox: [State.Outgoing(text: text)] + app.outbox)
     # The text stays in the note: put back in the prompt, it would take the keys typed after it.
     error(e) if e.kind == Client.KIND_TIMEOUT ->

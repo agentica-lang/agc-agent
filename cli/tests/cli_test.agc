@@ -968,7 +968,11 @@ def test_one_shot_sends_the_text_alone_when_the_model_takes_no_images() -> Resul
     sent = Fake.unread_requests(rig.fake, "POST", Protocol.messages_path("s1")).map { |seen| seen.body }
     try Test.eq(sent.size, 2)
     try Test.eq(Protocol.decode_send_message(sent[1]), ok(Protocol.SendMessage(text: task)))
-    try Test.assert(done.errors.include?("[the model takes no images: sent as text]"), "stderr: #{done.errors}")
+    try Test.assert(
+      done.errors.include?("[sent as text, without its images: the model takes no images]"),
+      "stderr: #{done.errors}",
+    )
+
     Test.eq(done.code, 0)
   end
 end

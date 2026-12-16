@@ -497,7 +497,7 @@ def test_an_image_token_goes_to_the_editor_and_back_with_its_image() -> Result[V
   Test.eq(App.update(back, enter()).model.outbox[0].images, [image])
 end
 
-# A model that takes no images gets a message whose images are files named with `@` as the text alone, once, with a
+# A message whose images are files named with `@` goes as the text alone, once, when the server refuses them, with a
 # note; an image of Ctrl+V is refused as it is (the test of the refusal above). Punctuation around the name is not part
 # of it. A late read of the clipboard does not write into another session.
 def test_at_images_fall_back_to_text_and_a_command_takes_no_image() -> Result[Void]
@@ -509,11 +509,11 @@ def test_at_images_fall_back_to_text_and_a_command_takes_no_image() -> Result[Vo
   sending = App.update(model, enter()).model
   _ = Path.remove(dir)
   try Test.eq(sending.outbox[0].images, [Client.image_of("png bytes".bytes, "logo.png")])
-  refusal: Result[Protocol.MessageAccepted] = error("no images", kind: Protocol.KIND_IMAGE_UNSUPPORTED)
+  refusal: Result[Protocol.MessageAccepted] = error("no images", kind: Protocol.KIND_IMAGE_INVALID)
   again = App.update(sending, App.Msg.Sent(0, sending.outbox[0], refusal))
   try Test.eq([again.model.outbox.size.to_s, again.cmds.size.to_s], ["1", "1"])
   try Test.eq(again.model.outbox[0], State.Outgoing(text: prompt))
-  try Test.eq(again.model.entries.last.text, "the model takes no images: sent as text")
+  try Test.eq(again.model.entries.last.text, "sent as text, without its images: no images")
 
   image = Client.image_of("one".bytes, "clipboard.png")
   stale = App.update(model_of(40, 8).with(opened: 1), App.Msg.Imaged(0, ok(image))).model

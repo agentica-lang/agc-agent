@@ -428,15 +428,14 @@ def send(chat: Chat, text: String) -> Result[Step]
   end
 end
 
-# The image files that the text names with `@` go beside it. A model that takes no images gets the text alone,
-# which its
-# tools read as they did before images.
+# The image files that the text names with `@` go beside it. When the server refuses the images, the text goes
+# alone, and the model's tools read the files.
 def post(chat: Chat, text: String, detached: Bool) -> Result[Protocol.MessageAccepted]
   images = Client.image_mentions(text, chat.cwd)
   sent = Client.send_message(chat.server, chat.id, text, detach: detached, images: images)
   case sent
-    error(e) if e.kind == Protocol.KIND_IMAGE_UNSUPPORTED and not images.empty? ->
-      _ = note(chat, "[the model takes no images: sent as text]")
+    error(e) if Client.images_refused?(e.kind) and not images.empty? ->
+      _ = note(chat, "[sent as text, without its images: #{e.message}]")
       Client.send_message(chat.server, chat.id, text, detach: detached)
     _ -> sent
   end
