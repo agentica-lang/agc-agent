@@ -8,6 +8,7 @@ import Discovery from "discovery"
 import Export from "export"
 import Events from "feed"
 import Http from "http"
+import Images from "images"
 import Keys from "keys"
 import Sessions from "sessions"
 import Tree from "tree"
@@ -18,6 +19,9 @@ VERSION = "0.0.1"
 export Backends.Backend
 export Backends.http_backend
 export Backends.unreachable_backend
+export Images.image_mentions
+export Images.image_of
+export Images.images_refused?
 export Sessions.new_session
 export Sessions.replay_from
 export Sessions.resume_hint

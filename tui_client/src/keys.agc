@@ -1,11 +1,13 @@
 ## The keys and the mouse on the prompt, and what Enter sends.
 
 import Client from "pkg/client/client"
+import Protocol from "pkg/protocol/protocol"
 import TUI from "pkg/tui/tui"
 import JobsPanel from "jobs_panel"
 import AgentsPanel from "agents_panel"
 import Answering from "answering"
 import Approvals from "approvals"
+import Clipboard from "clipboard"
 import Commands from "commands"
 import Editor from "editor"
 import Files from "files"
@@ -36,9 +38,24 @@ def on_key(model: State.Model, event: TUI.Event) -> State.Model
   Files.asked(keyed(aimed(Sides.focused_by(unmarked(model, event), event), event), event))
 end
 
+## The image of the clipboard goes into the prompt as the token `[Image N]` at the cursor; with none, the prompt stays as it
+## is.
+def image_attached(app: State.Model, result: Result[Protocol.ImageInput]) -> State.Model
+  case result
+    ok(image) ->
+      paste = Input.image_paste(app.pastes, image)
+      typed(app.with(pastes: app.pastes.push(paste)), paste.text)
+    error(e) if e.kind == Clipboard.KIND_TOO_LARGE -> State.noted(app, "#{e.message}: copy a smaller part")
+    error(_) -> State.noted(app, "no PNG image in the clipboard: copy one, or name the file with @path")
+  end
+end
+
 private
 
 SCROLL_STEP = 3
+NO_CLIPBOARD_TOOL = (
+  "no image can be read from the clipboard here (it needs wl-paste or xclip, not over SSH): name the file with @path"
+)
 
 # Esc with a selection shown and the side panel open only clears the selection; the next Esc closes the panel.
 def clears_selection?(app: State.Model, event: TUI.Event) -> Bool
@@ -133,6 +150,7 @@ def on_prompt_key(app: State.Model, event: TUI.Event) -> State.Model
       State.noted(shown, "tool output: #{Views.shown_name(shown.tools)}")
     TUI.Event.Key(TUI.Key.Ctrl("j"), _) -> typed(app, "\n")
     TUI.Event.Key(TUI.Key.Ctrl("g"), _) -> Editor.opened(app)
+    TUI.Event.Key(TUI.Key.Ctrl("v"), _) -> image_wanted(app)
     TUI.Event.Key(TUI.Key.Backspace, mods) if mods.alt -> cut_to(app, Prompt.word_left(app.prompt, State.cursor(app)))
     TUI.Event.Key(TUI.Key.Backspace, _) -> cut_to(app, Prompt.previous_char(app.prompt, State.cursor(app)))
     TUI.Event.Key(TUI.Key.Delete, _), TUI.Event.Key(TUI.Key.Ctrl("d"), _) -> deleted(app)
@@ -208,8 +226,25 @@ end
 def pasted(app: State.Model, text: String) -> State.Model
   return typed(app, text) if not Input.large?(text)
 
-  pastes = app.pastes.push(text)
+  pastes = app.pastes.push(Input.Paste(text: text))
   typed(app.with(pastes: pastes), Input.token(pastes.size, text))
+end
+
+def clipboard_image(read: Fn[List[String], Result[Bytes]], argv: List[String]) -> Result[Protocol.ImageInput]
+  bytes = try read.call(argv)
+  ok(Client.image_of(bytes, "clipboard.png"))
+end
+
+# Ctrl+V: the image of the clipboard, read by a program of the display off the task of the screen. The terminal's own
+# paste of text is another key (a bracketed paste) and goes on as before.
+def image_wanted(app: State.Model) -> State.Model
+  case Clipboard.image_command(app.host)
+    some(argv) ->
+      read = app.read_image
+      opened = app.opened
+      State.effect(app, TUI.Cmd.Run(-> { State.Msg.Imaged(opened, clipboard_image(read, argv)) }))
+    none -> State.noted(app, NO_CLIPBOARD_TOOL)
+  end
 end
 
 # The text from the cursor to `to`, either side of it, is cut, and the cursor goes to the start of the cut.
@@ -300,6 +335,10 @@ def follow_up(app: State.Model) -> State.Model
     return State.noted(app, "a ! command runs between turns: send it once the turn ends")
   end
 
+  if not (Input.images(text, app.pastes) + Client.image_mentions(text, app.cwd)).empty?
+    return State.noted(app, "a message with images is sent with Enter: it cannot wait for the turn's end")
+  end
+
   whole = Turn.expanded(app, text)
   waiting = app.with(prompt: "", cursor: 0, recall: none, follow_ups: app.follow_ups.push(whole), pastes: [])
   waiting.with(history: Turn.remembered(waiting.history, whole))
@@ -369,6 +408,11 @@ def send(app: State.Model) -> State.Model
   typed_text = app.prompt.strip
   return app if typed_text == ""
 
+  tokens = Input.images(typed_text, app.pastes)
+  if not tokens.empty? and (Client.parse_command(typed_text).some? or Client.parse_shell(typed_text).some?)
+    return State.noted(app, "a / or ! command takes no images: delete the image token first")
+  end
+
   text = Turn.expanded(app, typed_text)
   base = app.with(history: Turn.remembered(app.history, text), recall: none, cursor: 0, mention_closed: none)
   secret_line = ["/login", "/logout"].any? { |name| typed_text.start_with?(name) }
@@ -391,10 +435,15 @@ def send(app: State.Model) -> State.Model
     return Turn.shell_send(base.with(prompt: "", scroll: 0, pastes: []), request)
   end
 
-  queued = base.with(prompt: "", scroll: 0, outbox: app.outbox.push(text), pastes: [])
+  outgoing = State.Outgoing(text: text, images: tokens + Client.image_mentions(typed_text, app.cwd))
+  if not tokens.empty?
+    outgoing = outgoing.with(draft: app.prompt, pastes: app.pastes)
+  end
+
+  queued = base.with(prompt: "", scroll: 0, outbox: app.outbox.push(outgoing), pastes: [])
   return queued if not app.outbox.empty?
 
-  Turn.sending(queued, text)
+  Turn.sending(queued, outgoing)
 end
 
 # A command that does not touch the session, which goes on while it moves.

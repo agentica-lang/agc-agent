@@ -386,7 +386,8 @@ def on_event(app: State.Model, id: Optional[Int], event: Protocol.Event) -> Stat
 
     Protocol.Event.MessageQueued(queued) ->
       steered = shown.with(yolo: Yolo.steered(shown.yolo, queued))
-      waiting = State.Waiting(id: queued.message_id, text: queued.text, source: queued.source)
+      said = Protocol.shown_text(queued.text, queued.images)
+      waiting = State.Waiting(id: queued.message_id, text: said, source: queued.source)
       steered.with(waiting: steered.waiting.push(waiting))
     Protocol.Event.MessageDelivered(delivered) -> delivered(shown, delivered)
     Protocol.Event.Todos(list) -> State.noted(shown, todos(list.todos))
@@ -436,7 +437,9 @@ def delivered(app: State.Model, delivered: Protocol.MessageDelivered) -> State.M
   read = app.with(waiting: delivered_from(app.waiting, delivered.message_id))
   case wake_of(app.waiting, delivered.message_id)
     some(source) -> read.with(entries: Transcript.note(read.entries, Client.wake_note(source)))
-    none -> read.with(entries: Transcript.add(read.entries, Transcript.Kind.User, delivered.text))
+    none ->
+      said = Protocol.shown_text(delivered.text, delivered.images)
+      read.with(entries: Transcript.add(read.entries, Transcript.Kind.User, said))
   end
 end
 

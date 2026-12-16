@@ -13,6 +13,8 @@ MAX_INPUT_BYTES = 1_000_000
 FEATURES = "#" + "{client_termfeatures}"
 ## What the check of a method gives when it did not run or did not work.
 UNKNOWN = "unknown"
+
+KIND_TOO_LARGE = "clipboard.too_large"
 ## The most OSC 52 is sent: terminals and multiplexers cut a sequence at about 100 KB of base64.
 MAX_OSC52_BYTES = 74_000
 
@@ -68,7 +70,7 @@ end
 ## What the machine offers, read from the environment and the `PATH`.
 def detect() -> Host
   path = System.env("PATH").unwrap_or("").split(":").select { |dir| dir != "" }
-  names = ["tmux"] + tools().map { |method| method.argv[0] }
+  names = ["tmux", "wl-paste"] + tools().map { |method| method.argv[0] }
   Host(
     tmux: set?("TMUX"),
     ssh: set?("SSH_TTY") or set?("SSH_CONNECTION") or set?("SSH_CLIENT"),
@@ -78,6 +80,20 @@ def detect() -> Host
     macos: System.os() == "macos",
     tools: names.select { |name| path.any? { |dir| found?("#{dir}/#{name}") } },
   )
+end
+
+## The program that prints the PNG of the clipboard, as the tool of the local display that copies: none over SSH, where
+## the tool would read the remote machine's clipboard, and none on macOS and WSL, whose tools need a script.
+def image_command(host: Host) -> Optional[List[String]]
+  return none if host.ssh
+
+  return some(["wl-paste", "--no-newline", "--type", "image/png"]) if host.wayland and host.tools.include?("wl-paste")
+
+  if host.x11 and host.tools.include?("xclip")
+    return some(["xclip", "-selection", "clipboard", "-target", "image/png", "-out"])
+  end
+
+  none
 end
 
 ## What the program reads as input.
@@ -105,10 +121,10 @@ end
 ## goes to a file that no child it leaves behind can hold open (xclip and wl-copy keep the clipboard in one, so their own
 ## end is the copy). The first line it wrote is what comes back, and what an error says after the exit code.
 def run(argv: List[String], input: Bytes) -> Result[String]
-  dir = "#{System.env("TMPDIR").unwrap_or("/tmp")}/finn-clipboard-#{System.pid}-#{Random.int(0, 999_999_999)}"
+  dir = scratch()
   try Dir.mkdir_private(dir)
   written = "#{dir}/output"
-  ended = ended_with(argv, input, written)
+  ended = ended_with(argv, input, written, written)
   line = first_line(File.read_text(written).unwrap_or(""))
   _ = Path.remove(dir)
   case ended
@@ -119,10 +135,37 @@ def run(argv: List[String], input: Bytes) -> Result[String]
   end
 end
 
+## The bytes that the program prints, 3 s at most: an error when it fails, prints nothing or prints more than an image
+## can be. Never read on the task of the screen.
+def image(argv: List[String]) -> Result[Bytes]
+  dir = scratch()
+  try Dir.mkdir_private(dir)
+  written = "#{dir}/output"
+  ended = ended_with(argv, "".bytes, written, "#{dir}/errors")
+  bytes = printed(ended, written)
+  _ = Path.remove(dir)
+  bytes
+end
+
 private
 
-def ended_with(argv: List[String], input: Bytes, output: String) -> Result[Int]
-  options = Process.Options(timeout_ms: RUN_MS, out: output, err: output)
+def scratch() -> String
+  "#{System.env("TMPDIR").unwrap_or("/tmp")}/finn-clipboard-#{System.pid}-#{Random.int(0, 999_999_999)}"
+end
+
+def printed(ended: Result[Int], path: String) -> Result[Bytes]
+  code = try ended
+  return error("exit code #{code}") if code != 0
+
+  size = (try File.stat(path)).size_bytes
+  return error("nothing printed") if size == 0
+  return error("the image is over 3.75 MB", kind: KIND_TOO_LARGE) if size > Protocol.MAX_IMAGE_BYTES
+
+  File.binread(path)
+end
+
+def ended_with(argv: List[String], input: Bytes, output: String, errors: String) -> Result[Int]
+  options = Process.Options(timeout_ms: RUN_MS, out: output, err: errors)
   child = try Process.spawn(argv[0], argv.drop(1), options)
   sent = Process.send_bytes(child, input, RUN_MS)
   closed = Process.close_stdin(child, RUN_MS)

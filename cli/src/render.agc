@@ -49,7 +49,8 @@ def event(event: Protocol.Event, style: Style) -> Optional[Out]
     Protocol.Event.ApprovalRequested(_) -> none
     Protocol.Event.Resync -> none
     Protocol.Event.MessageQueued(queued) -> some(line(queued_line(queued)))
-    Protocol.Event.MessageDelivered(delivered) -> some(line("[delivered] #{Client.printable(delivered.text)}"))
+    Protocol.Event.MessageDelivered(delivered) ->
+      some(line("[delivered] #{Client.printable(Protocol.shown_text(delivered.text, delivered.images))}"))
     Protocol.Event.ShellStarted(started) -> some(line(shell_started(started)))
     Protocol.Event.ShellFinished(finished) -> some(line(shell_finished(finished)))
     Protocol.Event.Todos(list) -> some(line(todos(list.todos)))
@@ -113,7 +114,7 @@ def history_lines(message: Protocol.Message, style: Style) -> List[String]
     none -> nil
   end
 
-  ["#{Protocol.role_name(message.role)}: #{message.text}"]
+  ["#{Protocol.role_name(message.role)}: #{Protocol.shown_text(message.text, message.images)}"]
 end
 
 ## The text to print for `out` when the output is in `flow`: a newline first when the line is open with another flow.
@@ -193,7 +194,7 @@ def queued_line(queued: Protocol.MessageQueued) -> String
       return "[parked #{Client.wake_note(source)}]" if queued.turn_id == ""
 
       "[queued #{Client.wake_note(source)}]"
-    none -> "[queued] #{Client.printable(queued.text)}"
+    none -> "[queued] #{Client.printable(Protocol.shown_text(queued.text, queued.images))}"
   end
 end
 

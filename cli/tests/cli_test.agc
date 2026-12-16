@@ -930,6 +930,53 @@ def test_one_shot_fails_when_the_task_is_not_sent() -> Result[Void]
   end
 end
 
+# An image file named with `@` goes beside the text; one that is not there stays text.
+def test_one_shot_sends_the_image_files_that_the_task_names_with_an_at() -> Result[Void]
+  Driver.within([Routes.created(), Routes.held_events(), Routes.accepting(["turn.sse"])]) do |rig|
+    photo = "#{rig.dir}/photo.png"
+    try File.write_text(photo, "not really a png")
+    task = "what is in @#{photo} and in @#{rig.dir}/gone.png?"
+    done = try Driver.exited(try Driver.start(rig.dir, PLAIN + ["-p", task]))
+    message = try Fake.request(rig.fake, "POST", Protocol.messages_path("s1"))
+    image = Protocol.ImageInput(data: Base64.strict_encode64("not really a png".bytes), name: some("photo.png"))
+    try Test.eq(
+      Protocol.decode_send_message(message.body),
+      ok(Protocol.SendMessage(text: task, images: some([image]))),
+    )
+
+    Test.eq(done.code, 0)
+  end
+end
+
+# A model that takes no images gets the task as text alone, once, with a note: its tools read the file.
+def test_one_shot_sends_the_text_alone_when_the_model_takes_no_images() -> Result[Void]
+  refusal = Protocol.Failure(kind: Protocol.KIND_IMAGE_UNSUPPORTED, message: "the model takes no images")
+  sending = Fake.Route(
+    method: "POST",
+    path: Protocol.messages_path("s1"),
+    replies: [
+      Fake.Reply(status: 409, body: Protocol.encode_failure(refusal)),
+      Fake.Reply(status: 202, body: "{\"turn_id\": \"t1\"}", push: ["turn.sse"]),
+    ],
+  )
+
+  Driver.within([Routes.created(), Routes.held_events(), sending]) do |rig|
+    photo = "#{rig.dir}/logo.png"
+    try File.write_text(photo, "not really a png")
+    task = "why does @#{photo} look blurry"
+    done = try Driver.exited(try Driver.start(rig.dir, PLAIN + ["-p", task]))
+    sent = Fake.unread_requests(rig.fake, "POST", Protocol.messages_path("s1")).map { |seen| seen.body }
+    try Test.eq(sent.size, 2)
+    try Test.eq(Protocol.decode_send_message(sent[1]), ok(Protocol.SendMessage(text: task)))
+    try Test.assert(
+      done.errors.include?("[sent as text, without its images: the model takes no images]"),
+      "stderr: #{done.errors}",
+    )
+
+    Test.eq(done.code, 0)
+  end
+end
+
 # `-p -` keeps the task as typed: only the newlines at its end go.
 def test_one_shot_reads_the_task_from_stdin_with_a_dash() -> Result[Void]
   Driver.within([Routes.created(), Routes.held_events(), Routes.accepting(["turn.sse"])]) do |rig|

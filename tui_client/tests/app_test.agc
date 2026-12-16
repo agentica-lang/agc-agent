@@ -4,6 +4,7 @@ import TUI from "pkg/tui/tui"
 import App from "../src/app"
 import Approvals from "../src/approvals"
 import Args from "../src/args"
+import Clipboard from "../src/clipboard"
 import Editor from "../src/editor"
 import Input from "../src/input"
 import Logins from "../src/logins"
@@ -303,24 +304,231 @@ def test_a_message_is_sent_by_a_command_and_the_stream_waits_for_its_reply() -> 
   feed: Channel[Client.Item] = Channel.new(4)
   model = model_of(30, 8).with(id: "s1", generation: 1, feed: some(feed), prompt: "hi")
   sending = App.update(model, enter())
-  try Test.eq([sending.model.prompt, "#{sending.model.outbox}", "#{sending.cmds.size}"], ["", "[\"hi\"]", "1"])
+  try Test.eq([sending.model.prompt, "#{texts(sending.model.outbox)}", "#{sending.cmds.size}"], ["", "[\"hi\"]", "1"])
   text = Protocol.Event.TextDelta(Protocol.TextDelta(text: "hello"))
   held = App.update(sending.model, App.Msg.Stream(1, [Client.Item.Event(some(1), text)]))
   try Test.eq([held.model.entries.size, held.cmds.size], [0, 0])
-  replied = App.update(held.model, App.Msg.Sent(0, "hi", ok(Protocol.MessageAccepted(turn_id: "t1"))))
+  replied = App.update(
+    held.model,
+    App.Msg.Sent(0, State.Outgoing(text: "hi"), ok(Protocol.MessageAccepted(turn_id: "t1"))),
+  )
+
   try Test.eq(replied.model.entries.map { |entry| entry.text }, ["hi", "hello"])
   try Test.eq([replied.model.turn, replied.model.held.empty?], [true, true])
   try Test.eq(replied.cmds.size, 1)
-  failed = App.update(sending.model, App.Msg.Sent(0, "hi", error("down", kind: "client.unreachable")))
+  failed = App.update(
+    sending.model,
+    App.Msg.Sent(0, State.Outgoing(text: "hi"), error("down", kind: "client.unreachable")),
+  )
+
   try Test.eq(
     [failed.model.prompt, failed.model.entries.last.text],
     ["hi", "error: the message was not sent: down: hi"],
   )
 
-  late = App.update(sending.model, App.Msg.Sent(0, "hi", error("slow", kind: Client.KIND_TIMEOUT)))
+  late = App.update(
+    sending.model,
+    App.Msg.Sent(0, State.Outgoing(text: "hi"), error("slow", kind: Client.KIND_TIMEOUT)),
+  )
+
   try Test.eq(late.model.entries.last.text, "error: the message may not have been sent (slow): hi")
-  stale = App.update(sending.model.with(opened: 1), App.Msg.Sent(0, "hi", ok(Protocol.MessageAccepted(turn_id: "t1"))))
+  stale = App.update(
+    sending.model.with(opened: 1),
+    App.Msg.Sent(0, State.Outgoing(text: "hi"), ok(Protocol.MessageAccepted(turn_id: "t1"))),
+  )
+
   Test.eq(stale.model.entries.size, 0)
+end
+
+# Ctrl+V reads the clipboard's image with the program of the display, off the screen's task, and the draft shows it as
+# `[Image N]`; the images go beside the text in the order of their tokens, the token of an image taken out of the draft
+# sends nothing, and the transcript shows `[Image: name]`.
+def test_clipboard_images_are_attached_by_ctrl_v_and_sent_in_the_order_of_the_text() -> Result[Void]
+  pictures: Channel[Bytes] = Channel.new(2)
+  _ = pictures.send("one".bytes, 0)
+  _ = pictures.send("two".bytes, 0)
+  programs: Channel[String] = Channel.new(2)
+  sent: Channel[Protocol.SendMessage] = Channel.new(2)
+  backend = model_of(60, 12).backend.with(
+    send_message: ->(_id: String, text: String, images: List[Protocol.ImageInput]) {
+      _ = sent.send(Protocol.SendMessage(text: text, images: some(images)), 0)
+      ok(Protocol.MessageAccepted(turn_id: "t1"))
+    },
+  )
+
+  model = model_of(60, 12).with(
+    id: "s1",
+    backend: backend,
+    host: Clipboard.Host(wayland: true, tools: ["wl-paste"]),
+    read_image: ->(argv: List[String]) {
+      _ = programs.send(argv.join(" "), 0)
+      pictures.recv(0)
+    },
+  )
+
+  shown = model
+  for piece in ["compare ", "ctrl+v", " and ", "ctrl+v"]
+    if piece == "ctrl+v"
+      pasting = App.update(shown, ctrl("v"))
+      try Test.eq(pasting.cmds.size, 1)
+      shown = App.update(pasting.model, run(pasting.cmds[0])[0]).model
+    else
+      shown = App.update(shown, App.Msg.Key(TUI.Event.Paste(piece))).model
+    end
+  end
+
+  try Test.eq(shown.prompt, "compare [Image 1] and [Image 2]")
+  try Test.eq(programs.recv(0), ok("wl-paste --no-newline --type image/png"))
+  one = Client.image_of("one".bytes, "clipboard.png")
+  two = Client.image_of("two".bytes, "clipboard.png")
+  without_first = shown.with(prompt: "compare  and [Image 2]")
+  drafts = [shown, without_first]
+  wanted = [[one, two], [two]]
+  wanted_text = ["compare [Image 1] and [Image 2]", "compare  and [Image 2]"]
+  for at in 0...2
+    sending = App.update(drafts[at], enter())
+    replied = App.update(sending.model, run(sending.cmds[0])[0]).model
+    try Test.eq(sent.recv(0), ok(Protocol.SendMessage(text: wanted_text[at], images: some(wanted[at]))))
+    try Test.eq(replied.entries.last.text.split("\n").drop(1), wanted[at].map { |_i| "[Image: clipboard.png]" })
+    try Test.eq([replied.prompt, "#{replied.pastes.size}"], ["", "0"])
+  end
+
+  Test.eq(texts(App.update(shown.with(prompt: "[Image 2]"), enter()).model.outbox), ["[Image 2]"])
+end
+
+# A refusal of the server leaves the draft, its token and its image as they were, with the reason of the server: the
+# same message goes again once the user changed what the server did not take.
+def test_a_message_that_the_server_refuses_keeps_its_draft_and_images() -> Result[Void]
+  image = Client.image_of("one".bytes, "clipboard.png")
+  reason = "the model takes no images: set images on in the model's config"
+  model = model_of(60, 12).with(id: "s1", prompt: "what is [Image 1]?", pastes: [Input.image_paste([], image)])
+  sending = App.update(model, enter())
+  try Test.eq([sending.model.prompt, "#{sending.model.pastes.size}"], ["", "0"])
+  refused = App.update(
+    sending.model,
+    App.Msg.Sent(0, sending.model.outbox[0], error(reason, kind: "image.unsupported")),
+  )
+
+  try Test.eq(refused.model.prompt, "what is [Image 1]?")
+  try Test.eq(refused.model.pastes, [Input.image_paste([], image)])
+  try Test.assert(refused.model.entries.last.text.include?(reason), refused.model.entries.last.text)
+  again = App.update(refused.model, enter()).model
+  try Test.eq(again.outbox[0].images, [image])
+  Test.eq(again.outbox[0].text, "what is [Image 1]?")
+end
+
+# No image in the clipboard, no program for it, or SSH: a note that says what to do, and the draft does not change.
+def test_ctrl_v_without_an_image_only_says_what_to_do() -> Result[Void]
+  draft = model_of(60, 12).with(
+    id: "s1",
+    prompt: "draft",
+    cursor: 5,
+    host: Clipboard.Host(x11: true, tools: ["xclip"]),
+  )
+
+  empty = draft.with(read_image: ->(_argv: List[String]) { error("exit code 1") })
+  pasting = App.update(empty, ctrl("v"))
+  failed = App.update(pasting.model, run(pasting.cmds[0])[0]).model
+  try Test.assert(failed.entries.last.text.include?("no PNG image in the clipboard"), failed.entries.last.text)
+  try Test.assert(failed.entries.last.text.include?("@path"), failed.entries.last.text)
+  try Test.eq([failed.prompt, "#{failed.pastes.size}"], ["draft", "0"])
+  for host in [Clipboard.Host(), Clipboard.Host(wayland: true, ssh: true, tools: ["wl-paste"])]
+    refused = App.update(draft.with(host: host), ctrl("v"))
+    try Test.eq(refused.cmds.size, 0)
+    try Test.assert(refused.model.entries.last.text.include?("@path"), refused.model.entries.last.text)
+    try Test.eq([refused.model.prompt, "#{refused.model.pastes.size}"], ["draft", "0"])
+  end
+
+  Test.eq(
+    Clipboard.image_command(draft.host),
+    some(["xclip", "-selection", "clipboard", "-target", "image/png", "-out"]),
+  )
+end
+
+# An image file named with `@` is attached when the message is sent, read from the folder of the session; a file that
+# is not there stays text; a message with an image does not wait for the end of a turn.
+def test_an_image_file_named_with_an_at_goes_with_the_message() -> Result[Void]
+  dir = "#{System.env("TMPDIR").unwrap_or("/tmp")}/finn-images-test-#{System.pid}"
+  try Dir.mkdir_private(dir)
+  try File.write_text("#{dir}/photo.png", "png bytes")
+  model = model_of(60, 12).with(id: "s1", cwd: dir, prompt: "see @photo.png and @gone.png and @notes.md")
+  sending = App.update(model, enter()).model
+  try Test.eq(sending.outbox[0].images, [Client.image_of("png bytes".bytes, "photo.png")])
+  try Test.eq(sending.outbox[0].text, "see @photo.png and @gone.png and @notes.md")
+  later = App.update(sending.with(turn: true, prompt: "also @photo.png"), alt_enter()).model
+  _ = Path.remove(dir)
+  Test.eq([later.follow_ups.size.to_s, later.prompt], ["0", "also @photo.png"])
+end
+
+# The transcript, live and from the history, shows an image as `[Image: name]`.
+def test_the_transcript_shows_images_as_a_line_each() -> Result[Void]
+  info = Protocol.ImageInfo(media_type: "image/png", size: 3, name: some("a.png"))
+  history = [Protocol.Message(role: Protocol.Role.User, text: "", images: [info])]
+  try Test.eq(Transcript.from_history(history).map { |entry| entry.text }, ["[Image: a.png]"])
+  model = model_of(60, 12).with(id: "s1", generation: 1, turn: true)
+  delivered = Protocol.MessageDelivered(turn_id: "t1", text: "look", images: [info])
+  shown = App.update(
+    model,
+    App.Msg.Stream(1, [Client.Item.Event(some(1), Protocol.Event.MessageDelivered(delivered))]),
+  )
+
+  Test.eq(shown.model.entries.map { |entry| entry.text }, ["look\n[Image: a.png]"])
+end
+
+# An image token goes through the editor as text and comes back with its image.
+def test_an_image_token_goes_to_the_editor_and_back_with_its_image() -> Result[Void]
+  folder = "#{System.env("TMPDIR").unwrap_or("/tmp")}/tui-editor-#{Random.int(0, 999_999_999)}"
+  try Dir.mkdir_private(folder)
+  image = Client.image_of("one".bytes, "clipboard.png")
+  paste = Input.image_paste([], image)
+  draft = model_of(40, 8).with(
+    id: "s1",
+    prompt: "look #{paste.text} now",
+    pastes: [paste],
+    editor: "true",
+    edits: Editor.folder_of(folder, Time.now_ms / 1000),
+  )
+
+  opening = App.update(draft, ctrl("g"))
+  back = App.update(opening.model, run(opening.cmds[0])[0]).model
+  _ = Path.remove(folder)
+  try Test.eq(back.prompt, "look [Image 1] now")
+  try Test.eq(back.pastes, [paste])
+  Test.eq(App.update(back, enter()).model.outbox[0].images, [image])
+end
+
+# A message whose images are files named with `@` goes as the text alone, once, when the server refuses them, with a
+# note; an image of Ctrl+V is refused as it is (the test of the refusal above). Punctuation around the name is not part
+# of it. A late read of the clipboard does not write into another session.
+def test_at_images_fall_back_to_text_and_a_command_takes_no_image() -> Result[Void]
+  dir = "#{System.env("TMPDIR").unwrap_or("/tmp")}/finn-images-test-#{System.pid}-text"
+  try Dir.mkdir_private(dir)
+  try File.write_text("#{dir}/logo.png", "png bytes")
+  prompt = "why does (@logo.png) look blurry?"
+  model = model_of(60, 12).with(id: "s1", cwd: dir, prompt: prompt)
+  sending = App.update(model, enter()).model
+  _ = Path.remove(dir)
+  try Test.eq(sending.outbox[0].images, [Client.image_of("png bytes".bytes, "logo.png")])
+  refusal: Result[Protocol.MessageAccepted] = error("no images", kind: Protocol.KIND_IMAGE_INVALID)
+  again = App.update(sending, App.Msg.Sent(0, sending.outbox[0], refusal))
+  try Test.eq([again.model.outbox.size.to_s, again.cmds.size.to_s], ["1", "1"])
+  try Test.eq(again.model.outbox[0], State.Outgoing(text: prompt))
+  try Test.eq(again.model.entries.last.text, "sent as text, without its images: no images")
+
+  image = Client.image_of("one".bytes, "clipboard.png")
+  stale = App.update(model_of(40, 8).with(opened: 1), App.Msg.Imaged(0, ok(image))).model
+  try Test.eq([stale.prompt, "#{stale.pastes.size}"], ["", "0"])
+  for line in ["!ls [Image 1]", "/model [Image 1]"]
+    refused = App.update(model.with(prompt: line, pastes: [Input.image_paste([], image)]), enter())
+    try Test.eq(
+      [refused.model.prompt, "#{refused.model.pastes.size}", "#{refused.model.outbox.size}"],
+      [line, "1", "0"],
+    )
+
+    try Test.assert(refused.model.entries.last.text.include?("takes no images"), refused.model.entries.last.text)
+  end
+
+  ok()
 end
 
 # Messages typed one after another go one at a time, in order; Esc before the turn started stops it once it has.
@@ -334,12 +542,16 @@ def test_messages_go_in_order_and_an_early_stop_waits_for_the_turn() -> Result[V
   end
 
   try Test.eq(steps.map { |step| step.cmds.size }, [1, 0, 0])
-  try Test.eq(model.outbox, ["one", "two", "three"])
+  try Test.eq(texts(model.outbox), ["one", "two", "three"])
   stopping = App.update(model, App.Msg.Key(TUI.Event.Key(TUI.Key.Escape, TUI.Mods()))).model
   try Test.eq([stopping.stop_wanted, stopping.stopping], [true, false])
-  replied = App.update(stopping, App.Msg.Sent(0, "one", ok(Protocol.MessageAccepted(turn_id: "t1"))))
+  replied = App.update(
+    stopping,
+    App.Msg.Sent(0, State.Outgoing(text: "one"), ok(Protocol.MessageAccepted(turn_id: "t1"))),
+  )
+
   try Test.eq([replied.model.turn, replied.model.stopping, replied.model.stop_wanted], [true, true, false])
-  try Test.eq(replied.model.outbox, ["two", "three"])
+  try Test.eq(texts(replied.model.outbox), ["two", "three"])
   # The next send (to a server that is not there) is of "two".
   sent = replied.cmds.flat_map { |cmd| run(cmd) }.select { |msg| sent_text(msg) == "two" }
   Test.eq(sent.size, 1)
@@ -656,10 +868,10 @@ end
 # Esc before the reply of a message that went into another client's turn stops that turn; a level reply after /new
 # is dropped.
 def test_an_early_stop_reaches_a_turn_of_another_client() -> Result[Void]
-  model = model_of(30, 8).with(id: "s1", outbox: ["hi"], stop_wanted: true)
+  model = model_of(30, 8).with(id: "s1", outbox: [State.Outgoing(text: "hi")], stop_wanted: true)
   queued = App.update(
     model,
-    App.Msg.Sent(0, "hi", ok(Protocol.MessageAccepted(turn_id: "t9", message_id: some("t9.1")))),
+    App.Msg.Sent(0, State.Outgoing(text: "hi"), ok(Protocol.MessageAccepted(turn_id: "t9", message_id: some("t9.1")))),
   )
 
   try Test.eq([queued.model.stopping, queued.model.stop_wanted], [true, false])
@@ -786,7 +998,7 @@ def test_follow_ups_wait_for_the_end_of_the_turn() -> Result[Void]
 
   ended = App.update(model, App.Msg.Stream(1, [Client.Item.Event(some(5), finished)]))
   try Test.eq([ended.model.follow_ups.size, ended.cmds.size], [0, 2])
-  try Test.eq(ended.model.outbox, ["one\n\ntwo"])
+  try Test.eq(texts(ended.model.outbox), ["one\n\ntwo"])
 
   back = App.update(model.with(prompt: "three"), App.Msg.Key(TUI.Event.Key(TUI.Key.Escape, TUI.Mods())))
   try Test.eq(
@@ -797,7 +1009,7 @@ def test_follow_ups_wait_for_the_end_of_the_turn() -> Result[Void]
   quit = App.update(model.with(prompt: "/quit"), alt_enter()).model
   try Test.eq([quit.exit, some(quit.follow_ups.size)], [some(0), some(2)])
   idle = App.update(model_of(30, 8).with(prompt: "now"), alt_enter())
-  Test.eq(idle.model.outbox, ["now"])
+  Test.eq(texts(idle.model.outbox), ["now"])
 end
 
 # A resync that finds no turn running sends the follow-ups: the end of their turn was missed. A move to another branch
@@ -821,7 +1033,7 @@ def test_a_resync_with_no_turn_sends_the_follow_ups() -> Result[Void]
   branched = Protocol.Branched(id: "s1", text: "Two.")
   moved = App.update(model.with(turn: false, moving: true), App.Msg.Moved(ok(branched))).model
   Task.await(moved.stream.unwrap!)
-  try Test.eq([resynced.follow_ups, resynced.outbox], [[], ["later"]])
+  try Test.eq([resynced.follow_ups, texts(resynced.outbox)], [[], ["later"]])
   Test.eq([moved.prompt, moved.follow_ups.size.to_s, moved.outbox.size.to_s], ["Two.\nlater", "0", "0"])
 end
 
@@ -1041,8 +1253,12 @@ def test_a_prompt_put_back_forgets_the_kept_column() -> Result[Void]
   model = model_of(40, 8).with(id: "s1", prompt: "abcdef\nab", cursor: 5)
   lower = App.update(model, down()).model
   try Test.eq([lower.cursor, lower.goal_column.unwrap_or(-1)], [9, 5])
-  sending = lower.with(prompt: "", cursor: 0, outbox: ["abc\nabcdef"])
-  put_back = App.update(sending, App.Msg.Sent(0, "abc\nabcdef", error("down", kind: Client.KIND_UNREACHABLE))).model
+  sending = lower.with(prompt: "", cursor: 0, outbox: [State.Outgoing(text: "abc\nabcdef")])
+  put_back = App.update(
+    sending,
+    App.Msg.Sent(0, State.Outgoing(text: "abc\nabcdef"), error("down", kind: Client.KIND_UNREACHABLE)),
+  ).model
+
   try Test.eq([put_back.prompt, "#{put_back.goal_column}"], ["abc\nabcdef", "none"])
   Test.eq(App.update(put_back.with(cursor: 3), down()).model.cursor, 7)
 end
@@ -1070,7 +1286,7 @@ def test_up_recalls_prompts_and_a_large_paste_is_one_token() -> Result[Void]
 
   try Test.eq(pasted.prompt, "see [paste #1 +12 lines]")
   sent = App.update(pasted, enter()).model
-  try Test.eq(sent.outbox, ["see #{text}"])
+  try Test.eq(texts(sent.outbox), ["see #{text}"])
   try Test.eq(App.update(sent, App.Msg.Key(TUI.Event.Key(TUI.Key.Up, TUI.Mods()))).model.prompt, "see #{text}")
   # A paste that holds the token of a later paste keeps it as text: each token is put back once.
   inner = "#{"x" * 1001} [paste #2 +12 lines]"
@@ -1080,10 +1296,15 @@ def test_up_recalls_prompts_and_a_large_paste_is_one_token() -> Result[Void]
   ).model
 
   try Test.eq(both.prompt, "[paste #1 1022 chars][paste #2 +12 lines]")
-  try Test.eq(App.update(both, enter()).model.outbox, ["#{inner}#{text}"])
+  try Test.eq(texts(App.update(both, enter()).model.outbox), ["#{inner}#{text}"])
   # A token's text typed before the real token is the copy that is put back; the real token after it stays as text.
-  typed = model_of(40, 8).with(id: "s1", prompt: "[paste #1 +12 lines] [paste #1 +12 lines]", pastes: [text])
-  Test.eq(App.update(typed, enter()).model.outbox, ["#{text} [paste #1 +12 lines]"])
+  typed = model_of(40, 8).with(
+    id: "s1",
+    prompt: "[paste #1 +12 lines] [paste #1 +12 lines]",
+    pastes: [Input.Paste(text: text)],
+  )
+
+  Test.eq(texts(App.update(typed, enter()).model.outbox), ["#{text} [paste #1 +12 lines]"])
 end
 
 # `@` asks the server for the files of the session's folder each time it is typed; the list under the editor narrows
@@ -1182,7 +1403,7 @@ def test_slash_lists_the_commands_and_tab_completes_one() -> Result[Void]
 
   # Esc, then Enter, sends a prefix as text.
   escaped = App.update(model_of(80, 20).with(id: "s1", prompt: "/c", cursor: 2), escape()).model
-  try Test.eq(App.update(escaped, enter()).model.outbox, ["/c"])
+  try Test.eq(texts(App.update(escaped, enter()).model.outbox), ["/c"])
   # The cursor inside the word, or a word after which more is typed, shows no list; at the end of the word the whole
   # word is replaced.
   # With the cursor inside the word, Enter runs the line as it does at the word's end.
@@ -1206,16 +1427,16 @@ def test_slash_lists_the_commands_and_tab_completes_one() -> Result[Void]
   recalled = App.update(model_of(80, 20).with(id: "s1", history: ["/he"]), up()).model
   try Test.eq(recalled.prompt, "/he")
   try Test.assert(not rows(recalled).any? { |row| row.start_with?("/help") }, "a recalled prompt shows no list")
-  try Test.eq(App.update(model_of(80, 20).with(id: "s1", prompt: "/", cursor: 1), enter()).model.outbox, ["/"])
+  try Test.eq(texts(App.update(model_of(80, 20).with(id: "s1", prompt: "/", cursor: 1), enter()).model.outbox), ["/"])
   path = "/etc/hosts has a bad entry"
   try Test.eq(
-    App.update(model_of(80, 20).with(id: "s1", prompt: path, cursor: path.size), enter()).model.outbox,
+    texts(App.update(model_of(80, 20).with(id: "s1", prompt: path, cursor: path.size), enter()).model.outbox),
     [path],
   )
 
   unknown = model_of(80, 20).with(id: "s1", prompt: "/zz", cursor: 3)
   try Test.assert(not rows(unknown).any? { |row| row.include?("no file matches") }, "no list")
-  Test.eq(App.update(unknown, enter()).model.outbox, ["/zz"])
+  Test.eq(texts(App.update(unknown, enter()).model.outbox), ["/zz"])
 end
 
 # On a small screen the list shows the rows it has room for: Down scrolls it to keep the selected one in view, Up moves
@@ -1242,7 +1463,7 @@ def test_the_command_list_follows_the_selection_on_a_small_screen() -> Result[Vo
   try Test.assert(rows(resized).any? { |row| row.start_with?("/quit") }, "the selected row shows: #{rows(resized)}")
   tiny = App.update(model_of(80, 4).with(id: "s1"), key_char("/")).model
   try Test.eq(App.update(tiny, down()).model.mention_selected, 0)
-  Test.eq(App.update(tiny, enter()).model.outbox, ["/"])
+  Test.eq(texts(App.update(tiny, enter()).model.outbox), ["/"])
 end
 
 # A pending approval takes the panel: the list is hidden and Tab goes to the approval. While a turn runs, Esc closes
@@ -1387,7 +1608,7 @@ def test_ctrl_d_waits_for_what_runs() -> Result[Void]
   waiting = [
     model_of(40, 8).with(shell: true),
     model_of(40, 8).with(approvals: Approvals.requested(Approvals.Panel(), request, 0)),
-    model_of(40, 8).with(outbox: ["hi"]),
+    model_of(40, 8).with(outbox: [State.Outgoing(text: "hi")]),
     model_of(40, 8).with(moving: true),
     model_of(40, 8).with(stopping: true),
   ]
@@ -1398,7 +1619,7 @@ def test_ctrl_d_waits_for_what_runs() -> Result[Void]
 
   sent = App.update(model_of(40, 8).with(id: "s1", prompt: "hi", cursor: 2), enter()).model
   after = App.update(sent, ctrl("d")).model
-  Test.eq([after.exit.none?, after.outbox == ["hi"]], [true, true])
+  Test.eq([after.exit.none?, texts(after.outbox) == ["hi"]], [true, true])
 end
 
 # One key deletes or crosses a whole character: a flag (two flag letters), a skin tone, a ZWJ sequence.
@@ -1460,7 +1681,7 @@ def test_ctrl_g_edits_the_prompt_in_the_editor() -> Result[Void]
   paste = "pasted words"
   draft = model_of(40, 8).with(
     prompt: "draft #{Input.token(1, paste)}",
-    pastes: [paste],
+    pastes: [Input.Paste(text: paste)],
     cursor: 2,
     editor: "sh #{folder}/editor",
     edits: edits,
@@ -2042,7 +2263,7 @@ def test_a_login_drops_a_coming_pick_and_a_cancelled_key() -> Result[Void]
   try Test.eq(done.model.exit, some(0))
   try Test.eq(rows(done.model).any? { |row| row.include?("sk-1") }, false)
   for line in ["/login groq [paste #1]", "/logout sk-3"]
-    after = App.update(model_of(60, 12).with(prompt: line, pastes: ["sk-2"]), enter()).model
+    after = App.update(model_of(60, 12).with(prompt: line, pastes: [Input.Paste(text: "sk-2")]), enter()).model
     try Test.eq([after.history.size, after.pastes.size, after.prompt.size], [0, 0, 0])
   end
 
@@ -2675,9 +2896,11 @@ def run(cmd: TUI.Cmd[App.Msg]) -> List[App.Msg]
   end
 end
 
+def texts(outbox: List[State.Outgoing]) -> List[String] = outbox.map { |outgoing| outgoing.text }
+
 def sent_text(msg: App.Msg) -> String
   case msg
-    App.Msg.Sent(_, text, _) -> text
+    App.Msg.Sent(_, outgoing, _) -> outgoing.text
     _ -> ""
   end
 end

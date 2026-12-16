@@ -21,10 +21,11 @@ def after_turn(app: State.Model, reason: Protocol.StopReason) -> State.Model
   return put_back(app) if reason == Protocol.StopReason.Cancelled
 
   text = app.follow_ups.join("\n\n")
-  queued = app.with(follow_ups: [], outbox: app.outbox.push(text))
+  outgoing = State.Outgoing(text: text)
+  queued = app.with(follow_ups: [], outbox: app.outbox.push(outgoing))
   return queued if not app.outbox.empty?
 
-  sending(queued, text)
+  sending(queued, outgoing)
 end
 
 def expanded(app: State.Model, text: String) -> String = Input.expanded(text, app.pastes)
@@ -57,11 +58,15 @@ def shell_reply(app: State.Model, command: String, result: Result[Protocol.Shell
   end
 end
 
-def sending(app: State.Model, text: String) -> State.Model
+def sending(app: State.Model, outgoing: State.Outgoing) -> State.Model
   backend = app.backend
   id = app.id
   opened = app.opened
-  State.effect(app, TUI.Cmd.Run(-> { State.Msg.Sent(opened, text, backend.send_message.call(id, text)) }))
+  sent = TUI.Cmd.Run(
+    -> { State.Msg.Sent(opened, outgoing, backend.send_message.call(id, outgoing.text, outgoing.images)) },
+  )
+
+  State.effect(app, sent)
 end
 
 ## The next message of the outbox goes once the reply to the one before came, so the server gets them in order.
@@ -72,8 +77,10 @@ def next_send(app: State.Model) -> State.Model
 end
 
 ## A message sent while a turn runs is queued; its `message_queued` event shows it. A message that was not sent goes
-## back to an empty prompt; one that may have been sent (a timeout) stays only in the note, so it is not sent twice.
-def sent_reply(app: State.Model, text: String, result: Result[Protocol.MessageAccepted]) -> State.Model
+## back to an empty prompt, with its images; one that may have been sent (a timeout) stays only in the note, so it is
+## not sent twice.
+def sent_reply(app: State.Model, outgoing: State.Outgoing, result: Result[Protocol.MessageAccepted]) -> State.Model
+  text = outgoing.text
   case result
     ok(accepted) if accepted.message_id.some? ->
       queued = app.with(yolo: Yolo.accepted(app.yolo, accepted))
@@ -82,21 +89,27 @@ def sent_reply(app: State.Model, text: String, result: Result[Protocol.MessageAc
       # The message went into a turn that runs (another client's): that is the turn Esc asked to stop.
       stop(queued.with(turn: true, stop_wanted: false), some(accepted.turn_id))
     ok(accepted) ->
-      entries = Transcript.add(app.entries, Transcript.Kind.User, text)
+      entries = Transcript.add(app.entries, Transcript.Kind.User, shown(outgoing))
       # Until its `turn_started`, Esc stops this turn by the id of the reply.
       yolo = Yolo.running(Yolo.accepted(app.yolo, accepted), some(accepted.turn_id))
       started = app.with(entries: entries, turn: true, stopping: false, yolo: yolo)
       return started if not app.stop_wanted
 
       stop(started.with(stop_wanted: false), some(accepted.turn_id))
+    # When the images that the server refuses are all files named with `@`, the text goes alone and the model's tools
+    # read the files; an image pasted with Ctrl+V is in no file, so its message is refused.
+    error(e) if Client.images_refused?(e.kind) and not outgoing.images.empty? and outgoing.draft == "" ->
+      noted = State.noted(app, "sent as text, without its images: #{e.message}")
+      noted.with(outbox: [State.Outgoing(text: text)] + app.outbox)
     # The text stays in the note: put back in the prompt, it would take the keys typed after it.
     error(e) if e.kind == Client.KIND_TIMEOUT ->
       State.noted(app, "error: the message may not have been sent (#{e.message}): #{Client.printable(text)}")
     error(e) ->
       failed = State.noted(app, "error: the message was not sent: #{e.message}: #{Client.printable(text)}")
       return failed if app.prompt != ""
+      return failed.with(prompt: text, cursor: text.length, goal_column: none) if outgoing.draft == ""
 
-      failed.with(prompt: text, cursor: text.length, goal_column: none)
+      failed.with(prompt: outgoing.draft, cursor: outgoing.draft.length, goal_column: none, pastes: outgoing.pastes)
   end
 end
 
@@ -132,4 +145,11 @@ def stop(app: State.Model, turn_id: Optional[String] = none) -> State.Model
     State.noted(app.with(stopping: true), "stopping the #{what}"),
     TUI.Cmd.Run(-> { State.Msg.Stopped(what, backend.stop.call(id, wanted)) }),
   )
+end
+
+private
+
+def shown(outgoing: State.Outgoing) -> String
+  infos = outgoing.images.map { |image| Protocol.ImageInfo(media_type: "image", size: 0, name: image.name) }
+  Protocol.shown_text(outgoing.text, infos)
 end

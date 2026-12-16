@@ -306,7 +306,7 @@ def from_message(entries: List[Entry], message: Protocol.Message) -> List[Entry]
   end
 
   case message.role
-    Protocol.Role.User -> entries.push(Entry(kind: Kind.User, text: message.text))
+    Protocol.Role.User -> entries.push(Entry(kind: Kind.User, text: Protocol.shown_text(message.text, message.images)))
     Protocol.Role.Assistant -> entries.push(Entry(kind: Kind.Assistant, text: message.text))
   end
 end
