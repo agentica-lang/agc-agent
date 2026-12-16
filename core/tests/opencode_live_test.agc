@@ -1,0 +1,519 @@
+import HTTP from "std/http"
+import Exchange from "../src/providers/exchange"
+import Hub from "../src/http/opencode_hub"
+import H from "support/harness"
+import Model from "support/app_model"
+import Translate from "../src/http/opencode_sessions"
+import Protocol from "pkg/protocol/protocol"
+
+AUTH = HTTP.Header(name: "Authorization", value: "Basic b3BlbmNvZGU6c2VjcmV0")
+JSON_TYPE = HTTP.Header(name: "Content-Type", value: "application/json")
+WAIT_MS = 10_000
+ENDS = ["session.execution.succeeded", "session.execution.failed", "session.execution.interrupted"]
+
+# An open stream: the answer, and what was read of it that no frame has used yet.
+struct Feed
+  stream: HTTP.Stream
+  buffer: String
+end
+
+# The frames of a stream up to the end of an execution, and the stream after them.
+struct Read
+  feed: Feed
+  events: List[JSON.Value]
+end
+
+def field(json: JSON.Value, key: String) -> JSON.Value = Model.field(json, key)
+
+def text_of(json: JSON.Value, key: String) -> String = Model.text_of(json, key)
+
+def api(h: H.Harness, method: String, path: String, body: String) -> Result[HTTP.Response]
+  options = HTTP.ClientOptions(timeout_ms: 10_000)
+  Exchange.whole(method, "#{h.compat_url}#{path}", body.bytes, [AUTH, JSON_TYPE], options)
+end
+
+def opened(h: H.Harness) -> Result[Feed]
+  options = HTTP.ClientOptions(timeout_ms: 30_000)
+  stream = try HTTP.open("GET", "#{h.compat_url}/api/event", "".bytes, [AUTH], options)
+  try Test.eq(stream.status, 200)
+  ok(Feed(stream: stream, buffer: ""))
+end
+
+def left(feed: Feed) -> Void
+  feed.stream.body.close
+  Task.cancel(feed.stream.done)
+end
+
+# The next event of the stream, the comments left out.
+def next_event(feed: Feed) -> Result[Read]
+  buffer = feed.buffer
+  while true
+    while not buffer.include?("\n\n")
+      buffer = "#{buffer}#{try String.from_bytes(try feed.stream.body.recv(WAIT_MS))}"
+    end
+
+    cut = buffer.index_of("\n\n").unwrap_or(0)
+    frame = buffer.slice(0, cut)
+    buffer = buffer.slice(cut + 2, buffer.length - cut - 2)
+    if frame.start_with?("data: ")
+      event = try JSON.parse(frame.slice(6, frame.length - 6))
+      return ok(Read(feed: feed.with(buffer: buffer), events: [event]))
+    end
+  end
+
+  error("unreachable")
+end
+
+# The events up to the first of the types in `last` (its own included).
+def read_until(feed: Feed, last: List[String]) -> Result[Read]
+  events: List[JSON.Value] = []
+  current = feed
+  done = false
+  while not done
+    taken = try next_event(current)
+    current = taken.feed
+    events = events + taken.events
+    done = last.include?(text_of(taken.events[0], "type"))
+  end
+
+  ok(Read(feed: current, events: events))
+end
+
+def keys_of(json: JSON.Value) -> List[String]
+  case JSON.node(json)
+    JSON.Node.Object(map) -> map.keys.sort
+    _ -> []
+  end
+end
+
+# Every key of the data of the turn's frames is one that OpenCode's frame of the type has in the recordings (the frames
+# of `oc.turn.json`, one for each shape), and so is each key of the envelope.
+def keys_are_opencodes(events: List[JSON.Value]) -> Result[Void]
+  document = try JSON.parse(try File.read_text("tests/fixtures/opencode/events/oc.turn.json"))
+  recorded = Model.items_of(field(document, "timeline")).map { |item| field(item, "event") }
+  for event in events
+    type = text_of(event, "type")
+    like = recorded.select { |item| text_of(item, "type") == type }
+    next if like.empty?
+
+    for key in keys_of(field(event, "data"))
+      try Test.assert(like.any? { |item| keys_of(field(item, "data")).include?(key) }, "#{type} has the key #{key}")
+    end
+
+    for key in keys_of(event)
+      try Test.assert(like.any? { |item| keys_of(item).include?(key) }, "#{type} has the envelope key #{key}")
+    end
+  end
+
+  ok()
+end
+
+# The words of the text that the deltas of `events` gave.
+def said(events: List[JSON.Value]) -> String
+  events.select { |event| text_of(event, "type") == "session.text.delta" }
+    .map { |event| text_of(field(event, "data"), "delta") }
+    .join("")
+end
+
+# The events up to the delta that makes the text say `needle`: where a held model stops.
+def read_said(feed: Feed, needle: String) -> Result[Read]
+  seen = try read_until(feed, ["session.text.delta"])
+  while not said(seen.events).include?(needle)
+    more = try read_until(seen.feed, ["session.text.delta"])
+    seen = Read(feed: more.feed, events: seen.events + more.events)
+  end
+
+  ok(seen)
+end
+
+def types_of(events: List[JSON.Value]) -> List[String] = events.map { |event| text_of(event, "type") }
+
+# The sequence of the types with the repeats of a delta folded in one, to read a sequence at a glance.
+def folded(events: List[JSON.Value]) -> List[String]
+  out: List[String] = []
+  for type in types_of(events)
+    if out.empty? or out.last != type or not type.end_with?(".delta")
+      out = out.push(type)
+    end
+  end
+
+  out
+end
+
+def made(h: H.Harness, sid: String) -> Result[HTTP.Response]
+  api(h, "POST", "/api/session", "{\"id\":\"#{sid}\",\"location\":{\"directory\":\"#{h.work}\"}}")
+end
+
+def prompt(h: H.Harness, sid: String, id: String, text: String) -> Result[HTTP.Response]
+  api(h, "POST", "/api/session/#{sid}/prompt", "{\"id\":\"#{id}\",\"text\":\"#{text}\"}")
+end
+
+def messages(h: H.Harness, sid: String) -> Result[JSON.Value]
+  read = try api(h, "GET", "/api/session/#{sid}/message?order=asc", "")
+  ok(field(try JSON.parse(try String.from_bytes(read.body)), "data"))
+end
+
+def fold(app: Model.App, events: List[JSON.Value]) -> Model.App
+  shown = app
+  for event in events
+    shown = Model.apply(shown, event)
+  end
+
+  shown
+end
+
+# What the app shows after the stream of a turn is what it shows after it reads the messages: the same messages, the
+# same parts in the same order with the same text, calls and results.
+def same_as_read(h: H.Harness, sid: String, app: Model.App) -> Result[Void]
+  Test.eq(Model.shown(app), Model.shown(Model.read(try messages(h, sid))))
+end
+
+# A turn from its prompt to the end of its execution: the events the stream told, from `server.connected` on.
+def told(h: H.Harness, sid: String, text: String) -> Result[Read]
+  feed = try opened(h)
+  _ = try prompt(h, sid, "msg_#{sid}", text)
+  ok(try read_until(feed, ENDS))
+end
+
+def setup_of(replies: List[String]) -> H.Setup = H.Setup(replies: replies, compat_password: "secret", approvals: false)
+
+# The ids of the messages that a read gives, in order.
+def ids_read(h: H.Harness, sid: String) -> Result[List[String]]
+  ok(Model.items_of(try messages(h, sid)).map { |item| text_of(item, "id") })
+end
+
+def start_of_turn() -> List[String] = ["server.connected", "session.execution.started", "session.inbox.delivered"]
+
+def text_part() -> List[String]
+  ["session.text.started", "session.text.delta", "session.usage.updated", "session.text.ended"]
+end
+
+def the_call() -> List[String]
+  ["session.tool.input.started", "session.tool.input.ended", "session.tool.called", "session.tool.progress"]
+end
+
+# Plain text, then reasoning and text: one message with the step's frames around its parts, as OpenCode's recordings
+# have them (`turn.text`), and what the app shows after the stream is what a read gives.
+def test_text_and_reasoning_come_live_and_read_the_same() -> Result[Void]
+  H.using(setup_of(["text.sse", "live_think_text.sse"])) do |h|
+    _ = try made(h, "ses_live1")
+    plain = try told(h, "ses_live1", "Go")
+    wanted = start_of_turn() + ["session.step.started", "session.step.first-token"] + text_part()
+    wanted = wanted + ["session.step.streamed", "session.step.ended", "session.execution.succeeded"]
+    try Test.eq(folded(plain.events), wanted)
+    try same_as_read(h, "ses_live1", fold(Model.App(), plain.events))
+    try Test.eq(text_of(field(plain.events[3], "data"), "agent"), "build")
+    try Test.eq(text_of(field(field(plain.events[3], "data"), "model"), "providerID"), "local")
+    left(plain.feed)
+
+    feed = try opened(h)
+    _ = try prompt(h, "ses_live1", "msg_live2", "Again")
+    thought = try read_until(feed, ENDS)
+    reasoning = ["session.reasoning.started", "session.reasoning.delta", "session.reasoning.ended"]
+    wanted = start_of_turn() + ["session.step.started", "session.step.first-token"] + reasoning + text_part()
+    wanted = wanted + ["session.step.streamed", "session.step.ended", "session.execution.succeeded"]
+    try Test.eq(folded(thought.events), wanted)
+    try same_as_read(h, "ses_live1", fold(Model.App(), plain.events + thought.events))
+    left(thought.feed)
+    ok()
+  end
+end
+
+# A round with text before its call and a round after it, in one message: the text goes where it was said, before the
+# call, and a read of the finished turn gives it there too (the history keeps the turn's text after its calls, with the
+# first text as the lead of the call). The stream and the read agree on part ids and content, and a failed call is an
+# error part with its message.
+def test_a_tool_round_comes_live_and_read_the_same() -> Result[Void]
+  H.using(setup_of(["live_tool.sse", "live_done.sse", "read_file.sse", "live_done.sse"])) do |h|
+    _ = try made(h, "ses_live1")
+    done = try told(h, "ses_live1", "Run it")
+    reasoning = ["session.reasoning.started", "session.reasoning.delta", "session.reasoning.ended"]
+    wanted = start_of_turn() + ["session.step.started", "session.step.first-token"] + reasoning
+    wanted = wanted + text_part() + the_call() + ["session.tool.success"] + text_part()
+    wanted = wanted + ["session.step.streamed", "session.step.ended", "session.execution.succeeded"]
+    try Test.eq(folded(done.events), wanted)
+    try keys_are_opencodes(done.events)
+    app = fold(Model.App(), done.events)
+    try same_as_read(h, "ses_live1", app)
+    try Test.eq(
+      Model.shown(app),
+      [
+        "msg_ses_live1.a stop  [reasoning:Let me think.|text:I will run a tool. |tool:call_live:shell:completed:{\"command\":\"echo hi\"}:hi|text:The tool finished.]",
+      ],
+    )
+
+    left(done.feed)
+    feed = try opened(h)
+    _ = try prompt(h, "ses_live1", "msg_live2", "Read it")
+    failed = try read_until(feed, ENDS)
+    wanted = start_of_turn() + ["session.usage.updated", "session.step.started", "session.step.first-token"]
+    wanted = wanted + the_call() + ["session.tool.failed"] + text_part()
+    wanted = wanted + ["session.step.streamed", "session.step.ended", "session.execution.succeeded"]
+    try Test.eq(folded(failed.events), wanted)
+    try same_as_read(h, "ses_live1", fold(app, failed.events))
+    left(failed.feed)
+    ok()
+  end
+end
+
+# A stop in the middle of a text ends its part with what was said (OpenCode's `turn.interrupt`: the text ends, the step
+# fails as `aborted`, the execution is interrupted), and a read gives the same text, finish and error.
+def test_a_stop_mid_text_ends_the_part_and_keeps_the_text() -> Result[Void]
+  H.using(setup_of(["long_text_then_write.sse@part"])) do |h|
+    hub = h.server.hub.unwrap!
+    _ = try made(h, "ses_live1")
+    feed = try opened(h)
+    _ = try prompt(h, "ses_live1", "msg_live1", "Go")
+    first = try read_said(feed, "word5 ")
+    _ = try api(h, "POST", "/api/session/ses_live1/interrupt", "")
+    H.release(h)
+    rest = try read_until(first.feed, ENDS)
+    events = first.events + rest.events
+    wanted = start_of_turn() + ["session.step.started", "session.step.first-token", "session.text.started"]
+    wanted = wanted + ["session.text.delta", "session.text.ended", "session.step.streamed", "session.step.failed"]
+    try Test.eq(folded(events), wanted + ["session.execution.interrupted"])
+    app = fold(Model.App(), events)
+    try Test.eq(Model.shown(app), ["msg_live1.a error aborted [text:word0 word1 word2 word3 word4 word5 ]"])
+    try same_as_read(h, "ses_live1", app)
+    try Test.eq(Hub.tracked(hub), 0)
+    left(rest.feed)
+    ok()
+  end
+end
+
+# A stop while a call runs ends the open parts too: the reasoning and the text it had, the call as an error (it never
+# finished), the step as aborted. The app has what the read gives, the thinking and the text before the call included.
+def test_a_stop_mid_tool_ends_the_call_and_keeps_what_came_before_it() -> Result[Void]
+  H.using(setup_of(["live_slow_tool.sse"])) do |h|
+    _ = try made(h, "ses_live1")
+    feed = try opened(h)
+    _ = try prompt(h, "ses_live1", "msg_live1", "Go")
+    first = try read_until(feed, ["session.tool.progress"])
+    _ = try api(h, "POST", "/api/session/ses_live1/interrupt", "")
+    rest = try read_until(first.feed, ENDS)
+    events = first.events + rest.events
+    try keys_are_opencodes(events)
+    reasoning = ["session.reasoning.started", "session.reasoning.delta", "session.reasoning.ended"]
+    wanted = start_of_turn() + ["session.step.started", "session.step.first-token"] + reasoning + text_part()
+    wanted = wanted + the_call() + ["session.tool.failed", "session.step.streamed", "session.step.failed"]
+    try Test.eq(folded(events), wanted + ["session.execution.interrupted"])
+    app = fold(Model.App(), events)
+    try same_as_read(h, "ses_live1", app)
+    head = "msg_live1.a error aborted [reasoning:Let me think.|text:I will run a tool. |tool:call_slow:shell:error:"
+    try Test.eq(Model.shown(app)[0].slice(0, head.length), head)
+
+    left(rest.feed)
+    ok()
+  end
+end
+
+# A provider that refuses fails the step and the execution with its error; the message exists, empty, as the read gives
+# it (OpenCode's `turn.provider_failure`). The read keeps the failure as the `finish` only, not the error's text.
+def test_a_provider_failure_fails_the_step_and_the_execution() -> Result[Void]
+  H.using(setup_of(["400:bad_request.json"])) do |h|
+    _ = try made(h, "ses_live1")
+    failed = try told(h, "ses_live1", "Go")
+    wanted = start_of_turn() + ["session.step.started", "session.step.streamed", "session.step.failed"]
+    try Test.eq(types_of(failed.events), wanted + ["session.execution.failed"])
+    app = fold(Model.App(), failed.events)
+    try Test.eq(Model.shown(app), ["msg_ses_live1.a error llm.invalid_request []"])
+    read = Model.shown(Model.read(try messages(h, "ses_live1")))
+    try Test.eq(read, ["msg_ses_live1.a error  []"])
+    left(failed.feed)
+    ok()
+  end
+end
+
+# A message sent into a running turn is told as an inbox item, and the turn's output after the call that read it is the
+# next message, named after it: the app has two messages, a read gives the user messages and the replies in order.
+def test_a_steered_message_closes_the_message_and_opens_the_next() -> Result[Void]
+  H.using(setup_of(["live_tool.sse@hold", "live_done.sse"])) do |h|
+    _ = try made(h, "ses_live1")
+    feed = try opened(h)
+    _ = try prompt(h, "ses_live1", "msg_live1", "Go")
+    began = try read_until(feed, ["session.inbox.delivered"])
+    _ = try prompt(h, "ses_live1", "msg_live2", "And more")
+    queue = try read_until(began.feed, ["session.inbox.enqueued"])
+    H.release(h)
+    rest = try read_until(queue.feed, ENDS)
+    events = began.events + queue.events + rest.events
+    reasoning = ["session.reasoning.started", "session.reasoning.delta", "session.reasoning.ended"]
+    wanted = start_of_turn() + ["session.inbox.enqueued", "session.step.started", "session.step.first-token"]
+    wanted = wanted + reasoning + text_part() + the_call() + ["session.tool.success", "session.step.streamed"]
+    wanted = wanted + ["session.step.ended", "session.inbox.delivered", "session.step.started"]
+    wanted = wanted + ["session.step.first-token"] + text_part()
+    wanted = wanted + ["session.step.streamed", "session.step.ended", "session.execution.succeeded"]
+    try Test.eq(folded(events), wanted)
+    try same_as_read(h, "ses_live1", fold(Model.App(), events))
+    ids = ["msg_live1", "msg_live1.a", "msg_live2", "msg_live2.a", "msg_live2.idle"]
+    try Test.eq(try ids_read(h, "ses_live1"), ids)
+    delivered = events.select { |event| text_of(event, "type") == "session.inbox.delivered" }
+    try Test.eq(delivered.map { |event| text_of(field(event, "data"), "inboxID") }, ["msg_live1", "msg_live2"])
+    try Test.eq(text_of(events[events.size - 1], "id"), "evt_live2.idle")
+    left(rest.feed)
+    ok()
+  end
+end
+
+# The parts of what the app shows, to compare with a read whose error is not told (the read has the `finish` only).
+def parts_of(app: Model.App) -> List[String]
+  Model.shown(app).map { |line|
+    at = line.index_of("[").unwrap_or(0)
+    line.slice(at, line.length - at)
+  }
+end
+
+# A round that says only blanks before its call has no text part: the stream opens none, the app's parts are the
+# thinking, the call and the answer the read has, and the thinking that is split by a blank text is one part.
+def test_blank_text_is_no_part_and_thinking_next_to_thinking_is_one() -> Result[Void]
+  H.using(setup_of(["live_blank_tool.sse", "live_done.sse", "live_think_gap.sse"])) do |h|
+    _ = try made(h, "ses_live1")
+    blank = try told(h, "ses_live1", "Run it")
+    reasoning = ["session.reasoning.started", "session.reasoning.delta", "session.usage.updated"]
+    wanted = start_of_turn() + ["session.step.started", "session.step.first-token"] + reasoning
+    wanted = wanted + ["session.reasoning.ended"] + the_call()
+    wanted = wanted + ["session.tool.success"] + text_part()
+    wanted = wanted + ["session.step.streamed", "session.step.ended", "session.execution.succeeded"]
+    try Test.eq(folded(blank.events), wanted)
+    app = fold(Model.App(), blank.events)
+    try Test.eq(
+      Model.shown(app),
+      [
+        "msg_ses_live1.a stop  [reasoning:Let me think.|tool:call_0:shell:completed:{\"command\":\"echo hi\"}:hi|text:The tool finished.]",
+      ],
+    )
+
+    try same_as_read(h, "ses_live1", app)
+    left(blank.feed)
+
+    feed = try opened(h)
+    _ = try prompt(h, "ses_live1", "msg_live2", "Think")
+    gap = try read_until(feed, ENDS)
+    whole = ["session.reasoning.started", "session.reasoning.delta", "session.reasoning.ended"]
+    wanted = start_of_turn() + ["session.step.started", "session.step.first-token"] + whole + text_part()
+    wanted = wanted + ["session.step.streamed", "session.step.ended", "session.execution.succeeded"]
+    try Test.eq(folded(gap.events), wanted)
+    try Test.eq(types_of(gap.events).select { |type| type == "session.reasoning.delta" }.size, 2)
+    both = fold(app, gap.events)
+    try Test.eq(Model.shown(both)[1], "msg_live2.a stop  [reasoning:Let me think.|text:\nDone.]")
+    try same_as_read(h, "ses_live1", both)
+    left(gap.feed)
+    ok()
+  end
+end
+
+# Rounds that repeat a call id (`call_0`) in one message: the app finds a tool by its id there, so the second and the
+# third are `call_0.1` and `call_0.2` in the stream and in the read, a call that a stop left unfinished included.
+def test_repeated_call_ids_are_told_and_read_with_one_id_each() -> Result[Void]
+  H.using(setup_of(["live_tool_0.sse", "live_tool_0.sse", "live_slow_tool_0.sse"])) do |h|
+    _ = try made(h, "ses_live1")
+    feed = try opened(h)
+    _ = try prompt(h, "ses_live1", "msg_live1", "Run it")
+    ran = Read(feed: feed, events: [])
+    for _round in 1..3
+      more = try read_until(ran.feed, ["session.tool.progress"])
+      ran = Read(feed: more.feed, events: ran.events + more.events)
+    end
+
+    _ = try api(h, "POST", "/api/session/ses_live1/interrupt", "")
+    stopped = try read_until(ran.feed, ENDS)
+    app = fold(Model.App(), ran.events + stopped.events)
+    calls = app.messages[0].parts.select { |part| part.kind == "tool" }
+    try Test.eq(calls.map { |part| part.id }, ["call_0", "call_0.1", "call_0.2"])
+    try Test.eq(calls.map { |part| part.status }, ["completed", "completed", "error"])
+    try same_as_read(h, "ses_live1", app)
+    left(stopped.feed)
+    ok()
+  end
+end
+
+# A turn that fails after its text keeps the text in the message, and one stopped inside a round that has a subagent
+# ends as the read has it: the parent's calls only, the child's lines are no events of the message.
+def test_a_failed_turn_keeps_its_text_in_the_stream_too() -> Result[Void]
+  H.using(setup_of(["stream_overflow_after_text.sse"])) do |h|
+    _ = try made(h, "ses_live1")
+    failed = try told(h, "ses_live1", "Tell me")
+    wanted = start_of_turn() + ["session.step.started", "session.step.first-token", "session.text.started"]
+    wanted = wanted + ["session.text.delta", "session.text.ended", "session.step.streamed", "session.step.failed"]
+    try Test.eq(folded(failed.events), wanted + ["session.execution.failed"])
+    app = fold(Model.App(), failed.events)
+    try Test.eq(parts_of(app), ["[text:Hello]"])
+    try Test.eq(parts_of(Model.read(try messages(h, "ses_live1"))), ["[text:Hello]"])
+    left(failed.feed)
+    ok()
+  end
+end
+
+def child_started?(sub: H.Sub) -> Bool
+  sub.seen.any? { |seen|
+    case seen.event
+      Protocol.Event.ToolStarted(started) -> started.session.some?
+      _ -> false
+    end
+  }
+end
+
+# A round with a subagent, ended or stopped while the child works: the stream has the parent's two calls and none of
+# the child's, and what the app shows after it is what the read gives.
+def with_a_subagent(stop: Bool) -> Result[Void]
+  replies = ["live_agent_bash.sse", "read_file_0.sse", "live_done.sse", "text.sse", "text.sse"]
+  setup = H.Setup(replies: replies, compat_password: "secret", max_rounds: some(2))
+  H.using(setup) do |h|
+    id = try H.new_session(h)
+    oc = Translate.session_id(id)
+    feed = try opened(h)
+    sub = try H.subscribe(h, id)
+    _ = try H.send(h, id, "Ask a helper.")
+    sub = try H.until(sub, Protocol.EventKind.ApprovalRequested)
+    while not child_started?(sub)
+      sub = try H.until(sub, Protocol.EventKind.ToolStarted)
+    end
+
+    if stop
+      _ = try H.post(h, Protocol.stop_path(id), "")
+    else
+      _ = try H.approve(h, id, (try H.approval(sub)).approval_id, Protocol.Decision.Allow)
+    end
+
+    done = try read_until(feed, ENDS)
+    _ = try H.until(sub, Protocol.EventKind.TurnFinished)
+    app = fold(Model.App(), done.events)
+    calls = app.messages[0].parts.select { |part| part.kind == "tool" }
+    try Test.eq(calls.map { |part| part.id }, ["call_0", "call_1"])
+    try Test.eq(types_of(done.events).select { |type| type == "session.tool.input.started" }.size, 2)
+    try same_as_read(h, oc, app)
+    left(done.feed)
+    ok()
+  end
+end
+
+def test_a_round_with_a_subagent_comes_live_and_read_the_same() -> Result[Void] = with_a_subagent(false)
+
+def test_a_round_stopped_with_a_subagent_comes_live_and_read_the_same() -> Result[Void] = with_a_subagent(true)
+
+# Messages that wait when their turn fails start the next turn together: the app is told each is in, and the one
+# message that answers them is named after the last, as the read names it.
+def test_messages_queued_into_a_failed_turn_start_one_turn() -> Result[Void]
+  H.using(setup_of(["400:bad_request.json@hold", "text.sse"])) do |h|
+    _ = try made(h, "ses_live1")
+    feed = try opened(h)
+    _ = try prompt(h, "ses_live1", "msg_live1", "Go")
+    began = try read_until(feed, ["session.inbox.delivered"])
+    _ = try prompt(h, "ses_live1", "msg_live2", "One")
+    _ = try prompt(h, "ses_live1", "msg_live3", "Two")
+    queue = try read_until(began.feed, ["session.inbox.enqueued"])
+    more = try read_until(queue.feed, ["session.inbox.enqueued"])
+    H.release(h)
+    first = try read_until(more.feed, ENDS)
+    second = try read_until(first.feed, ENDS)
+    delivered = second.events.select { |event| text_of(event, "type") == "session.inbox.delivered" }
+    try Test.eq(delivered.map { |event| text_of(field(event, "data"), "inboxID") }, ["msg_live3", "msg_live2"])
+    try Test.eq(text_of(second.events[second.events.size - 1], "id"), "evt_live3.idle")
+    app = fold(Model.App(), began.events + queue.events + more.events + first.events + second.events)
+    try Test.eq(app.messages.map { |message| message.id }, ["msg_live1.a", "msg_live3.a"])
+    read = Model.shown(Model.read(try messages(h, "ses_live1")))
+    try Test.eq(Model.shown(app)[1], read[1])
+    left(second.feed)
+    ok()
+  end
+end

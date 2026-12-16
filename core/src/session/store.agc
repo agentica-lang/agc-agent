@@ -622,7 +622,7 @@ end
 ## first call of its own and its text as the lead of that call. The round is the last `left.size` lines, the same live
 ## and on load.
 def with_cut(shown: List[Protocol.Message], left: Cut, text: String) -> List[Protocol.Message]
-  start = [shown.size - left.size, 0].max.unwrap!
+  start = [shown.size - left.size, turn_start(shown)].max.unwrap!
   round = led_first(shown.drop(start), text)
   place = round.size
   for at in (0...round.size).to_a
@@ -638,6 +638,18 @@ def with_cut(shown: List[Protocol.Message], left: Cut, text: String) -> List[Pro
   end
 
   lines + round.drop(place)
+end
+
+# The place after the last user line: a round is never taken from before it, whatever size a file gives it.
+def turn_start(shown: List[Protocol.Message]) -> Int
+  at = shown.size
+  while at > 0
+    return at if shown[at - 1].role == Protocol.Role.User
+
+    at = at - 1
+  end
+
+  0
 end
 
 ## Whether a text is nothing to show (empty or only blank): it is no lead and no piece of the answer.

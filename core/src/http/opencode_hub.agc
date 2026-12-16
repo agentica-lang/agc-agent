@@ -7,6 +7,7 @@
 import Logger from "std/logger"
 import Extensions from "../config/registry"
 import Events from "opencode_events"
+import Turn from "opencode_turn"
 import Wire from "opencode_wire"
 
 ## How often an idle connection looks at whether its client has left.
@@ -190,7 +191,7 @@ end
 
 # The frame to the connections that want it; one whose queue is full is closed (and forgotten): its client reads again.
 # One whose queue is closed already is forgotten too. The bytes are made only when a connection wants them.
-def give(conns: Map[String, Conn], frame: Events.Frame, serial: Int) -> Map[String, Conn]
+def give(conns: Map[String, Conn], frame: Turn.Frame, serial: Int) -> Map[String, Conn]
   table = conns
   bytes: Optional[Bytes] = none
   for id in conns.keys
@@ -215,7 +216,7 @@ def give(conns: Map[String, Conn], frame: Events.Frame, serial: Int) -> Map[Stri
   table
 end
 
-def envelope(frame: Events.Frame, serial: Int) -> String
+def envelope(frame: Turn.Frame, serial: Int) -> String
   now = Time.now_ms
   id = frame.id
   if id.empty?

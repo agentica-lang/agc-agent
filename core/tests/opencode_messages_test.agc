@@ -240,7 +240,8 @@ def test_a_stopped_round_reads_the_same_after_a_restart() -> Result[Void]
   end
 end
 
-# Providers that send no call id give `call_0` to the first call of every round. The text each round said stays before
+# Providers that send no call id give `call_0` to the first call of every round: the app finds a tool by its id within
+# its message, so the second and third get `call_0.1` and `call_0.2`. The text each round said stays before
 # its own call, and a round that a stop cut keeps its text and its thinking with its own call and no other, before and
 # after a restart (the file names the lines of the cut round, not a call id).
 def test_repeated_call_ids_keep_each_rounds_text_with_its_call() -> Result[Void]
@@ -256,13 +257,29 @@ def test_repeated_call_ids_keep_each_rounds_text_with_its_call() -> Result[Void]
     _ = try H.post(h, Protocol.stop_path(id), "")
     _ = try H.until(sub, Protocol.EventKind.TurnFinished)
     before = try read_all(h, id)
-    wanted = ROUND + ["tool:call_0"] + ROUND + ["tool:call_0"] + ROUND + ["tool:call_0"]
+    wanted = ROUND + ["tool:call_0"] + ROUND + ["tool:call_0.1"] + ROUND + ["tool:call_0.2"]
     try Test.eq(parts_as_text(before[1]), wanted)
     H.restarted(h, setup, "") do |r|
       after = try read_all(r, id)
       try Test.eq(parts_as_text(after[1]), wanted)
       Test.eq(text_of(after[1], "finish"), "error")
     end
+  end
+end
+
+# The turn's answer is its rounds' texts joined by a blank line: the history holds the leads of the calls and the
+# answer, and `without_leads` takes the leads off that join, so a change to either side fails here.
+def test_the_answer_joins_the_leads_as_without_leads_takes_them_off() -> Result[Void]
+  setup = H.Setup(replies: ["live_tool_0.sse", "live_done.sse"], compat_password: "secret", approvals: false)
+  H.using(setup) do |h|
+    id = try H.new_session(h)
+    _ = try H.send(h, id, "Run it.")
+    history = (try H.idle(h, id)).history
+    leads = history.select { |m| m.tool.some? }.map { |m| m.lead.unwrap_or("") }
+    answer = history.select { |m| m.tool.none? and m.role == Protocol.Role.Assistant and not m.thinking }
+    try Test.eq(leads, ["I will run a tool. "])
+    try Test.eq(answer.map { |m| m.text }, ["I will run a tool. \n\nThe tool finished."])
+    Test.eq(Translate.without_leads(answer[0].text, leads), some("The tool finished."))
   end
 end
 
