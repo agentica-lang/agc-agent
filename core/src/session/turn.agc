@@ -588,7 +588,7 @@ end
 def show_cut_round(state: Session.State) -> Session.State
   for turn in option_list(state.turn)
     said = turn.streamed.join("")
-    return state if said.strip.empty?
+    return state if Store.blank?(said)
 
     return state.with(display: Store.with_cut(state.display, cut_of(state), said))
   end
@@ -605,7 +605,7 @@ def keep_streamed(state: Session.State) -> Session.State
   shown = show_cut_round(state)
   for turn in option_list(shown.turn)
     text = turn.streamed.join("")
-    return shown if text.strip.empty?
+    return shown if Store.blank?(text)
 
     message = LLM.Message(role: LLM.Role.Assistant, content: [Agent.text_block(text)])
     case Stream.save(shown, -> { Store.append_messages(shown.setup.file, [message], cut: some(cut)) })
@@ -855,7 +855,7 @@ end
 
 def answer_texts(messages: List[LLM.Message]) -> List[String]
   said = messages.select { |m| m.role == LLM.Role.Assistant }.map { |m| Agent.assistant_text(m) }
-  said.select { |t| not t.empty? }
+  said.select { |t| not Store.blank?(t) }
 end
 
 ## The turn of the message of this id and its place in the queue: the running turn for a message that waits in its

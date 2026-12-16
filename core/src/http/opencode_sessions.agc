@@ -169,11 +169,18 @@ def groups_of(history: List[Protocol.Message], first_index: Int, running: Bool =
   items: List[Protocol.Message] = []
   finish: Optional[Protocol.StopReason] = none
   anchor: Optional[String] = none
+  begun = false
   position = 0
   while position < history.size
     item = history[position]
     absolute = first_index + position
     if child_call?(item)
+      # It is no part of the message, but its place names a message saved before ids, as it did.
+      if not begun
+        first_at = absolute
+        begun = true
+      end
+
       position = position + 1
       next
     end
@@ -183,11 +190,13 @@ def groups_of(history: List[Protocol.Message], first_index: Int, running: Bool =
       groups = List.concat(groups, turn_of(first_at, items, finish, anchor, true, not item.queued))
       items = []
       finish = none
+      begun = false
       anchor = item.id.map { |own| app_message_id(own) }
       groups = groups.push(MessageGroup(kind: "user", first_index: absolute, items: [item], anchor: anchor))
     else
-      if items.empty? and finish.none?
+      if not begun
         first_at = absolute
+        begun = true
       end
 
       case item.stop

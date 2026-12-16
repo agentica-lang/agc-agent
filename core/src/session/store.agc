@@ -555,7 +555,7 @@ def shown_after(shown: List[Protocol.Message], event: Protocol.Event) -> List[Pr
       # The call is among the last lines, the tool calls of the round that runs.
       i = shown.size - 1
       while i >= 0 and shown[i].tool.some?
-        if shown[i].tool.unwrap!.call_id == done.call_id
+        if shown[i].tool.unwrap!.call_id == done.call_id and shown[i].tool.unwrap!.session == done.session
           return shown.set(i, shown[i].with(done: some(done.with(output: none, diff: none))))
         end
 
@@ -588,40 +588,60 @@ def with_thinking(shown: List[Protocol.Message], messages: List[LLM.Message]) ->
     end
   end
 
-  return shown if thought.empty? and (said.empty? or calls.empty?)
+  return shown if thought.empty? and (blank?(said) or calls.empty?)
 
+  # A round begins at its first call of its own. The lines of a child session (a subagent's calls, which may come late
+  # and carry ids like the parent's) are passed over, never taken for the round's own; a line already taken ends it.
   at = shown.size
   claimed: List[String] = []
-  while at > 0
-    id = shown[at - 1].tool.map { |t| t.call_id }.unwrap_or("")
-    # A provider that sends no id gives the first call of every round the same one: a line already taken ends
-    # the round.
-    break if not of_round?(calls, id) or claimed.include?(id)
+  line = shown.size
+  while line > 0
+    tool = shown[line - 1].tool
+    break if tool.none?
 
-    claimed = claimed.push(id)
-    at = at - 1
+    if tool.unwrap!.session.none?
+      id = tool.unwrap!.call_id
+      break if not of_round?(calls, id) or claimed.include?(id)
+
+      claimed = claimed.push(id)
+      at = line - 1
+    end
+
+    line = line - 1
   end
 
   round = shown.drop(at)
-  if not said.empty?
+  if not blank?(said)
     round = led_first(round, said)
   end
 
   shown.take(at) + thought + round
 end
 
-## The lines of a round that a stop or a failure cut, as `with_thinking` shows one that ended: its thinking before them
-## and its text as the lead of its first call. The round is the last `left.size` lines, the same live and on load.
+## The lines of a round that a stop or a failure cut, as `with_thinking` shows one that ended: its thinking before its
+## first call of its own and its text as the lead of that call. The round is the last `left.size` lines, the same live
+## and on load.
 def with_cut(shown: List[Protocol.Message], left: Cut, text: String) -> List[Protocol.Message]
   start = [shown.size - left.size, 0].max.unwrap!
   round = led_first(shown.drop(start), text)
-  lines = shown.take(start)
+  place = round.size
+  for at in (0...round.size).to_a
+    if own?(round[at])
+      place = at
+      break
+    end
+  end
+
+  lines = shown.take(start) + round.take(place)
   if not left.thought.strip.empty?
     lines = lines.push(Protocol.Message(role: Protocol.Role.Assistant, text: left.thought, thinking: true))
   end
 
-  lines + round
+  lines + round.drop(place)
 end
+
+## Whether a text is nothing to show (empty or only blank): it is no lead and no piece of the answer.
+def blank?(text: String) -> Bool = text.strip.empty?
 
 ## The first line of a file: the session, without reading the rest.
 def header(file: Ref) -> Result[Header] = decode_header(try JSON.parse(try file.port.first_line.call(file.path)))
@@ -1362,13 +1382,13 @@ end
 # The lines with `text` as the lead of the first call of their own (not a child's).
 def led_first(lines: List[Protocol.Message], text: String) -> List[Protocol.Message]
   for place in (0...lines.size).to_a
-    if lines[place].tool.map { |t| t.session.none? }.unwrap_or(false)
-      return lines.set(place, lines[place].with(lead: some(text)))
-    end
+    return lines.set(place, lines[place].with(lead: some(text))) if own?(lines[place])
   end
 
   lines
 end
+
+def own?(line: Protocol.Message) -> Bool = line.tool.map { |t| t.session.none? }.unwrap_or(false)
 
 def settings_of(json: JSON.Value) -> Result[Settings]
   effort = optional_string(json, "effort")

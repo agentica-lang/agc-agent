@@ -92,10 +92,85 @@ def test_rounds_with_the_same_call_id_do_not_share_lines() -> Result[Void]
   Test.eq(lines, ["go::false", "think one::false", "one:say one:true", "think two::false", "two:say two:true"])
 end
 
+def own_line(call_id: String, label: String) -> Protocol.Message
+  started = Protocol.ToolStarted(call_id: call_id, name: "bash", summary: label)
+  Protocol.Message(role: Protocol.Role.Assistant, text: "", tool: some(started))
+end
+
+def child_line(call_id: String, label: String, session: String) -> Protocol.Message
+  started = Protocol.ToolStarted(call_id: call_id, name: "bash", summary: label, session: some(session))
+  Protocol.Message(role: Protocol.Role.Assistant, text: "", tool: some(started))
+end
+
+def said_round(calls: List[String], text: String) -> List[LLM.Message]
+  uses = calls.map { |id|
+    LLM.Block.ToolUse(LLM.ToolCall(id: id, name: "agent", arguments: "{}", input: JSON.object({})))
+  }
+
+  content = [LLM.Block.Thinking(LLM.ThinkingPart(text: "hm")), LLM.Block.Text(LLM.TextPart(text: text))] + uses
+  [LLM.Message(role: LLM.Role.Assistant, content: content)]
+end
+
+def labelled(shown: List[Protocol.Message]) -> List[String]
+  shown.map { |m|
+    "#{m.thinking.to_s.slice(0, 1)}#{m.tool.map { |t| t.summary }.unwrap_or(m.text)}:#{m.lead.unwrap_or("")}"
+  }
+end
+
+# The lines of a subagent come after its call in the parent's lines, and may carry the ids of the parent's calls (a
+# provider that sends none), or come late (a background child). The thinking and the text of a round go with its first
+# own call: the walk passes the child's lines, decides by the session before the id, and a round begins at its first
+# own call, so the child's lines before it stay where they are.
+def test_the_lines_of_a_subagent_do_not_take_the_thinking_of_a_round() -> Result[Void]
+  user = Protocol.Message(role: Protocol.Role.User, text: "go")
+  # a child that runs calls, then the round ends
+  one = [user, own_line("call_0", "A"), child_line("call_0", "c1", "s2"), child_line("call_1", "c2", "s2")]
+  one = Store.with_thinking(one, said_round(["call_0"], "say A"))
+  try Test.eq(labelled(one), ["fgo:", "thm:", "fA:say A", "fc1:", "fc2:"])
+  # two subagents of one round, their lines mixed
+  two = [one[0], one[1], one[2], one[3], one[4], own_line("call_0", "B"), own_line("call_1", "C")]
+  two = two + [child_line("call_0", "d1", "s3"), child_line("call_0", "d2", "s4"), child_line("call_1", "d3", "s3")]
+  two = Store.with_thinking(two, said_round(["call_0", "call_1"], "say BC"))
+  try Test.eq(
+    labelled(two),
+    ["fgo:", "thm:", "fA:say A", "fc1:", "fc2:", "thm:", "fB:say BC", "fC:", "fd1:", "fd2:", "fd3:"],
+  )
+
+  # a plain round after them, with a child's late line between the rounds and one during the round
+  three = two + [child_line("call_0", "late1", "s3"), own_line("call_0", "D"), child_line("call_0", "late2", "s3")]
+  three = Store.with_thinking(three, said_round(["call_0"], "say D"))
+  try Test.eq(labelled(three).drop(11), ["flate1:", "thm:", "fD:say D", "flate2:"])
+
+  # a round of a plain call, then a round whose first line is a child's late line: no lead for the late line
+  four = Store.with_thinking(
+    three + [child_line("call_0", "late3", "s2"), own_line("call_0", "E")],
+    said_round(["call_0"], "say E"),
+  )
+
+  try Test.eq(labelled(four).drop(15), ["flate3:", "thm:", "fE:say E"])
+  # a finished call is the one of its own session: a child's call with the same id is not marked done
+  finished = Protocol.ToolFinished(call_id: "call_0", ok: true, summary: "ok", duration_ms: 1)
+  back = Store.shown_after(
+    [own_line("call_0", "F"), child_line("call_0", "g", "s2")],
+    Protocol.Event.ToolFinished(finished),
+  )
+
+  try Test.eq(back.map { |m| m.done.some? }, [true, false])
+  Test.eq(
+    Store.shown_after(back, Protocol.Event.ToolFinished(finished.with(session: some("s2")))).map { |m| m.done.some? },
+    [true, true],
+  )
+end
+
 # The round that a stop cut is written as its kept text with its `cut` (the size of the round and its thinking) and
 # read back as the live display shows it: the thinking before the round, the text the lead of its first call, and
 # no line of an earlier round touched, whatever the ids of the calls are.
 def test_a_cut_round_is_read_back_as_it_was_shown() -> Result[Void] = on_both(&cut_round)
+
+# The lines of a subagent that come late (a background child) are counted in the size of the cut round like any other
+# line: the thinking goes before the round's first call of its own, after a late line that came before it, and a line
+# that comes after the record is after the round.
+def test_a_cut_round_with_late_lines_of_a_child_is_read_back_in_place() -> Result[Void] = on_both(&cut_with_child)
 
 # A crash can cut the last line and leave a line that does not parse; a record of a kind or event it does not know is
 # skipped too. The rest loads, and after `reopen` the next record starts on a line of its own.
@@ -526,4 +601,27 @@ def cut_round(port: Store.Port, dir: String) -> Result[Void]
   }
 
   Test.eq(lines, ["false:Go.:", "false:run 1:", "true:hm:", "false:run 2:Then this. ", "false:run 3:"])
+end
+
+def cut_with_child(port: Store.Port, dir: String) -> Result[Void]
+  path = try Store.create(port, dir, Store.Header(id: "s1-ce", cwd: "/work", model: "m", created_ms: 7))
+  try Store.append_user(path, "Go.")
+  try started_line(path, 1, "late", some("s2"))
+  try started_line(path, 2, "own", none)
+  try started_line(path, 3, "inside", some("s3"))
+  said = [LLM.Message(role: LLM.Role.Assistant, content: [LLM.Block.Text(LLM.TextPart(text: "Then this. "))])]
+  try Store.append_messages(path, said, cut: some(Store.Cut(size: 3, thought: "hm")))
+  try started_line(path, 4, "after", some("s2"))
+  loaded = try Store.load(path)
+  shown = loaded.shown.map { |m|
+    "#{m.thinking}:#{m.tool.map { |t| t.summary }.unwrap_or(m.text)}:#{m.lead.unwrap_or("")}"
+  }
+
+  Test.eq(shown, ["false:Go.:", "false:late:", "true:hm:", "false:own:Then this. ", "false:inside:", "false:after:"])
+end
+
+# A call whose id is the same in every line.
+def started_line(path: Store.Ref, id: Int, label: String, session: Optional[String]) -> Result[Void]
+  call = Protocol.ToolStarted(call_id: "call_0", name: "bash", summary: label, session: session)
+  Store.append_event(path, Store.Logged(id: id, event: Protocol.Event.ToolStarted(call)))
 end

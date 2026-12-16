@@ -266,6 +266,75 @@ def test_repeated_call_ids_keep_each_rounds_text_with_its_call() -> Result[Void]
   end
 end
 
+# A round that starts a subagent reads in order: the child's lines come after the call in the parent's lines, with ids
+# that may equal the parent's, and they do not take the thinking or the text of the round. The parent's second call of
+# the round waits for its approval until the child has started its own, so the child's lines are inside the round when
+# it is committed.
+def test_a_round_that_starts_a_subagent_reads_in_order() -> Result[Void]
+  replies = ["live_agent_bash.sse", "read_file_0.sse", "live_done.sse", "text.sse", "text.sse"]
+  setup = H.Setup(replies: replies, compat_password: "secret", max_rounds: some(2))
+  H.using(setup) do |h|
+    id = try H.new_session(h)
+    sub = try H.subscribe(h, id)
+    _ = try H.send(h, id, "Ask a helper.")
+    sub = try H.until(sub, Protocol.EventKind.ApprovalRequested)
+    while not child_started?(sub)
+      sub = try H.until(sub, Protocol.EventKind.ToolStarted)
+    end
+
+    _ = try H.approve(h, id, (try H.approval(sub)).approval_id, Protocol.Decision.Allow)
+    _ = try H.until(sub, Protocol.EventKind.TurnFinished)
+    wanted = ROUND + ["tool:call_0", "tool:call_1"]
+    try Test.eq(parts_as_text((try read_all(h, id))[1]).take(4), wanted)
+    H.restarted(h, setup, "") do |r| Test.eq(parts_as_text((try read_all(r, id))[1]).take(4), wanted) end
+  end
+end
+
+def child_started?(sub: H.Sub) -> Bool
+  sub.seen.any? { |seen|
+    case seen.event
+      Protocol.Event.ToolStarted(started) -> started.session.some?
+      _ -> false
+    end
+  }
+end
+
+# The same round stopped when the child's lines are inside it reads in the same order, also after a restart: the
+# round that a stop cut is the last lines of the turn, the child's included.
+def test_a_round_stopped_while_its_subagent_runs_reads_in_order() -> Result[Void]
+  replies = ["live_agent_bash.sse", "read_file_0.sse", "live_done.sse"]
+  setup = H.Setup(replies: replies, compat_password: "secret", max_rounds: some(2))
+  H.using(setup) do |h|
+    id = try H.new_session(h)
+    sub = try H.subscribe(h, id)
+    _ = try H.send(h, id, "Ask a helper.")
+    sub = try H.until(sub, Protocol.EventKind.ApprovalRequested)
+    while not child_started?(sub)
+      sub = try H.until(sub, Protocol.EventKind.ToolStarted)
+    end
+
+    _ = try H.post(h, Protocol.stop_path(id), "")
+    _ = try H.until(sub, Protocol.EventKind.TurnFinished)
+    wanted = ROUND + ["tool:call_0", "tool:call_1"]
+    try Test.eq(parts_as_text((try read_all(h, id))[1]), wanted)
+    H.restarted(h, setup, "") do |r| Test.eq(parts_as_text((try read_all(r, id))[1]), wanted) end
+  end
+end
+
+# A round whose text is only blank (a new line before a call) has no lead, and the answer keeps no blank piece: the
+# read has the thinking, the call and the answer.
+def test_a_blank_text_before_a_call_is_no_part() -> Result[Void]
+  setup = H.Setup(replies: ["live_blank_tool.sse", "live_done.sse"], compat_password: "secret", approvals: false)
+  H.using(setup) do |h|
+    id = try H.new_session(h)
+    _ = try H.send(h, id, "Run it.")
+    _ = try H.idle(h, id)
+    wanted = ["reasoning:Let me think.", "tool:call_0", "text:The tool finished."]
+    try Test.eq(parts_as_text((try read_all(h, id))[1]), wanted)
+    H.restarted(h, setup, "") do |r| Test.eq(parts_as_text((try read_all(r, id))[1]), wanted) end
+  end
+end
+
 # A message sent into a running turn: the text of the round before it and its call stay together, the
 # message is its own row, and the rounds after it read in order too, as the turn goes on and after a restart.
 def test_a_steered_turn_reads_in_order_also_after_a_restart() -> Result[Void]
@@ -323,10 +392,14 @@ def test_a_childs_calls_are_not_parts_of_the_parents_message() -> Result[Void]
     seen = seen.push(kinds)
   end
 
-  Test.eq(
+  try Test.eq(
     seen,
     [["user  0", "assistant tool-calls 1", "idle  0"], ["user  0", "assistant stop 2", "idle  0"], ["user  0"]],
   )
+
+  # a message saved before ids is named after its first line, a child's late line included, as it was
+  late = Translate.groups_of([user, inside, called("agent", "explore")], 0, false)
+  Test.eq(late.map { |group| group.first_index }, [0, 1, 1])
 end
 
 def called(name: String, summary: String) -> Protocol.Message
