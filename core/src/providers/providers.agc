@@ -1,9 +1,9 @@
 ## The model providers a server offers, by name. Built in: `local` (the OpenAI APIs at `FINN_BASE_URL` with
 ## `FINN_API_KEY`, a llama-server by default), `anthropic` (`ANTHROPIC_*`), and the presets below, each offered only
 ## when its key variable is set. The user's config file adds or replaces providers under `providers`:
-## `[{"name", "api", "base_url", "key_env", "models"}]`, where `api` is `openai` (the default) or `openai_responses`,
-## and a provider with a `key_env` is offered only when that variable is set, or when a login stored its key
-## (`Auth`); the variable wins.
+## `[{"name", "api", "base_url", "key_env", "models", "image_models"}]`, where `api` is `openai` (the default) or
+## `openai_responses`, and a provider with a `key_env` is offered only when that variable is set, or when a login
+## stored its key (`Auth`); the variable wins.
 
 import LLM from "pkg/llm/llm"
 
@@ -37,6 +37,8 @@ struct Provider
   catalog: String = ""
   ## The models it names in the config file, for a client to offer.
   models: List[String] = []
+  ## The models of the config file that take images, as the catalog may not say so.
+  images: List[String] = []
   ## It serves each model with the API its catalog entry names (`anthropic`, `openai_responses` or `openai`): a model
   ## whose API Finn does not speak is not offered. Only the `opencode-go` preset sets it.
   routed: Bool = false
@@ -52,6 +54,8 @@ struct Custom
   base_url: String
   key_env: String = ""
   models: List[String] = []
+  ## The models that take images, which the catalog may not know (`image_models` in the config file).
+  images: List[String] = []
   ## Where a login checks a key, under `base_url`: a path that answers 401 to a wrong key.
   check_path: String = "/models"
   ## The model of a session that names none.
@@ -187,6 +191,7 @@ struct CustomWire
   base_url: String
   key_env: Optional[String] = none
   models: Optional[List[String]] = none
+  image_models: Optional[List[String]] = none
 end
 
 # An entry that replaces a preset keeps where the preset checks a key, and what it does for its models.
@@ -197,6 +202,7 @@ def custom_of(wire: CustomWire) -> Custom
     base_url: wire.base_url,
     key_env: wire.key_env.unwrap_or(""),
     models: wire.models.unwrap_or([]),
+    images: wire.image_models.unwrap_or([]),
   )
 
   for preset in presets().select { |p| p.name == custom.name }
@@ -271,6 +277,7 @@ def provider_of(custom: Custom, key: String, options: LLM.Options) -> Provider
     api: custom.api,
     catalog: catalog,
     models: custom.models,
+    images: custom.images,
     routed: custom.routed,
     base_url: custom.base_url,
     at: at,

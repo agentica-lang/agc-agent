@@ -3,6 +3,7 @@
   "new_session_default_model": {"cwd": "/home/ana/project", "id": null, "model": null, "api": null, "provider": null, "profile": null, "remember": null},
   "send_message": {"text": "Write hello.txt, then run it.", "id": "msg_1", "detach": null},
   "send_message_detached": {"text": "Write hello.txt, then run it.", "id": null, "detach": true},
+  "send_message_images": {"text": "", "id": null, "detach": null, "images": [{"data": "aGk=", "name": "a.png"}, {"data": "aGk=", "name": null}]},
   "approve": {"decision": "allow"},
   "health": {"version": "0.0.1", "wire": "5d41402abc4b2a76b9719d911017c592"},
   "server_info": {"port": 41234, "token": "3f9a0c", "pid": 4242},

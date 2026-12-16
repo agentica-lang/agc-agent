@@ -59,6 +59,15 @@ KIND_MCP_STARTING = "mcp.starting"
 ## A request that would start work, while the server stops (`503`): reads, answers to approvals and stops still work.
 KIND_SERVER_STOPPING = "server.stopping"
 
+## An image that is not base64 or not a PNG, JPEG, GIF or WebP (`400`).
+KIND_IMAGE_INVALID = "image.invalid"
+
+## An image, a message or a request over a limit of the server's, which the message names (`413`).
+KIND_IMAGE_TOO_LARGE = "image.too_large"
+
+## Images for a model that does not take them (`409`): the message says how to turn it on. Nothing was stored or sent.
+KIND_IMAGE_UNSUPPORTED = "image.unsupported"
+
 ## The kinds, for `Protocol.wire_shape`.
 def shape() -> List[String]
   [
@@ -82,5 +91,8 @@ def shape() -> List[String]
     KIND_MCP_NOT_FOUND,
     KIND_MCP_STARTING,
     KIND_SERVER_STOPPING,
+    KIND_IMAGE_INVALID,
+    KIND_IMAGE_TOO_LARGE,
+    KIND_IMAGE_UNSUPPORTED,
   ]
 end

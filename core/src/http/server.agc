@@ -24,7 +24,8 @@ import Log from "../log"
 
 SERVER_JSON = "server.json"
 LOCK_FILE = "core.lock"
-MAX_BODY_BYTES = 1_048_576
+## Large enough for a message with the images of its limits.
+MAX_BODY_BYTES = Protocol.MAX_MESSAGE_BODY_BYTES
 DRAIN_POLL_MS = 100
 DEFAULT_LOG_LINES = 50
 MAX_LOG_LINES = 1000
@@ -558,6 +559,7 @@ def send(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[String]
     message.text,
     message.detach.unwrap_or(false),
     message.id,
+    message.images.unwrap_or([]),
   )
 
   ok(Protocol.encode_message_accepted(accepted))
@@ -933,8 +935,17 @@ def failure(conn: Bond.Conn, e: Error) -> Bond.Conn
 end
 
 def status_of(kind: String) -> Int
-  return 400 if [Protocol.KIND_INVALID, Protocol.KIND_UNKNOWN, Protocol.KIND_LOGIN_REJECTED].include?(kind)
+  if [
+    Protocol.KIND_INVALID,
+    Protocol.KIND_UNKNOWN,
+    Protocol.KIND_LOGIN_REJECTED,
+    Protocol.KIND_IMAGE_INVALID,
+  ].include?(kind)
+    return 400
+  end
+
   return 403 if kind == Protocol.KIND_SHELL_DENIED
+  return 413 if kind == Protocol.KIND_IMAGE_TOO_LARGE
   not_found = [
     Protocol.KIND_SESSION_NOT_FOUND,
     Protocol.KIND_APPROVAL_NOT_FOUND,
@@ -950,6 +961,7 @@ def status_of(kind: String) -> Int
     Protocol.KIND_APPROVAL_RESOLVED,
     Protocol.KIND_RELOAD_BUSY,
     Protocol.KIND_MCP_STARTING,
+    Protocol.KIND_IMAGE_UNSUPPORTED,
   ].include?(kind)
     return 409
   end

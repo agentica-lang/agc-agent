@@ -5,6 +5,7 @@
 import LLM from "pkg/llm/llm"
 import Protocol from "pkg/protocol/protocol"
 import Catalog from "../providers/catalog"
+import Images from "../providers/images"
 import CodeMode from "../tools/code_mode"
 import Compaction from "compaction"
 import RequestBudget from "request_budget"
@@ -61,6 +62,7 @@ struct Queued
   typed: String
   text: String
   names: List[String]
+  images: List[Images.Attached] = []
 end
 
 ## A call made again once with a fresh token after a 401; `fresh` is the provider that made it.
@@ -84,6 +86,8 @@ struct Turn
   system: String
   history: List[LLM.Message]
   text: String
+  ## The images that come with `text`, after it.
+  images: List[Images.Attached] = []
   ctx: Tools.Context
   link: Link
   ## Fields of every request in the format of the API.
@@ -160,7 +164,7 @@ def run(started: Turn) -> Outcome
   latest.put(LATEST, started.todos)
   given = started.with(latest: some(latest))
   turn = windowed(given.with(listed: listed_model(given)))
-  messages = turn.history.push(LLM.Message(role: LLM.Role.User, content: [text_block(turn.text)]))
+  messages = turn.history.push(LLM.Message(role: LLM.Role.User, content: Images.blocks(turn.text, turn.images)))
   turn.link.commit.call(messages, [], [])
   marks = turn.marks
   folded = compacted(turn, turn.last_context, Folded(messages: messages, on: true), marks)
@@ -175,7 +179,7 @@ def run(started: Turn) -> Outcome
   while tool_rounds < turn.max_rounds
     more = turn.link.take.call(0)
     if not more.empty?
-      messages = messages + more.map { |q| LLM.Message(role: LLM.Role.User, content: [text_block(q.text)]) }
+      messages = messages + more.map { |q| LLM.Message(role: LLM.Role.User, content: Images.blocks(q.text, q.images)) }
       names = more.flat_map { |q| q.names }
       marks = marks + names
       turn.link.commit.call(messages, names, more)
@@ -214,10 +218,13 @@ def run(started: Turn) -> Outcome
           end
         end
 
-        turn.link.emit.call(
-          Protocol.Event.Error(Protocol.Failure(kind: e.kind, message: failure_text(turn, e, folded.on))),
-        )
+        message = failure_text(turn, e, folded.on)
+        if e.kind == LLM.KIND_INVALID_REQUEST and not Images.images_of(messages).empty?
+          way = "use /tree to go back before it, or fork the session from before it"
+          message = "#{message}; an image of the history may be the cause: #{way}"
+        end
 
+        turn.link.emit.call(Protocol.Event.Error(Protocol.Failure(kind: e.kind, message: message)))
         return Outcome(history: messages, reason: Protocol.StopReason.Other("error"))
     end
 

@@ -10,9 +10,11 @@
 ## The file keeps the events and messages in plain text, tool output and file contents included, until it is removed.
 ## The files are kept by a `Storage.Port`: `disk` in the data folder, `memory` for tests.
 
+import Regex from "std/regex"
 import LLM from "pkg/llm/llm"
 import Protocol from "pkg/protocol/protocol"
 import Compaction from "../agent/compaction"
+import Images from "../providers/images"
 import Spill from "../tools/spill"
 import Storage from "storage"
 
@@ -28,7 +30,7 @@ TITLE_EXTENSION = ".title.json"
 TITLE_LINES = 64
 TITLE_BYTES = 262_144
 CONTENT = ["user", "queued", "messages", "answer", "compaction", "parked", "parked_set", "pending"]
-MAX_LINE_BYTES = 16_777_216
+MAX_LINE_BYTES = Images.RECORD_BYTES
 MAX_WRITE_BYTES = 1_048_576
 ## A node of the tree has this much of its answer.
 ANSWER_CHARS = 200
@@ -123,6 +125,7 @@ end
 struct Part
   id: String
   text: String
+  images: List[Protocol.ImageInfo] = []
 end
 
 ## The round that a stop or a failure cut: the number of lines it had added to the turn's (its calls; none if it
@@ -285,6 +288,7 @@ def append_user(
   pending_taken: List[Parked] = [],
   id: Optional[String] = none,
   parts: List[Part] = [],
+  images: List[Images.Attached] = [],
 ) -> Result[Void]
   fields = {"type": JSON.from("user"), "text": JSON.from(text)}
   for given in option_list(id)
@@ -293,10 +297,7 @@ def append_user(
 
   # Several messages that started one turn: the model has them as one text, and the display one item each.
   if parts.size > 1
-    fields = fields.put(
-      "parts",
-      JSON.array(parts.map { |part| JSON.object({"id": JSON.from(part.id), "text": JSON.from(part.text)}) }),
-    )
+    fields = fields.put("parts", JSON.array(parts.map { |part| encode_part(part) }))
   end
 
   if typed != "" and typed != text
@@ -319,7 +320,13 @@ def append_user(
     fields = fields.put("pending", JSON.array(pending_taken.map { |p| encode_parked(p) }))
   end
 
-  append(file, with_marks(fields, marks))
+  # The images go last, so that the first bytes of the line, which the list of sessions reads, hold the text.
+  fields = with_marks(fields, marks)
+  if not images.empty?
+    fields = fields.put("images", JSON.array(images.map { |image| encode_image(image) }))
+  end
+
+  append(file, fields)
 end
 
 ## A wake that waits for the next user message. The `message_queued` event the clients see is saved separately;
@@ -335,6 +342,7 @@ def append_queued(
   text: String,
   source: Optional[String] = none,
   id: Optional[String] = none,
+  images: List[Protocol.ImageInfo] = [],
 ) -> Result[Void]
   fields = {"type": JSON.from("queued"), "text": JSON.from(text)}
   for given in option_list(id)
@@ -343,6 +351,10 @@ def append_queued(
 
   for sent in option_list(source)
     fields = fields.put("source", JSON.from(sent))
+  end
+
+  if not images.empty?
+    fields = fields.put("images", JSON.from(images))
   end
 
   append(file, fields)
@@ -735,8 +747,22 @@ def decode_message(json: JSON.Value) -> Result[LLM.Message]
   ok(LLM.Message(role: role, content: content))
 end
 
+## What a record says of its images: the type, the size and the name.
+def infos_of(json: JSON.Value) -> List[Protocol.ImageInfo]
+  case JSON.get(json, "images")
+    ok(value) ->
+      case JSON.decode(value, List[Protocol.ImageInfo])
+        ok(infos) -> infos
+        error(_) -> attached_of(json).map { |image| Images.info(image) }
+      end
+
+    error(_) -> []
+  end
+end
+
 private
 
+USER_TEXT = /\A\{"type":"user","text":("(?:[^"\\]|\\.)*")/
 ARTIFACT_SUFFIX = ".tool-"
 ARTIFACT_BYTES = 1_048_576
 ARTIFACT_COUNT = 256
@@ -1137,7 +1163,13 @@ def first_user(start: String) -> String
 
     case JSON.parse(text)
       ok(json) if field(json, "type") == ok("user") -> return field(json, "text").unwrap_or("")
-      _ -> nil
+      ok(_) -> nil
+      error(_) ->
+        # A line cut by the read: a message with images is long, and its text comes first.
+        case Regex.match(text, USER_TEXT)
+          ok(found) -> return JSON.string(JSON.parse(found.groups[1].text).unwrap_or(JSON.null())).unwrap_or("")
+          error(_) -> nil
+        end
     end
   end
 
@@ -1217,12 +1249,20 @@ def added(saved: Saved, json: JSON.Value) -> Result[Saved]
           role: Protocol.Role.User,
           text: optional_string(json, "typed").unwrap_or(text),
           id: optional_string(json, "id"),
+          images: infos_of(json),
         ),
       ]
 
       parts = parts_of(json)
       for at in (0...parts.size).to_a
-        item = Protocol.Message(role: Protocol.Role.User, text: parts[at].text, id: some(parts[at].id), queued: at > 0)
+        item = Protocol.Message(
+          role: Protocol.Role.User,
+          text: parts[at].text,
+          id: some(parts[at].id),
+          queued: at > 0,
+          images: parts[at].images,
+        )
+
         if at == 0
           shown_items = [item]
         else
@@ -1234,7 +1274,7 @@ def added(saved: Saved, json: JSON.Value) -> Result[Saved]
         text = with_shells(saved.shells, text)
       end
 
-      message = LLM.Message(role: LLM.Role.User, content: [LLM.Block.Text(LLM.TextPart(text: text))])
+      message = LLM.Message(role: LLM.Role.User, content: Images.blocks(text, attached_of(json)))
       users = saved.users + 1
       parked = saved.parked
       # A user's message (no `source`) takes the parked wakes its own `parked` field names, atomically with
@@ -1310,6 +1350,7 @@ def added(saved: Saved, json: JSON.Value) -> Result[Saved]
         text: try field(json, "text"),
         id: optional_string(json, "id"),
         queued: true,
+        images: infos_of(json),
       )
 
       text = try field(json, "text")
@@ -1425,6 +1466,46 @@ def with_marks(fields: Map[String, JSON.Value], marks: List[String]) -> Map[Stri
   fields.put("marks", JSON.from(marks))
 end
 
+def encode_part(part: Part) -> JSON.Value
+  fields = {"id": JSON.from(part.id), "text": JSON.from(part.text)}
+  if not part.images.empty?
+    fields = fields.put("images", JSON.from(part.images))
+  end
+
+  JSON.object(fields)
+end
+
+def encode_image(image: Images.Attached) -> JSON.Value
+  fields = {"media_type": JSON.from(image.part.media_type), "data": JSON.from(image.part.data)}
+  for name in option_list(image.name)
+    fields = fields.put("name", JSON.from(name))
+  end
+
+  JSON.object(fields)
+end
+
+# The images of a record that carries their bytes; one that does not decode is left out.
+def attached_of(json: JSON.Value) -> List[Images.Attached]
+  out: List[Images.Attached] = []
+  for item in listed(json, "images")
+    case field(item, "data")
+      ok(data) ->
+        kind = field(item, "media_type").unwrap_or("")
+        out = out.push(
+          Images.Attached(part: LLM.ImagePart(media_type: kind, data: data), name: optional_string(item, "name")),
+        )
+      error(_) -> nil
+    end
+  end
+
+  out
+end
+
+def listed(json: JSON.Value, key: String) -> List[JSON.Value]
+  none_listed: List[JSON.Value] = []
+  JSON.list(JSON.get(json, key).unwrap_or(JSON.null())).unwrap_or(none_listed)
+end
+
 def encode_parked(parked: Parked) -> JSON.Value
   JSON.object({"text": JSON.from(parked.text), "source": JSON.from(parked.source)})
 end
@@ -1498,7 +1579,9 @@ def parts_of(json: JSON.Value) -> List[Part]
   parts: List[Part] = []
   none_listed: List[JSON.Value] = []
   for item in JSON.list(JSON.get(json, "parts").unwrap_or(JSON.null())).unwrap_or(none_listed)
-    parts = parts.push(Part(id: field(item, "id").unwrap_or(""), text: field(item, "text").unwrap_or("")))
+    parts = parts.push(
+      Part(id: field(item, "id").unwrap_or(""), text: field(item, "text").unwrap_or(""), images: infos_of(item)),
+    )
   end
 
   parts
@@ -1598,6 +1681,8 @@ def encode_block(block: LLM.Block) -> JSON.Value
       end
 
       with_replay(fields, call.replay)
+    LLM.Block.Image(part) ->
+      JSON.object({"type": JSON.from("image"), "media_type": JSON.from(part.media_type), "data": JSON.from(part.data)})
     LLM.Block.ToolResult(output) ->
       JSON.object({
         "type": JSON.from("tool_result"),
@@ -1643,6 +1728,8 @@ def decode_block(json: JSON.Value) -> Result[LLM.Block]
       )
 
       ok(LLM.Block.ToolResult(output))
+    "image" ->
+      ok(LLM.Block.Image(LLM.ImagePart(media_type: try field(json, "media_type"), data: try field(json, "data"))))
     _ -> error("unknown block #{kind}")
   end
 end

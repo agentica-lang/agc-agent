@@ -10,6 +10,7 @@ import HTTP from "std/http"
 import LLM from "pkg/llm/llm"
 import RequestBudget from "request_budget"
 import Exchange from "../providers/exchange"
+import Images from "../providers/images"
 import Spill from "../tools/spill"
 
 PERCENT = 95
@@ -76,7 +77,7 @@ end
 ## The messages to fold: after the first task, up to the running turn (whose user message is the last one with text),
 ## or up to the last round of the running turn when it has older ones. None when there is nothing to fold.
 def span(history: List[LLM.Message]) -> Optional[Compaction]
-  task = last_task(history)
+  task = Images.last_task(history)
   return none if task == history.size
 
   rounds = (0...history.size).select { |i| i > task and history[i].role == LLM.Role.Assistant }
@@ -155,7 +156,7 @@ def apply(history: List[LLM.Message], compaction: Compaction) -> List[LLM.Messag
   start = history.take(compaction.from).push(summary)
   return start + kept if kept.empty? or kept[0].role != LLM.Role.Assistant
 
-  task = last_task(folded)
+  task = Images.last_task(folded)
   bridge = LLM.Message(role: LLM.Role.User, content: [LLM.Block.Text(LLM.TextPart(text: GO_ON))])
   if task < folded.size
     bridge = folded[task]
@@ -242,6 +243,12 @@ def transcript(messages: List[LLM.Message]) -> String
             "error": JSON.from(output.is_error),
           }
         LLM.Block.Thinking(_) -> {}
+        LLM.Block.Image(part) ->
+          {
+            "type": JSON.from("image"),
+            "media_type": JSON.from(part.media_type),
+            "bytes": JSON.from(Images.decoded_size(part.data)),
+          }
       end
 
       if not fields.empty?
@@ -281,29 +288,10 @@ def props_window(settings: Settings) -> Result[Int]
   JSON.int(try JSON.get(try JSON.get(props, "default_generation_settings"), "n_ctx"))
 end
 
-# The index of the last user message with text (a task; tool results have none), or the size when there is none.
-def last_task(history: List[LLM.Message]) -> Int
-  at = history.size
-  for i in 0...history.size
-    if history[i].role == LLM.Role.User and history[i].content.any? { |b| text?(b) }
-      at = i
-    end
-  end
-
-  at
-end
-
 def cut(text: String) -> String
   return text if text.length <= MAX_TEXT
 
   "#{text.slice(0, MAX_TEXT)} [cut: #{text.length} characters]"
-end
-
-def text?(block: LLM.Block) -> Bool
-  case block
-    LLM.Block.Text(_) -> true
-    _ -> false
-  end
 end
 
 def text_of(block: LLM.Block) -> String

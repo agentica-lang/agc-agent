@@ -438,11 +438,12 @@ def test_a_failed_or_empty_summary_is_an_error_and_not_asked_again_in_the_turn()
   end
 end
 
-# A provider that refuses the request as too large (a 413 after the tool results were shortened) or over its context
-# gets one fold of the history, and the round runs again over the summary: one summary call, the same answer.
+# A provider that refuses the request as too large (a 413 that no shortening of tool results changes: it is not sent
+# again) or over its context gets one fold of the history, and the round runs again over the summary: one summary
+# call, the same answer.
 def test_a_refused_request_is_compacted_and_asked_again_once() -> Result[Void]
   refused = "413:request_too_large.json"
-  replies = ["text.sse", refused, refused, refused, refused, "summary.sse", "text.sse"]
+  replies = ["text.sse", refused, "summary.sse", "text.sse"]
   H.using(H.Setup(replies: replies)) do |h|
     id = try H.new_session(h)
     a = try H.subscribe(h, id)
@@ -454,12 +455,12 @@ def test_a_refused_request_is_compacted_and_asked_again_once() -> Result[Void]
     try Test.eq(H.stop_reason(a), "end_turn")
     try Test.eq(failures(a.seen), [])
     bodies: List[JSON.Value] = []
-    for _i in 1..7
+    for _i in 1..4
       bodies = bodies.push(try body(h))
     end
 
     try Test.eq(bodies.select { |b| contents(b).first == Compaction.SYSTEM }.size, 1)
-    try Test.eq(contents(bodies[6]).drop(1), ["Say hello.", summary(), "Hi again."])
+    try Test.eq(contents(bodies[3]).drop(1), ["Say hello.", summary(), "Hi again."])
     Test.eq(H.said((try H.session(h, id)).history).size, 4)
   end
 end

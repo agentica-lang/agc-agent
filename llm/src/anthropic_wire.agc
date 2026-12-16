@@ -219,7 +219,18 @@ def block_json(block: Types.Block) -> List[JSON.Value]
     Types.Block.Thinking(part) -> option_list(part.replay).select { |r| own_thinking?(r) }
     Types.Block.ToolUse(call) -> [call_json(call)]
     Types.Block.ToolResult(_) -> []
+    Types.Block.Image(part) -> [image_json(part)]
   end
+end
+
+def image_json(part: Types.ImagePart) -> JSON.Value
+  source = JSON.object({
+    "type": JSON.from("base64"),
+    "media_type": JSON.from(part.media_type),
+    "data": JSON.from(part.data),
+  })
+
+  JSON.object({"type": JSON.from("image"), "source": source})
 end
 
 # Thinking goes back only as this API gave it; the reasoning of another provider is dropped.

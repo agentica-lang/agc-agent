@@ -96,7 +96,11 @@ def test_child_session_fields_round_trip() -> Result[Void]
     message_id: some("msg_a"),
     messages: [
       Protocol.StartedMessage(id: "msg_b", text: "first"),
-      Protocol.StartedMessage(id: "msg_a", text: "second"),
+      Protocol.StartedMessage(
+        id: "msg_a",
+        text: "second",
+        images: [Protocol.ImageInfo(media_type: "image/png", size: 68)],
+      ),
     ],
   )
 
@@ -446,6 +450,33 @@ def test_sessions_round_trip_idle_and_mid_turn() -> Result[Void]
   end
 
   ok()
+end
+
+# A message of images alone is allowed; an image sent with no data, or a name with a control character, is refused;
+# the replies carry the type and the size of an image, never its bytes.
+def test_images_round_trip_and_are_checked() -> Result[Void]
+  sent = try decode_fixture("send_message_images", &Protocol.decode_send_message, &Protocol.encode_send_message)
+  images = [Protocol.ImageInput(data: "aGk=", name: some("a.png")), Protocol.ImageInput(data: "aGk=")]
+  try Test.eq(sent, Protocol.SendMessage(text: "", images: some(images)))
+  try Test.eq(error_kind(Protocol.decode_send_message("{\"text\": \"\", \"images\": []}")), "protocol.invalid")
+  empty = "{\"text\": \"x\", \"images\": [{\"data\": \"\"}]}"
+  try Test.eq(error_kind(Protocol.decode_send_message(empty)), "protocol.invalid")
+  named = "{\"text\": \"x\", \"images\": [{\"data\": \"aGk=\", \"name\": \"a\\u001b[2Jb\"}]}"
+  try Test.eq(error_kind(Protocol.decode_send_message(named)), "protocol.invalid")
+  try Test.eq(
+    error_kind(Protocol.decode_send_message("{\"text\": \"x\", \"images\": [{\"type\": \"x\"}]}")),
+    "protocol.invalid",
+  )
+
+  info = Protocol.ImageInfo(media_type: "image/png", size: 68, name: some("a.png"))
+  shown = "{\"media_type\": \"image/png\", \"size\": 68, \"name\": \"a.png\"}"
+  history = "[{\"role\": \"user\", \"text\": \"look\", \"images\": [#{shown}]}]"
+
+  session = try Protocol.decode_session(session_json(0, history))
+  try Test.eq(session.history[0].images, [info])
+  try Test.eq(Protocol.decode_session(Protocol.encode_session(session)), ok(session))
+  plain = session_json(0, "[{\"role\": \"user\", \"text\": \"look\"}]")
+  Test.eq((try Protocol.decode_session(plain)).history[0].images, [])
 end
 
 def test_invalid_input_is_a_typed_error() -> Result[Void]
@@ -818,4 +849,13 @@ def test_agent_list_round_trips_with_and_without_worktree() -> Result[Void]
   encoded = Protocol.encode_agent_list(list)
   try Test.eq(Protocol.decode_agent_list(encoded), ok(list))
   Test.eq(Protocol.agents_path("s1"), "/v1/sessions/s1/agents")
+end
+
+# A client that draws text alone shows an image-only message as a line for each image, never as an empty bubble.
+def test_shown_text_names_the_images() -> Result[Void]
+  named = Protocol.ImageInfo(media_type: "image/png", size: 68, name: some("a.png"))
+  bare = Protocol.ImageInfo(media_type: "image/webp", size: 12)
+  try Test.eq(Protocol.shown_text("", [named, bare]), "[Image: a.png]\n[Image: image/webp]")
+  try Test.eq(Protocol.shown_text("look", [named]), "look\n[Image: a.png]")
+  Test.eq(Protocol.shown_text("look", []), "look")
 end

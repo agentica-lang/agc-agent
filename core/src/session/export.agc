@@ -13,8 +13,10 @@ def of(file: Store.Ref) -> Result[Protocol.SessionExport]
   for json in try Store.branch_records(file)
     case JSON.string(JSON.get(json, "type").unwrap_or(JSON.null())).unwrap_or("")
       "user" ->
-        entries = entries.push(message("user", text_of(json, "typed").unwrap_or(text_of(json, "text").unwrap_or(""))))
-      "queued" -> entries = entries.push(message("user", text_of(json, "text").unwrap_or("")))
+        said = text_of(json, "typed").unwrap_or(text_of(json, "text").unwrap_or(""))
+        entries = entries.push(message("user", with_images(said, Store.infos_of(json))))
+      "queued" ->
+        entries = entries.push(message("user", with_images(text_of(json, "text").unwrap_or(""), Store.infos_of(json))))
       "answer" -> entries = entries.push(message("assistant", text_of(json, "text").unwrap_or("")))
       "compaction" -> entries = entries.push(message("compaction", ""))
       "event" ->
@@ -43,6 +45,15 @@ def of(file: Store.Ref) -> Result[Protocol.SessionExport]
 end
 
 private
+
+# The images of a message have no bytes in an export: a line each says what they were.
+def with_images(text: String, images: List[Protocol.ImageInfo]) -> String
+  notes = images.map { |image|
+    "[image: #{image.name.unwrap_or("unnamed")}, #{image.media_type}, #{image.size} bytes]"
+  }
+
+  ([text].select { |said| not said.empty? } + notes).join("\n")
+end
 
 def message(kind: String, text: String) -> Protocol.ExportEntry = Protocol.ExportEntry(kind: kind, text: text)
 

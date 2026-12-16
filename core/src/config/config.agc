@@ -41,6 +41,7 @@ import Auth from "../providers/auth"
 import Catalog from "../providers/catalog"
 import Chatgpt from "../providers/chatgpt"
 import CodeMode from "../tools/code_mode"
+import Images from "../providers/images"
 import Logins from "../providers/logins"
 import Offered from "../providers/offered"
 import Permissions from "../approval/permissions"
@@ -134,6 +135,11 @@ struct Options
   max_tokens: Optional[Int] = none
   ## How many times a session may be woken (`Core.Host`) per user message (`FINN_WAKES_MAX`); 0 has no cap.
   wakes_max: Int = WAKES_MAX
+  ## The byte limits of an image and of the images of a request (`FINN_MAX_IMAGE_BYTES`,
+  ## `FINN_MAX_REQUEST_IMAGE_BYTES`); none takes the defaults of `Images.Limits`.
+  image_limits: Optional[Images.Limits] = none
+  ## The models that take images besides those the catalog says (`FINN_IMAGE_MODELS`, a comma list), for all.
+  image_models: List[String] = []
   ## How many subagents of one session (`agent`) run at once (`FINN_SUBAGENTS_MAX`); 0 has no cap.
   subagents_max: Int = 0
   ## How long a subagent's turn runs before it is stopped (`FINN_SUBAGENT_TIMEOUT_MS`); 0 never stops it.
@@ -471,6 +477,8 @@ def from_env_with(
       context_window: try context_window(read),
       max_tokens: try tokens_of(read, "FINN_MAX_TOKENS"),
       wakes_max: try wakes_max(read),
+      image_limits: some(try image_limits(read)),
+      image_models: image_models(read),
       subagents_max: try subagents_max(read),
       subagent_timeout_ms: try subagent_timeout_ms(read),
       disconnect_grace_ms: try disconnect_grace_ms(read, user_file),
@@ -1230,6 +1238,31 @@ def wakes_max(read: Fn[String, Result[String]]) -> Result[Int]
   end
 
   ok(WAKES_MAX)
+end
+
+def image_limits(read: Fn[String, Result[String]]) -> Result[Images.Limits]
+  defaults = Images.Limits()
+  ok(
+    Images.Limits(
+      image_bytes: try image_limit(read, "FINN_MAX_IMAGE_BYTES", defaults.image_bytes),
+      request_bytes: try image_limit(read, "FINN_MAX_REQUEST_IMAGE_BYTES", defaults.request_bytes),
+    ),
+  )
+end
+
+def image_limit(read: Fn[String, Result[String]], name: String, fallback: Int) -> Result[Int]
+  for text in option_list(set(read, name))
+    case text.to_i
+      ok(limit) if limit > 0 and limit <= Images.MAX_LIMIT_BYTES -> return ok(limit)
+      _ -> return error("#{name} must be a number of bytes from 1 to #{Images.MAX_LIMIT_BYTES}, not #{text.inspect}")
+    end
+  end
+
+  ok(fallback)
+end
+
+def image_models(read: Fn[String, Result[String]]) -> List[String]
+  set(read, "FINN_IMAGE_MODELS").unwrap_or("").split(",").map { |name| name.strip }.select { |name| not name.empty? }
 end
 
 def subagents_max(read: Fn[String, Result[String]]) -> Result[Int]

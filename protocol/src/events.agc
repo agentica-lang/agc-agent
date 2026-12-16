@@ -7,6 +7,7 @@
 ## does not know.
 
 import Errors from "errors"
+import Images from "images"
 import Kinds from "kinds"
 import Requests from "requests"
 import Wire from "wire"
@@ -83,6 +84,15 @@ end
 struct StartedMessage
   id: String
   text: String
+  ## Its images, as `message_queued` tells them.
+  images: List[Images.ImageInfo] = []
+end
+
+## A message without images has no `images` key, as an older server sent it.
+struct StartedMessageWire
+  id: String
+  text: String
+  images: JSON.Field[List[Images.ImageInfo]]
 end
 
 struct TextDelta
@@ -177,6 +187,7 @@ struct MessageQueuedWire
   message_id: Optional[String] = none
   source: JSON.Field[String]
   id: JSON.Field[String]
+  images: JSON.Field[List[Images.ImageInfo]]
 end
 
 ## A delivered message without an `id` has no `id` key, as an older server sent it.
@@ -185,6 +196,7 @@ struct MessageDeliveredWire
   text: String
   message_id: Optional[String] = none
   id: JSON.Field[String]
+  images: JSON.Field[List[Images.ImageInfo]]
 end
 
 ## A call without a child session has no `session` key, as an older server sent it.
@@ -246,6 +258,8 @@ struct MessageQueued
   message_id: Optional[String] = none
   source: Optional[String] = none
   id: Optional[String] = none
+  ## The images it carries, in order, after its text.
+  images: List[Images.ImageInfo] = []
 end
 
 ## The turn `turn_id` read the queued message `message_id` and sent it with the call it is making, after the answer and
@@ -257,6 +271,7 @@ struct MessageDelivered
   text: String
   message_id: Optional[String] = none
   id: Optional[String] = none
+  images: List[Images.ImageInfo] = []
 end
 
 ## A command a client ran with `POST /v1/sessions/ID/shell`. With `context`, its output goes to the model before the
@@ -494,6 +509,7 @@ def shape() -> List[String]
   records = [
     Wire.record("TurnStarted", TurnStarted.members),
     Wire.record("StartedMessage", StartedMessage.members),
+    Wire.record("StartedMessageWire", StartedMessageWire.members),
     Wire.record("TextDelta", TextDelta.members),
     Wire.record("ThinkingDelta", ThinkingDelta.members),
     Wire.record("ToolStarted", ToolStarted.members),
@@ -502,6 +518,7 @@ def shape() -> List[String]
     Wire.record("ApprovalResolved", ApprovalResolved.members),
     Wire.record("Usage", Usage.members),
     Wire.record("UsageWire", UsageWire.members),
+    Wire.record("ImageInfo", Images.ImageInfo.members),
     Wire.record("MessageQueued", MessageQueued.members),
     Wire.record("MessageQueuedWire", MessageQueuedWire.members),
     Wire.record("MessageDeliveredWire", MessageDeliveredWire.members),
@@ -734,7 +751,7 @@ struct TurnStartedWire
   message_id: JSON.Field[String]
   model: JSON.Field[String]
   provider: JSON.Field[String]
-  messages: JSON.Field[List[StartedMessage]]
+  messages: JSON.Field[List[StartedMessageWire]]
 end
 
 struct TurnFinishedWire
@@ -826,17 +843,18 @@ def decode_resolved(data: String) -> Result[Event]
   ok(Event.ApprovalResolved(ApprovalResolved(approval_id: wire.approval_id, decision: decision, source: source)))
 end
 
-def listed(field: JSON.Field[List[StartedMessage]]) -> List[StartedMessage]
+def listed(field: JSON.Field[List[StartedMessageWire]]) -> List[StartedMessage]
   case field
-    JSON.Field.Value(found) -> found
+    JSON.Field.Value(found) ->
+      found.map { |m| StartedMessage(id: m.id, text: m.text, images: Wire.optional(m.images).unwrap_or([])) }
     _ -> []
   end
 end
 
-def started_messages(found: List[StartedMessage]) -> JSON.Field[List[StartedMessage]]
+def started_messages(found: List[StartedMessage]) -> JSON.Field[List[StartedMessageWire]]
   return JSON.Field.Absent if found.empty?
 
-  JSON.Field.Value(found)
+  JSON.Field.Value(found.map { |m| StartedMessageWire(id: m.id, text: m.text, images: Images.listed(m.images)) })
 end
 
 def decode_turn_started(data: String) -> Result[Event]
@@ -862,6 +880,7 @@ def encode_queued(queued: MessageQueued) -> String
     message_id: queued.message_id,
     source: text_field(queued.source),
     id: text_field(queued.id),
+    images: Images.listed(queued.images),
   )
 
   JSON.encode(wire)
@@ -877,6 +896,7 @@ def decode_queued(data: String) -> Result[Event]
         message_id: wire.message_id,
         source: Wire.optional(wire.source),
         id: Wire.optional(wire.id),
+        images: Wire.optional(wire.images).unwrap_or([]),
       ),
     ),
   )
@@ -888,6 +908,7 @@ def encode_delivered(delivered: MessageDelivered) -> String
     text: delivered.text,
     message_id: delivered.message_id,
     id: text_field(delivered.id),
+    images: Images.listed(delivered.images),
   )
 
   JSON.encode(wire)
@@ -902,6 +923,7 @@ def decode_delivered(data: String) -> Result[Event]
         text: wire.text,
         message_id: wire.message_id,
         id: Wire.optional(wire.id),
+        images: Wire.optional(wire.images).unwrap_or([]),
       ),
     ),
   )
