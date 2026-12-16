@@ -853,16 +853,12 @@ def terminate(registry: Registry) -> Void
     jobs.stop_all.call()
   end
 
-  watching: List[Extensions.Observer] = []
   for entry in registry.sessions
     for session in option_list(entry.session)
-      watching = watching + SessionActor.watchers(session.address).unwrap_or([])
       _ = Actor.stop(session, CALL_MS)
       Extensions.publish(registry.options.observers, ended_seen(entry, "stopping"))
     end
   end
-
-  Extensions.stop_observers(watching)
 end
 
 # `session_started` and `session_ended` reach only the observers: no session stream exists before or after them.

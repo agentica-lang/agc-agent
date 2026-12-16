@@ -160,8 +160,6 @@ enum Msg
   ParentAt(Address[Msg])
   Stop(Optional[String], Actor.Reply[Bool])
   Place(Actor.Reply[Place])
-  ## The observers that watch the session, for the stop of the server to wait for their tasks.
-  Watchers(Actor.Reply[List[Extensions.Observer]])
   Close(Actor.Reply[Result[Void]])
   Emit(String, Protocol.Event)
   ## An event of the child session `String` for the parent's stream: the parent stamps its `session` and saves it

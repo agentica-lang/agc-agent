@@ -291,12 +291,6 @@ def stop(address: Address[Session.Msg], turn_id: Optional[String]) -> Result[Boo
   Actor.call(address, Session.CALL_MS) do |reply| Session.Msg.Stop(turn_id, reply) end
 end
 
-## The observers that watch the session (`Watch`): closing the session never waits for them, since a handler may be
-## the one that deletes it, so the stop of the server asks for them and waits after the actor is gone.
-def watchers(address: Address[Session.Msg]) -> Result[List[Extensions.Observer]]
-  Actor.call(address, Session.CALL_MS) do |reply| Session.Msg.Watchers(reply) end
-end
-
 ## The folder of the session and what its rules hide, for reads outside the actor.
 def place(address: Address[Session.Msg]) -> Result[Session.Place]
   Actor.call(address, Session.CALL_MS) do |reply| Session.Msg.Place(reply) end
@@ -392,9 +386,6 @@ def handle(state: Session.State, msg: Session.Msg) -> Actor.Step[Session.State]
       Actor.done(state)
     Session.Msg.Stop(turn_id, reply) if not stops?(state, turn_id) ->
       Actor.reply(reply, false)
-      Actor.continue(state)
-    Session.Msg.Watchers(reply) ->
-      Actor.reply(reply, state.watchers)
       Actor.continue(state)
     Session.Msg.Place(reply) ->
       Actor.reply(reply, Session.Place(root: state.setup.ctx.root, hidden: state.setup.ctx.hidden))
