@@ -175,7 +175,7 @@ def evaluate(rules: Rules, tool: String, called: String) -> Optional[Spec.Verdic
     absolute = rule.pattern.start_with?("/")
     # With no full path, a pattern of an absolute path cannot match a relative one: no walk over it.
     next if absolute and full.empty? and not chars.empty?
-    next if rule.tool != tool and not match?(tool, rule.tool)
+    next if not names_tool?(rule, tool)
 
     wanted = chars
     if absolute
@@ -189,6 +189,14 @@ def evaluate(rules: Rules, tool: String, called: String) -> Optional[Spec.Verdic
   end
 
   found
+end
+
+# Most rules name one tool: the walk over a glob is for the others, since a search checks each file with every rule.
+def names_tool?(rule: Rule, tool: String) -> Bool
+  return true if rule.tool == tool
+  return false if not rule.tool.include?("*") and not rule.tool.include?("?")
+
+  match?(tool, rule.tool)
 end
 
 ## OpenCode's `Wildcard.match`: `*` any text, `?` one character, a trailing ` *` optional; `\\` counts as `/`.
