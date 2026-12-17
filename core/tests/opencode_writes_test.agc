@@ -47,6 +47,10 @@ def field(json: JSON.Value, key: String) -> JSON.Value = JSON.get(json, key).unw
 
 def text_of(json: JSON.Value, key: String) -> String = JSON.string(field(json, key)).unwrap_or("")
 
+def bool_of(json: JSON.Value, key: String) -> Bool = JSON.bool(field(json, key)).unwrap_or(false)
+
+def int_of(json: JSON.Value, key: String) -> Int = JSON.int(field(json, key)).unwrap_or(0)
+
 def object_keys(json: JSON.Value) -> List[String]
   case JSON.node(json)
     JSON.Node.Object(map) -> map.keys.sort
@@ -81,6 +85,18 @@ def prompt(h: H.Harness, id: String, message_id: String, text: String) -> Result
 end
 
 def finished(h: H.Harness, id: String) -> Result[Protocol.Session] = H.idle(h, id)
+
+def compact(h: H.Harness, id: String, body: String) -> Result[Reply]
+  write(h, "POST", "/api/session/#{id}/compact", body)
+end
+
+def usage_of(h: H.Harness, id: String) -> Result[JSON.Value]
+  ok(field(try read(h, "/api/experimental/session/#{id}/context/usage"), "data"))
+end
+
+def context_of(h: H.Harness, id: String) -> Result[JSON.Value]
+  ok(field(try read(h, "/api/session/#{id}/context"), "data"))
+end
 
 def texts(history: List[Protocol.Message]) -> List[String]
   history.select { |m| m.stop.none? and not m.thinking and m.tool.none? }.map { |m| m.text }
@@ -412,14 +428,15 @@ def test_a_prompt_is_detached_work_that_a_closed_phone_does_not_stop() -> Result
 end
 
 # A stopping server starts no work through the compat listener either, with the typed 503 for a service that is not
-# there: no session is made and no prompt reaches a turn. Interrupt, delete and the reads stay open.
+# there: no session is made, no prompt reaches a turn and no fold starts. Interrupt, delete and the reads stay open.
 def test_a_draining_server_starts_no_work_on_the_compat_listener() -> Result[Void]
   H.using(H.Setup(replies: ["text.sse"], compat_password: "secret")) do |h|
     _ = try made(h, "ses_drain1")
     ATS.put(h.server.control.flags, "draining", true)
     created = try made(h, "ses_drain2")
     sent = try prompt(h, "ses_drain1", "msg_drain001", "Go")
-    for refused in [created, sent]
+    folded = try compact(h, "ses_drain1", "{}")
+    for refused in [created, sent, folded]
       body = try JSON.parse(refused.text)
       try Test.eq(["#{refused.status}", text_of(body, "_tag")], ["503", "ServiceUnavailableError"])
       try Test.eq(text_of(body, "message"), "the server is stopping")
@@ -428,6 +445,7 @@ def test_a_draining_server_starts_no_work_on_the_compat_listener() -> Result[Voi
     # Spellings that still route are the same work; the ones that do not route start none.
     routed = ["/api/session/", "//api/session", "/api/%73ession", "/api/session?x=1", "/api//session"]
     routed = routed + ["/api/session/ses_drain1/prompt/", "/api/session/ses_drain1//prompt"]
+    routed = routed + ["/api/session/ses_drain1/compact/"]
     routed = routed + ["/api/session/ses_drain1/%70rompt", "/api/session/%73es_drain1/prompt"]
     for path in routed
       got = try write(h, "POST", path, "{\"id\":\"ses_drain3\",\"text\":\"Go\"}")
@@ -507,5 +525,237 @@ def test_a_delete_stops_the_turn_that_runs() -> Result[Void]
     H.close(sub)
     H.release(h)
     ok()
+  end
+end
+
+# Compacting from the app folds the history now, as `/v1` does, and answers the compaction item the app waits for:
+# the default delivery is `steer` with a made id, a given id and `delivery: "queue"` are echoed, and the fold really
+# happened (the usage counts it). Two turns fold, as in the manual fold of the context reads.
+def test_compacting_from_the_app_folds_and_answers_the_item() -> Result[Void]
+  replies = ["text.sse", "text.sse", "summary.sse", "text.sse", "text.sse", "summary.sse"]
+  H.using(H.Setup(replies: replies, compat_password: "secret", approvals: false)) do |h|
+    _ = try made(h, "ses_compact1")
+    _ = try prompt(h, "ses_compact1", "msg_compact01", "One.")
+    _ = try finished(h, "ses_compact1")
+    _ = try prompt(h, "ses_compact1", "msg_compact02", "Two.")
+    _ = try finished(h, "ses_compact1")
+
+    before = Time.now_ms
+    folded = try compact(h, "ses_compact1", "{}")
+    after = Time.now_ms
+    try Test.eq(folded.status, 200)
+    top = try JSON.parse(folded.text)
+    try Test.eq(object_keys(top), ["data"])
+    item = field(top, "data")
+    try Test.eq(object_keys(item), ["delivery", "id", "payload", "sessionID", "time", "type"])
+    try Test.eq(object_keys(field(item, "time")), ["created"])
+    try Test.eq(text_of(item, "type"), "compaction")
+    try Test.eq(text_of(item, "delivery"), "steer")
+    try Test.eq(text_of(item, "sessionID"), "ses_compact1")
+    try Test.assert(text_of(item, "id").start_with?("msg_"), "no made id: #{folded.text}")
+    created = int_of(field(item, "time"), "created")
+    try Test.assert(created >= before and created <= after, "creation time #{created} outside [#{before}, #{after}]")
+    try Test.eq(object_keys(field(item, "payload")), [])
+
+    usage = try usage_of(h, "ses_compact1")
+    try Test.eq(bool_of(usage, "compacted"), true)
+    try Test.eq(int_of(usage, "compactionCount"), 1)
+
+    _ = try made(h, "ses_compact2")
+    _ = try prompt(h, "ses_compact2", "msg_compact03", "One.")
+    _ = try finished(h, "ses_compact2")
+    _ = try prompt(h, "ses_compact2", "msg_compact04", "Two.")
+    _ = try finished(h, "ses_compact2")
+
+    queued = try compact(h, "ses_compact2", "{\"id\":\"msg_client001\",\"delivery\":\"queue\"}")
+    try Test.eq(queued.status, 200)
+    item = field(try JSON.parse(queued.text), "data")
+    try Test.eq([text_of(item, "id"), text_of(item, "delivery")], ["msg_client001", "queue"])
+    Test.eq(int_of(try usage_of(h, "ses_compact2"), "compactionCount"), 1)
+  end
+end
+
+# A compact while a turn runs is the app's 409 ConflictError (Finn cannot fold mid-turn; it does not queue the
+# fold); once the turn ends, the same call answers the item — with one turn of history there is nothing to fold,
+# and the item is answered all the same, as it is for a fresh session.
+def test_a_compact_while_a_turn_runs_conflicts_and_answers_after_it() -> Result[Void]
+  H.using(H.Setup(replies: ["text.sse@hold"], compat_password: "secret")) do |h|
+    _ = try made(h, "ses_busy1")
+    _ = try prompt(h, "ses_busy1", "msg_busy00001", "Go.")
+    _ = try H.next_request(h)
+
+    refused = try compact(h, "ses_busy1", "{}")
+    try Test.eq(refused.status, 409)
+    body = try JSON.parse(refused.text)
+    try Test.eq(text_of(body, "_tag"), "ConflictError")
+    try Test.eq(text_of(body, "resource"), "ses_busy1")
+    try Test.assert(not text_of(body, "message").empty?, "no message: #{refused.text}")
+
+    H.release(h)
+    _ = try finished(h, "ses_busy1")
+    folded = try compact(h, "ses_busy1", "{}")
+    try Test.eq(folded.status, 200)
+    item = field(try JSON.parse(folded.text), "data")
+    try Test.eq([text_of(item, "type"), text_of(item, "delivery")], ["compaction", "steer"])
+    Test.eq(int_of(try usage_of(h, "ses_busy1"), "compactionCount"), 0)
+  end
+end
+
+# A compact with nothing to fold (a fresh session) still answers the item; an unknown session is the reads'
+# SessionNotFoundError, and a bad delivery, a bad id and a body that is no JSON are the prompt's payload error.
+def test_compacting_a_fresh_session_and_the_bad_calls() -> Result[Void]
+  H.using(H.Setup(replies: [], compat_password: "secret")) do |h|
+    _ = try made(h, "ses_fresh1")
+    folded = try compact(h, "ses_fresh1", "{}")
+    try Test.eq(folded.status, 200)
+    item = field(try JSON.parse(folded.text), "data")
+    try Test.eq([text_of(item, "type"), text_of(item, "delivery")], ["compaction", "steer"])
+    try Test.assert(text_of(item, "id").start_with?("msg_"), "no made id: #{folded.text}")
+    try Test.eq(int_of(try usage_of(h, "ses_fresh1"), "compactionCount"), 0)
+
+    bad = [
+      ["{\"delivery\":\"bogus\"}", "Expected \"steer\" | \"queue\""],
+      ["{\"id\":\"nope\"}", "Expected a string starting with \"msg_\""],
+      ["{not json", "Expected a valid JSON body"],
+    ]
+
+    for case_ in bad
+      got = try compact(h, "ses_fresh1", case_[0])
+      parsed = try JSON.parse(got.text)
+      try Test.eq(
+        ["#{got.status}", text_of(parsed, "_tag"), text_of(parsed, "kind")],
+        ["400", "InvalidRequestError", "Payload"],
+      )
+
+      try Test.assert(text_of(parsed, "message").include?(case_[1]), "#{case_[0]}: #{got.text}")
+    end
+
+    gone = try compact(h, "ses_nope", "{}")
+    try Test.eq(gone.status, 404)
+    body = try JSON.parse(gone.text)
+    try Test.eq(text_of(body, "_tag"), "SessionNotFoundError")
+    Test.eq(text_of(body, "sessionID"), "ses_nope")
+  end
+end
+
+# The compaction id is claimed as a prompt's: an id another session has used (here, as a prompt's) conflicts, with
+# the compaction's own message and the id as resource, and nothing folds in the session that asked.
+def test_a_compact_with_an_id_of_another_session_conflicts() -> Result[Void]
+  replies = ["text.sse", "text.sse", "text.sse", "summary.sse"]
+  H.using(H.Setup(replies: replies, compat_password: "secret", approvals: false)) do |h|
+    _ = try made(h, "ses_claim_a")
+    _ = try prompt(h, "ses_claim_a", "msg_shared1", "One.")
+    _ = try finished(h, "ses_claim_a")
+
+    _ = try made(h, "ses_claim_b")
+    _ = try prompt(h, "ses_claim_b", "msg_claim_b1", "One.")
+    _ = try finished(h, "ses_claim_b")
+    _ = try prompt(h, "ses_claim_b", "msg_claim_b2", "Two.")
+    _ = try finished(h, "ses_claim_b")
+
+    refused = try compact(h, "ses_claim_b", "{\"id\":\"msg_shared1\"}")
+    try Test.eq(refused.status, 409)
+    body = try JSON.parse(refused.text)
+    try Test.eq(text_of(body, "_tag"), "ConflictError")
+    try Test.eq(text_of(body, "resource"), "msg_shared1")
+    try Test.eq(text_of(body, "message"), "Compaction input ID conflicts with an existing durable record: msg_shared1")
+    Test.eq(int_of(try usage_of(h, "ses_claim_b"), "compactionCount"), 0)
+  end
+end
+
+# A compaction id repeated in its own session answers the item again without folding again, as a prompt repeat
+# starts no second turn.
+def test_a_compact_replay_in_its_session_answers_without_refolding() -> Result[Void]
+  replies = ["text.sse", "text.sse", "summary.sse", "text.sse", "summary.sse"]
+  H.using(H.Setup(replies: replies, compat_password: "secret", approvals: false)) do |h|
+    _ = try made(h, "ses_replay1")
+    _ = try prompt(h, "ses_replay1", "msg_replay01", "One.")
+    _ = try finished(h, "ses_replay1")
+    _ = try prompt(h, "ses_replay1", "msg_replay02", "Two.")
+    _ = try finished(h, "ses_replay1")
+
+    folded = try compact(h, "ses_replay1", "{\"id\":\"msg_compact001\"}")
+    try Test.eq(folded.status, 200)
+    try Test.eq(int_of(try usage_of(h, "ses_replay1"), "compactionCount"), 1)
+
+    _ = try prompt(h, "ses_replay1", "msg_replay03", "Three.")
+    _ = try finished(h, "ses_replay1")
+    repeated = try compact(h, "ses_replay1", "{\"id\":\"msg_compact001\"}")
+    try Test.eq(repeated.status, 200)
+    item = field(try JSON.parse(repeated.text), "data")
+    try Test.eq(
+      [text_of(item, "id"), text_of(item, "type"), text_of(item, "delivery")],
+      ["msg_compact001", "compaction", "steer"],
+    )
+
+    try Test.eq(int_of(try usage_of(h, "ses_replay1"), "compactionCount"), 1)
+
+    # Deleted through `/v1`, its claim is stale: the repeat is the not-found, not the item.
+    try Test.eq((try H.call(h, "DELETE", Protocol.session_path("ses_replay1"), "", H.auth(h))).status, 200)
+    gone = try compact(h, "ses_replay1", "{\"id\":\"msg_compact001\"}")
+    try Test.eq(gone.status, 404)
+    Test.eq(text_of(try JSON.parse(gone.text), "_tag"), "SessionNotFoundError")
+  end
+end
+
+# A summary the model refuses (the `400` reply the compaction tests use) fails the fold: the app gets the 500 with
+# the fold's own message, nothing was folded and the history is whole; the id was let go, so the same call retried
+# with a summary that works folds.
+def test_a_failed_summary_answers_500_leaves_the_history_and_retries() -> Result[Void]
+  replies = ["text.sse", "text.sse", "400:bad_request.json", "summary.sse"]
+  H.using(H.Setup(replies: replies, compat_password: "secret", approvals: false)) do |h|
+    _ = try made(h, "ses_fail1")
+    _ = try prompt(h, "ses_fail1", "msg_fail0001", "One.")
+    _ = try finished(h, "ses_fail1")
+    _ = try prompt(h, "ses_fail1", "msg_fail0002", "Two.")
+    _ = try finished(h, "ses_fail1")
+
+    refused = try compact(h, "ses_fail1", "{\"id\":\"msg_compact002\"}")
+    try Test.eq(refused.status, 500)
+    body = try JSON.parse(refused.text)
+    try Test.eq(text_of(body, "_tag"), "UnknownError")
+    try Test.assert(
+      text_of(body, "message").start_with?("the history was not compacted:"),
+      "the fold's message is lost: #{refused.text}",
+    )
+
+    try Test.eq(int_of(try usage_of(h, "ses_fail1"), "compactionCount"), 0)
+    shown = JSON.encode(try context_of(h, "ses_fail1"))
+    try Test.assert(shown.include?("One.") and shown.include?("Two."), "the history changed: #{shown}")
+
+    folded = try compact(h, "ses_fail1", "{\"id\":\"msg_compact002\"}")
+    try Test.eq(folded.status, 200)
+    item = field(try JSON.parse(folded.text), "data")
+    try Test.eq(text_of(item, "id"), "msg_compact002")
+    Test.eq(int_of(try usage_of(h, "ses_fail1"), "compactionCount"), 1)
+  end
+end
+
+# A compaction id claimed by a session that was deleted through `/v1` (which does not clear this listener's claims)
+# and made again under the same id is no replay of the new session: the repeat folds the new one.
+def test_a_compact_replay_after_recreating_the_session_folds_the_new_one() -> Result[Void]
+  replies = ["text.sse", "text.sse", "summary.sse", "text.sse", "text.sse", "summary.sse"]
+  H.using(H.Setup(replies: replies, compat_password: "secret", approvals: false)) do |h|
+    _ = try made(h, "ses_reinc1")
+    _ = try prompt(h, "ses_reinc1", "msg_reinc01", "One.")
+    _ = try finished(h, "ses_reinc1")
+    _ = try prompt(h, "ses_reinc1", "msg_reinc02", "Two.")
+    _ = try finished(h, "ses_reinc1")
+    folded = try compact(h, "ses_reinc1", "{\"id\":\"msg_compact003\"}")
+    try Test.eq(folded.status, 200)
+    try Test.eq(int_of(try usage_of(h, "ses_reinc1"), "compactionCount"), 1)
+
+    try Test.eq((try H.call(h, "DELETE", Protocol.session_path("ses_reinc1"), "", H.auth(h))).status, 200)
+    _ = try made(h, "ses_reinc1")
+    _ = try prompt(h, "ses_reinc1", "msg_reinc03", "One.")
+    _ = try finished(h, "ses_reinc1")
+    _ = try prompt(h, "ses_reinc1", "msg_reinc04", "Two.")
+    _ = try finished(h, "ses_reinc1")
+
+    repeated = try compact(h, "ses_reinc1", "{\"id\":\"msg_compact003\"}")
+    try Test.eq(repeated.status, 200)
+    item = field(try JSON.parse(repeated.text), "data")
+    try Test.eq(text_of(item, "id"), "msg_compact003")
+    Test.eq(int_of(try usage_of(h, "ses_reinc1"), "compactionCount"), 1)
   end
 end

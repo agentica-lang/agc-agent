@@ -62,6 +62,15 @@ def encode_prompted(session_id: String, message_id: String, text: String, create
   "#{head},\"type\":\"user\",\"payload\":{\"text\":#{quoted(text)}},\"delivery\":\"steer\"}}"
 end
 
+## The answer of a compact: the compaction item that was asked for, with its delivery.
+def encode_compaction(session_id: String, message_id: String, delivery: String, created_ms: Int) -> String
+  head = (
+    "{\"data\":{\"id\":#{quoted(message_id)},\"sessionID\":#{quoted(session_id)},\"time\":{\"created\":#{created_ms}}"
+  )
+
+  "#{head},\"type\":\"compaction\",\"payload\":{},\"delivery\":#{quoted(delivery)}}}"
+end
+
 ## The JSON string of a text, whatever its length.
 def quoted(text: String) -> String = JSON.encode(JSON.from(text))
 

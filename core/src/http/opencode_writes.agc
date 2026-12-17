@@ -15,6 +15,8 @@ SESSION_PREFIX = "ses_"
 MESSAGE_PREFIX = "msg_"
 ## A message id used for another session or another kind of item (OpenCode's `ConflictError`).
 KIND_CONFLICT = "compat.conflict"
+## A fold whose summary failed (`Compaction.KIND_FAILED`): the app answers it as its 500, with the fold's message.
+KIND_COMPACT_FAILED = "compaction.failed"
 DELETE_TRIES = 3
 ## The message ids the table of claims holds at most: past it the table is emptied before the next claim, so the
 ## `409` of an older id is forgotten (a repeat in its own session is still known from the session itself).
@@ -28,6 +30,11 @@ end
 struct Prompted
   id: String
   text: String
+end
+
+struct Compaction
+  id: String
+  delivery: String
 end
 
 struct Choice
@@ -174,6 +181,64 @@ def interrupt(sessions: Sessions.Sessions, id: String, resume: String) -> Result
   end
 
   Sessions.stop_turn(sessions, id, none)
+end
+
+## Folds the history now, as `/v1` compacting does, and gives the item to answer: the id the app sent (a `msg_`, as a
+## prompt's) or one made as a prompt's accepted ids are, and the delivery it asked for (`steer` by default). The id
+## is claimed as a prompt's is: another session's is a conflict, its own repeat answers the item without folding
+## again, and a fold that fails lets the id go for a retry. The claim carries the incarnation it was taken under
+## (the session's `created_ms` in `incarnations`): a repeat answers only for that same session, so one made again
+## under the same id folds instead. That nothing folded (the history is short) still answers the item: the app
+## waits for one either way.
+def compact(
+  sessions: Sessions.Sessions,
+  claims: ATS[String, String],
+  incarnations: ATS[String, Int],
+  id: String,
+  body_text: String,
+) -> Result[Compaction]
+  body = try object_of(body_text)
+  delivery = "steer"
+  for asked in option_list(try text_of(body, "delivery"))
+    if asked != "steer" and asked != "queue"
+      return error("Expected \"steer\" | \"queue\"\n  at [\"delivery\"]", kind: Protocol.KIND_INVALID)
+    end
+
+    delivery = asked
+  end
+
+  given = try text_of(body, "id")
+  for named in option_list(given)
+    if not named.start_with?(MESSAGE_PREFIX)
+      return error("Expected a string starting with \"msg_\"\n  at [\"id\"]", kind: Protocol.KIND_INVALID)
+    end
+  end
+
+  claimed = try claim(sessions, claims, given, id)
+  if given.some? and not claimed
+    _ = try Sessions.folder_of(sessions, id)
+    if ATS.get(incarnations, given.unwrap!) == ok(Sessions.created_ms(sessions, id))
+      return ok(Compaction(id: given.unwrap!, delivery: delivery))
+    end
+
+    # This session's claim is stale (the session was made again under this id, or the claim carries no mark, as a
+    # prompt's does): take it again for the session there is now and fold.
+    claimed = true
+  end
+
+  for message_id in option_list(given)
+    if claimed
+      ATS.put(incarnations, message_id, Sessions.created_ms(sessions, id))
+    end
+  end
+
+  folded = Sessions.compact(sessions, id)
+  if not folded.ok?
+    unclaim(claims, given, claimed, some(incarnations))
+  end
+
+  _ = try folded
+  ok(Compaction(id: given.unwrap_or(new_message_id()), delivery: delivery))
 end
 
 ## The name of the session. A body without a title changes nothing; archiving is not Finn's.
@@ -458,10 +523,18 @@ def model_choice(sessions: Sessions.Sessions, reference: JSON.Value) -> Result[C
   end
 end
 
-def unclaim(claims: ATS[String, String], given: Optional[String], claimed: Bool) -> Void
+def unclaim(
+  claims: ATS[String, String],
+  given: Optional[String],
+  claimed: Bool,
+  incarnations: Optional[ATS[String, Int]] = none,
+) -> Void
   for message_id in option_list(given)
     if claimed
       ATS.delete(claims, message_id)
+      for marks in option_list(incarnations)
+        ATS.delete(marks, message_id)
+      end
     end
   end
 end
@@ -479,6 +552,9 @@ def original_text(sessions: Sessions.Sessions, id: String, message_id: String, s
     error(_) -> sent
   end
 end
+
+# A message id made as the core makes a prompt's accepted id.
+def new_message_id() -> String = "msg_#{format("%012x", Time.now_ms)}#{OpenSSL.Random.hex(6)}"
 
 def option_list[T](value: Optional[T]) -> List[T]
   case value
