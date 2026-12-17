@@ -37,10 +37,11 @@ With the approvals on and no rules of yours, a call waits for your answer when i
 
 - `web_fetch`, the MCP tools, and the tools of an [extension](extensions.md) that has `asks: true`;
 - a `bash` command `rm`, `sudo` or `git push`, in any command of the line (`ls; rm x`), and a `bash` line that tree-sitter-bash cannot read clearly;
-- a path outside the session folder, for `bash` (see [How rules check bash](#how-rules-check-bash)) and for the file tools;
-- a read of a `.env` file, and a change under `.git/` or `.finn/`.
+- a path outside the session folder: any path of a file tool, and for `bash` only the paths that the programs of [How rules check bash](#how-rules-check-bash) name (`cat /etc/hosts` asks, but `ls /etc` and `echo x > /etc/foo` run);
+- a read of a `.env` file;
+- a change under `.git/` or `.finn/`: with a file tool always, and with `bash` when the text of a command names `.git/` or `.finn/` (`echo x > .git/hooks/h`, `cp x .git/hooks/h`, `sed -i s/a/b/ .finn/config.json`; so `cat .git/HEAD` asks too, and `git status` does not). A redirect of a group (`{ echo x; } > .git/f`) is in the text of no command, and runs.
 
-The other calls of `write_file`, `edit_file`, `apply_patch` and `bash` run without asking: `ls`, `git status`, `npm test`, `echo hi > f` and an edit in the folder. These are the defaults, the rules of [Ask for more](#ask-for-more) turned around: `allow bash(*)`, `allow write_file`, `allow edit_file` and `allow apply_patch`, then `ask external_directory(*)`, `ask bash(rm *)`, `ask bash(sudo *)` and `ask bash(git push *)`. They are a convenience, not a wall: a command can do the same thing written another way ([What rules cannot do](#what-rules-cannot-do)).
+The other calls of `write_file`, `edit_file`, `apply_patch` and `bash` run without asking: `ls`, `git status`, `npm test`, `echo hi > f` and an edit in the folder. These are the defaults, the rules of [Ask for more](#ask-for-more) turned around: `allow bash(*)`, `allow write_file`, `allow edit_file` and `allow apply_patch`, then `ask external_directory(*)`, `ask bash(rm *)`, `ask bash(sudo *)`, `ask bash(git push *)`, `ask bash(*.git/*)` and `ask bash(*.finn/*)`. They are a convenience, not a wall: a command can do the same thing written another way ([What rules cannot do](#what-rules-cannot-do)).
 
 `read_file`, `glob`, `grep`, `todo_write`, `activate_skill` and `run_script` never ask, except for a path outside the session folder: a file tool that reaches there asks like `bash` does, with the approvals on and no rule for the folder: an allow rule of `external_directory(FOLDER/*)` covers the folder, and a deny rule refuses it. The folders of the skills the session can load are read without asking, and never written. The calls that a `run_script` script makes are checked one by one, as direct calls.
 
@@ -68,7 +69,7 @@ The defaults let the usual work run. To be asked for a call that they allow, add
 }
 ```
 
-Or ask only for some commands: `"ask bash(npm publish *)"`, `"ask bash(git commit *)"`. A rule that comes after an `ask` can allow a part of it again (`"ask bash(*)", "allow bash(git status *)"`). The defaults are a convenience, not a wall: a command can do the same thing written another way ([What rules cannot do](#what-rules-cannot-do)).
+The defaults allow what no rule of yours mentions, so if your rules only allow some commands (`"allow bash(git *)"`), put `"ask bash(*)"` first, and the same `ask` lines for the edits and in a project's `.finn/config.json`, or the rest runs. Or ask only for some commands: `"ask bash(npm publish *)"`, `"ask bash(git commit *)"`. A rule that comes after an `ask` can allow a part of it again (`"ask bash(*)", "allow bash(git status *)"`). The defaults are a convenience, not a wall: a command can do the same thing written another way ([What rules cannot do](#what-rules-cannot-do)).
 
 ## Answer
 
@@ -84,7 +85,7 @@ The [HTTP API](server.md#routes) takes two more answers:
 
 The accept-edits mode (`PATCH /v1/sessions/ID` with `{"accept_edits": true}`) runs the calls of `write_file`, `edit_file` and `apply_patch` without asking, for paths in the session folder; a path outside it still asks.
 
-Answers and the accept-edits mode last until the server restarts. A child's call asks on its parent's stream, with the child's id, and is answered there: the parent's session allows count for the child, but the accept-edits mode does not follow it. With the approvals on, a change under `.git/` or `.finn/` always asks, even when an allow rule, an answer or accept-edits covers it, since git's config and hooks run programs and `.finn/` holds the project's rules, skills, profiles and slash commands; only a deny rule refuses it instead. With the approvals off it runs.
+Answers and the accept-edits mode last until the server restarts. A child's call asks on its parent's stream, with the child's id, and is answered there: the parent's session allows count for the child, but the accept-edits mode does not follow it. With the approvals on, a change under `.git/` or `.finn/` by a file tool always asks, even when an allow rule, an answer or accept-edits covers it (for `bash` it is the default `ask` of the command's text, which an `allow` rule of yours that comes later lifts), since git's config and hooks run programs and `.finn/` holds the project's rules, skills, profiles and slash commands; only a deny rule refuses it instead. With the approvals off it runs.
 
 ## Rules
 
@@ -109,7 +110,7 @@ An [extension](extensions.md#prompts-and-events) that changes a call (`Core.Even
 }
 ```
 
-- Before your rules come the defaults of [What asks](#what-asks), and the project's rules come before those (below). The defaults, in order: `allow bash(*)`, `allow write_file`, `allow edit_file` and `allow apply_patch`, before the project's rules; then `ask read_file(*.env)`, `ask read_file(*.env.*)`, `allow read_file(*.env.example)`, `ask external_directory(*)`, `ask bash(rm *)`, `ask bash(sudo *)` and `ask bash(git push *)`.
+- Before your rules come the defaults of [What asks](#what-asks), and the project's rules come before those (below). The defaults, in order: `allow bash(*)`, `allow write_file`, `allow edit_file` and `allow apply_patch`, before the project's rules; then `ask read_file(*.env)`, `ask read_file(*.env.*)`, `allow read_file(*.env.example)`, `ask external_directory(*)`, `ask bash(rm *)`, `ask bash(sudo *)`, `ask bash(git push *)`, `ask bash(*.git/*)` and `ask bash(*.finn/*)`.
 - When no rule matches, the tool's default holds: with the approvals on, `web_fetch`, the MCP tools and the tools of an extension with `asks: true` ask, and the others run.
 - **Deny rules count with the approvals on or off**, and no answer or mode allows what a rule denies. `ask` and `allow` rules count with the approvals on.
 - With the approvals off, a call that would ask runs, an unclear `bash` line too: only the deny rules count.

@@ -478,6 +478,17 @@ def test_the_defaults_ask_only_for_the_risky_calls() -> Result[Void]
     sh(bare, "git push origin main", "Ask"),
     sh(bare, "cat .env", "Ask"),
     sh(bare, "cat ../outside/secret.txt", "Ask"),
+    sh(bare, "ls /etc", "Allow"),
+    sh(bare, "echo x > /etc/foo", "Allow"),
+    sh(bare, "git commit -m x", "Allow"),
+    sh(bare, "cat .gitignore", "Allow"),
+    sh(bare, "ls .github/", "Allow"),
+    sh(bare, "cat .git/HEAD", "Ask"),
+    sh(bare, "echo x > .git/hooks/pre-commit", "Ask"),
+    sh(bare, "echo hi; echo x >> .git/hooks/h", "Ask"),
+    sh(bare, "cp x .git/hooks/h", "Ask"),
+    sh(bare, "tee .finn/config.json < x", "Ask"),
+    sh(bare, "sed -i s/a/b/ .finn/config.json", "Ask"),
     sh(bare, "cd #{s.outside}", "Ask"),
     sh(bare, "echo `echo \\`ls\\``", "Ask"),
     row(bare, "write_file", write(".git/config"), "Ask"),
@@ -500,9 +511,10 @@ def test_the_defaults_ask_only_for_the_risky_calls() -> Result[Void]
     row(off, "web_fetch", fetch, "Allow"),
   ]
 
-  for row in rows
-    shown = "#{row.tool} #{JSON.encode(row.input)}"
-    try Test.eq([shown, Extension.verdict(row.rules, s.ctx, row.tool, row.input).to_s], [shown, "Verdict.#{row.want}"])
+  for item in rows
+    shown = "#{item.tool} #{JSON.encode(item.input)}"
+    found = Extension.verdict(item.rules, s.ctx, item.tool, item.input).to_s
+    try Test.eq([shown, found], [shown, "Verdict.#{item.want}"])
   end
 
   done(s)

@@ -26,9 +26,10 @@ import Tools from "../tools/tools"
 import WebFetch from "../tools/web_fetch"
 
 ## The defaults before the rules of the config: a `.env` file asks (`.env.example` does not), and so do the folders
-## outside the session and the commands `rm`, `sudo` and `git push`. The files of Finn's own folders that hold keys,
-## tokens and the server's address are denied to every tool by `finn_denies` (an `allow` rule of the config comes after
-## and wins).
+## outside the session that `Shell.FILES` name, the commands `rm`, `sudo` and `git push`, and a command whose text
+## names `.git/` or `.finn/` (the redirect of a group, `{ echo x; } > .git/f`, is in the text of no command). The files
+## of Finn's own folders that hold keys, tokens and the server's address are denied to every tool by `finn_denies` (an
+## `allow` rule of the config comes after and wins).
 DEFAULTS = [
   "ask read_file(*.env)",
   "ask read_file(*.env.*)",
@@ -37,6 +38,8 @@ DEFAULTS = [
   "ask bash(rm *)",
   "ask bash(sudo *)",
   "ask bash(git push *)",
+  "ask bash(*.git/*)",
+  "ask bash(*.finn/*)",
 ]
 ## What runs without asking, before even the project's rules, so that its `ask` rules win over it. The `DEFAULTS`
 ## asks, `.git/` and `.finn/` and the paths outside the session folder still ask.

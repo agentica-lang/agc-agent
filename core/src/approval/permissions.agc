@@ -2,11 +2,12 @@
 ##
 ## Where the approval rules come from, in their order (the last that matches wins): `Approval.BROAD`; the `allow` and
 ## `ask` rules of the project file `.finn/config.json` of the session folder, only in a trusted folder
-## (`Config.trusted_folders`), since anyone who writes the project can write them; `Approval.DEFAULTS`; Finn's denies of its own key files;
-## the user's config file (`FINN_CONFIG`, else `$XDG_CONFIG_HOME/finn/config.json`, else `~/.config/finn/config.json`),
-## `{"approvals": true, "permission": [...]}` in the syntax of `Approval`, whose `approvals` turns the asking on
-## (`FINN_APPROVALS` wins over it); and the project's deny rules, which only refuse more. A project's `approvals` is
-## not read: a project cannot change the mode. The deny rules count with the asking off too.
+## (`Config.trusted_folders`), since anyone who writes the project can write them; `Approval.DEFAULTS`; Finn's denies
+## of its own key files; the user's config file (`FINN_CONFIG`, else `$XDG_CONFIG_HOME/finn/config.json`, else
+## `~/.config/finn/config.json`), `{"approvals": true, "permission": [...]}` in the syntax of `Approval`, whose
+## `approvals` turns the asking on (`FINN_APPROVALS` wins over it); and the project's deny rules, which only refuse
+## more. A project's `approvals` is not read: a project cannot change the mode. The deny rules count with the asking
+## off too.
 ##
 ## A session allows more by its answers: the same call (`allow_session`), what an "always" answer allows for `bash`
 ## (`allow_prefix`, `Shell.Scan.always`: `ls *`, else the exact command), or the whole tool (`allow_tool`); and in the
