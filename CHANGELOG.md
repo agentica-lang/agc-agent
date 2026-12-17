@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-- On the compat listener, the OpenCode app no longer gets a 404 for its context, list, goal, push, job and shell calls: a session's context and its measured-or-estimated usage and raw index, the discovered skills and MCP servers of a location, the empty command list and session forms, the usage limits (null), the goal RPC's explicit no-goal answer, push with no devices, and the background jobs and running shells of the sessions.
+- On the compat listener, the OpenCode app no longer gets a 404 for its context, list, goal, push, job and shell calls: a session's context and its usage and raw index, the discovered skills, slash commands and MCP servers of a location, its session forms, the usage limits (null), the goal RPC's explicit no-goal answer, push with no devices, and the background jobs and running shells of the sessions.
 - On the compat listener, the folder picker of the OpenCode app works: `GET /api/fs/list` lists the folders and files of any folder the server can read (names only, links and what a deny rule of `read_file` hides left out, at most 5000 entries) and `GET /api/fs/find` ranks the folders or files under the location by a query, with the bounds of the `@` list of a session; a session can then be started in the folder picked.
 - On the compat listener, the OpenCode app shows why a turn failed when it reads the messages: the assistant message and the idle row of a failed turn carry its `error` (the type and message that the stream tells and the terminal shows, such as a provider's refusal), also after a restart. `GET /v1/sessions/ID` gives the `failure` of such a turn in its `stop` item.
 

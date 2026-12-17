@@ -135,8 +135,9 @@ struct ContextStep
   label: String
 end
 
-## `SessionContextUsage.Info` as Finn can answer it: the measured prompt of the last call when there is one,
-## else the estimated total; the prompt parts and the buckets are empty (their source says `estimated`).
+## `SessionContextUsage.Info` as Finn can answer it: `window.measured` is the last call's measured prompt
+## (0 when no call was measured) and `estimated_total` is the estimate over the context text either way; the
+## prompt parts and the buckets are empty (their source says `estimated`).
 struct ContextUsageInfo
   session_id: String
   through_seq: Int

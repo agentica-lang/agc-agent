@@ -107,6 +107,16 @@ struct ContextFacts
   drop_turns: Int = 0
 end
 
+## What the counted model calls after the last compaction add up to, from the branch records: their input and
+## cache tokens, and how many of them were cache misses (every call after the first whose cache read is under
+## half its prompt).
+struct UsageFacts
+  input: Int = 0
+  cache_read: Int = 0
+  cache_write: Int = 0
+  misses: Int = 0
+end
+
 ## One background job with the session it belongs to and that session's folder, with the times the jobs port
 ## keeps (`ended_ms` when it ended, `lost_ms` when a restart found it running).
 struct JobEntry
@@ -630,22 +640,28 @@ def session_jobs(sessions: Sessions, id: Optional[String], descendants: Bool) ->
   end
 
   # The port comes from the options, with the entries already known: no folder is re-resolved per session.
-  # Its list keeps the port's own window (the most recent `LIST_MAX` jobs per session, plus every older one
-  # still running), so older finished jobs past that window are not enumerated here either.
+  # A listing's `all` (when the port fills it) enumerates every job once; the port's recent window
+  # (`older_running` + `infos`, at most `LIST_MAX` recent) is only the fallback for a port that leaves it out.
   return error("background jobs unavailable") if id.some? and sessions.options.jobs.none?
 
   out: List[JobEntry] = []
   for entry in targets
     for port in option_list(sessions.options.jobs)
-      # Enumerating every session skips one whose port fails; asking for one session propagates its failure.
+      # Enumerating sessions (all of them, or descendants) skips one whose port fails; asking for one
+      # session alone propagates its failure.
       listed: Optional[Spec.JobListing] = none
       case port.list.call(entry.summary.id)
         ok(found) -> listed = some(found)
-        error(e) -> return error(e.message, kind: e.kind) if id.some?
+        error(e) -> return error(e.message, kind: e.kind) if id.some? and not descendants
       end
 
       for jobs in option_list(listed)
-        for job in jobs.older_running + jobs.infos
+        every = jobs.all
+        if every.empty?
+          every = jobs.older_running + jobs.infos
+        end
+
+        for job in every
           out = out.push(
             JobEntry(
               session: entry.summary.id,
@@ -884,10 +900,7 @@ end
 ## turns) folded everything before it, as does one the next user turn follows; any other following record
 ## belongs to the turn that was running, which is kept.
 def context_facts(sessions: Sessions, id: String) -> Result[ContextFacts]
-  found = (try entries(sessions)).select { |entry| entry.summary.id == id }
-  return error("no session #{id}", kind: Protocol.KIND_SESSION_NOT_FOUND) if found.empty?
-
-  kinds = (try Store.branch_records(found[0].file)).map { |json| record_kind(json) }
+  kinds = (try Store.branch_records(try file_of(sessions, id))).map { |json| record_kind(json) }
   count = 0
   last_at = -1
   position = 0
@@ -917,6 +930,68 @@ def context_facts(sessions: Sessions, id: String) -> Result[ContextFacts]
   end
 
   ok(ContextFacts(count: count, drop_turns: drop_turns))
+end
+
+## The usage facts of the branch `id` is on: every counted call the records persist after the last compaction
+## (each usage event as the replay decodes it), of this session's own calls and with a measured prompt. The
+## snapshot keeps only the last call's usage; the records keep them all.
+def usage_facts(sessions: Sessions, id: String) -> Result[UsageFacts]
+  records = try Store.branch_records(try file_of(sessions, id))
+  last_at = -1
+  position = 0
+  for json in records
+    if record_kind(json) == "compaction"
+      last_at = position
+    end
+
+    position = position + 1
+  end
+
+  facts = UsageFacts()
+  seen = false
+  for json in records.drop(last_at + 1)
+    for usage in option_list(usage_of_record(json))
+      if usage.context > 0
+        facts = facts.with(
+          input: facts.input + usage.input,
+          cache_read: facts.cache_read + usage.cache_read,
+          cache_write: facts.cache_write + usage.cache_write,
+          misses: facts.misses + miss_of(seen, usage),
+        )
+
+        seen = true
+      end
+    end
+  end
+
+  ok(facts)
+end
+
+def miss_of(seen: Bool, usage: Protocol.Usage) -> Int
+  if seen and usage.cache_read * 2 < usage.context
+    1
+  else
+    0
+  end
+end
+
+## The usage a record carries, when it is one of this session's own calls (a child's calls are priced in the
+## parent's stream under its id and are not this session's).
+def usage_of_record(json: JSON.Value) -> Optional[Protocol.Usage]
+  return none if record_kind(json) != "event"
+  return none if JSON.string(JSON.get(json, "name").unwrap_or(JSON.null())).unwrap_or("") != "usage"
+
+  data = JSON.encode(JSON.get(json, "data").unwrap_or(JSON.null()))
+  case Protocol.decode_event("usage", data)
+    ok(Protocol.Event.Usage(usage)) ->
+      if usage.session.none?
+        some(usage)
+      else
+        none
+      end
+
+    _ -> none
+  end
 end
 
 def record_kind(json: JSON.Value) -> String = JSON.string(JSON.get(json, "type").unwrap_or(JSON.null())).unwrap_or("")
@@ -2105,6 +2180,14 @@ def assembled(prompt: Store.Prompt) -> String
   return prompt.base if prompt.catalog.empty?
 
   "#{prompt.base}\n#{prompt.catalog}"
+end
+
+# The file of the session `id`, from the registry entries.
+def file_of(sessions: Sessions, id: String) -> Result[Store.Ref]
+  found = (try entries(sessions)).select { |entry| entry.summary.id == id }
+  return error("no session #{id}", kind: Protocol.KIND_SESSION_NOT_FOUND) if found.empty?
+
+  ok(found[0].file)
 end
 
 # The names of the skills a session with `catalog` has.

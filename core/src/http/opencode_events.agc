@@ -88,7 +88,14 @@ end
 ## The user message `id` of the running turn, from the text that the stream told, for a read of a history that does
 ## not hold it yet.
 def user_group(track: Track, id: String) -> Translate.MessageGroup
-  item = Protocol.Message(role: Protocol.Role.User, text: track.waits.get(id).unwrap_or(""), id: some(id))
+  # A message the stream told of during a turn, not yet in the history, was steered into that turn.
+  item = Protocol.Message(
+    role: Protocol.Role.User,
+    text: track.waits.get(id).unwrap_or(""),
+    id: some(id),
+    queued: true,
+  )
+
   Translate.MessageGroup(kind: "user", first_index: 0, items: [item], anchor: some(id))
 end
 

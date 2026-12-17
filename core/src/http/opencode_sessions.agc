@@ -43,6 +43,8 @@ struct MessageGroup
   kind: String
   first_index: Int
   items: List[Protocol.Message]
+  ## The history row of the group's last included item (0 for a live group, whose items come from the stream).
+  last_index: Int = 0
   finish: Optional[Protocol.StopReason] = none
   ## The error that a turn that failed met, when its file tells it.
   failure: Optional[Protocol.Failure] = none
@@ -171,6 +173,7 @@ end
 def groups_of(history: List[Protocol.Message], first_index: Int, running: Bool = false) -> List[MessageGroup]
   groups: List[MessageGroup] = []
   first_at = 0
+  last_at = first_index
   items: List[Protocol.Message] = []
   finish: Optional[Protocol.StopReason] = none
   failure: Optional[Protocol.Failure] = none
@@ -193,13 +196,16 @@ def groups_of(history: List[Protocol.Message], first_index: Int, running: Bool =
 
     if item.role == Protocol.Role.User
       # A message sent into a running turn goes on its execution: only a new turn ends the one before it.
-      groups = List.concat(groups, turn_of(first_at, items, finish, failure, anchor, true, not item.queued))
+      groups = List.concat(groups, turn_of(first_at, items, finish, failure, anchor, true, not item.queued, last_at))
       items = []
       finish = none
       failure = none
       begun = false
       anchor = item.id.map { |own| app_message_id(own) }
-      groups = groups.push(MessageGroup(kind: "user", first_index: absolute, items: [item], anchor: anchor))
+      last_at = absolute
+      groups = groups.push(
+        MessageGroup(kind: "user", first_index: absolute, items: [item], last_index: absolute, anchor: anchor),
+      )
     else
       if not begun
         first_at = absolute
@@ -210,14 +216,16 @@ def groups_of(history: List[Protocol.Message], first_index: Int, running: Bool =
         some(finished) ->
           finish = some(finished.stop_reason)
           failure = item.failure
-        none -> items = items.push(item)
+        none ->
+          items = items.push(item)
+          last_at = absolute
       end
     end
 
     position = position + 1
   end
 
-  List.concat(groups, turn_of(first_at, items, finish, failure, anchor, not running, not running))
+  List.concat(groups, turn_of(first_at, items, finish, failure, anchor, not running, not running, last_at))
 end
 
 def encode_group(
@@ -496,6 +504,7 @@ def turn_of(
   anchor: Optional[String],
   over: Bool,
   idle: Bool,
+  last_at: Int = 0,
 ) -> List[MessageGroup]
   return [] if items.empty? and finish.none?
 
@@ -503,6 +512,7 @@ def turn_of(
     kind: "assistant",
     first_index: first_at,
     items: items,
+    last_index: last_at,
     finish: finish,
     failure: failure,
     completed: over,
@@ -513,7 +523,15 @@ def turn_of(
 
   [
     assistant,
-    MessageGroup(kind: "idle", first_index: first_at, items: [], finish: finish, failure: failure, anchor: anchor),
+    MessageGroup(
+      kind: "idle",
+      first_index: first_at,
+      items: [],
+      last_index: last_at,
+      finish: finish,
+      failure: failure,
+      anchor: anchor,
+    ),
   ]
 end
 
@@ -586,13 +604,14 @@ def tokens_of(snapshot: Protocol.Session) -> List[Int]
 end
 
 ## The groups from the `drop_turns`-th user turn on: what a compaction left of the display history, at turn
-## granularity (the fold itself only rewrites the history the model reads, never this one). With none to
-## drop, all of them.
+## granularity (the fold itself only rewrites the history the model reads, never this one). A queued user
+## group (a message steered into a running turn) is no turn of its own: it does not count here, and it is
+## kept or dropped with the turn it was steered into. With none to drop, all of them.
 def context_groups(groups: List[MessageGroup], drop_turns: Int) -> List[MessageGroup]
   out: List[MessageGroup] = []
   seen = 0
   for group in groups
-    if group.kind == "user"
+    if group.kind == "user" and not group.items.any? { |item| item.queued }
       seen = seen + 1
     end
 

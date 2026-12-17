@@ -500,7 +500,7 @@ def context_usage(sessions: Sessions.Sessions, hub: Optional[Hub.Hub], conn: Bon
       facts = try facts_of(sessions, snapshot)
       groups = Translate.context_groups(groups_with_turn(sessions, hub, snapshot), facts.drop_turns)
       # The estimate is over the real text of the context groups (idle rows are not prompt messages).
-      steps = steps_of(snapshot, groups)
+      steps = steps_of(snapshot, facts.drop_turns, groups)
       estimated = 0
       for group in groups
         if group.kind != "idle"
@@ -526,25 +526,14 @@ def context_usage(sessions: Sessions.Sessions, hub: Optional[Hub.Hub], conn: Bon
         media_bytes = media_bytes + image.size
       end
 
-      # Session cache sums and misses are over the steps retained above, by the reference rule: a miss is a
-      # step after the first whose cache read is under half its prompt. Finn's snapshot retains a single
-      # measured call (a message of the history carries no per-call usage), so the sums are that call's and a
-      # miss needs a second retained call to exist; see the doc comment on `steps_of`.
-      session_input = 0
-      session_read = 0
-      session_write = 0
-      misses = 0
-      first = true
-      for step in steps
-        session_input = session_input + step.input
-        session_read = session_read + step.cache_read
-        session_write = session_write + step.cache_write
-        if not first and step.prompt > 0 and step.cache_read * 2 < step.prompt
-          misses = misses + 1
-        end
-
-        first = false
-      end
+      # Session cache sums and misses are over every counted call the branch records persist after the last
+      # compaction (`Sessions.usage_facts`, by the reference rule: a miss is a call after the first whose
+      # cache read is under half its prompt) — not over the one call the snapshot retains.
+      usage_facts = try Sessions.usage_facts(sessions, snapshot.id)
+      session_input = usage_facts.input
+      session_read = usage_facts.cache_read
+      session_write = usage_facts.cache_write
+      misses = usage_facts.misses
 
       last_step_input = 0
       last_step_read = 0
@@ -607,31 +596,43 @@ def window_limit(sessions: Sessions.Sessions, snapshot: Protocol.Session) -> Int
   0
 end
 
-## The one step Finn answers: the last model call of `snapshot.usage`, named by the last assistant message of
-## the context, at the history row of that message. A message of the history carries no per-call usage (and
-## the `Usage` struct is not extended here), so this single retained call is the whole series Finn can sum
-## over; a full per-call series would need usage kept per message. Its output excludes reasoning when the
-## call split it (`call_answer`), never the session sum `output`.
-def steps_of(snapshot: Protocol.Session, groups: List[Translate.MessageGroup]) -> List[Types.ContextStep]
-  last: Optional[Translate.MessageGroup] = none
-  for group in groups
-    if group.kind == "assistant"
-      last = some(group)
+## The one step Finn answers: the last model call of `snapshot.usage`, named by the last completed assistant
+## message of the context, at the real history row of its last included item. The groups are derived from the
+## history alone (never the live turn's, whose items are the stream's and whose rows are unknown), with the
+## same compaction drop the context uses. A message of the history carries no per-call usage (and the `Usage`
+## struct is not extended here), so this single retained call is the whole series; its output excludes
+## reasoning when the call split it (`call_answer`), never the session sum `output`. Its label is a snip of
+## that message's last text.
+def steps_of(
+  snapshot: Protocol.Session,
+  drop_turns: Int,
+  groups: List[Translate.MessageGroup],
+) -> List[Types.ContextStep]
+  completed = Translate.context_groups(Translate.groups_of(snapshot.history, 0), drop_turns)
+  named: Optional[Translate.MessageGroup] = none
+  for group in completed
+    if group.kind == "assistant" and group.parts.none? and said?(group)
+      named = some(group)
+    end
+  end
+
+  # No completed assistant yet: the measured call belongs to the turn still running (its group is the live
+  # one, named by its anchor), so name that instead of having no step at all.
+  if named.none?
+    for group in groups
+      if group.kind == "assistant"
+        named = some(group)
+      end
     end
   end
 
   steps: List[Types.ContextStep] = []
   for usage in option_list(snapshot.usage)
-    for named in option_list(last)
-      seq = named.first_index
-      if named.items.size > 0
-        seq = named.first_index + named.items.size - 1
-      end
-
+    for group in option_list(named)
       steps = steps.push(
         Types.ContextStep(
-          seq: seq,
-          message_id: Translate.id_of(named, snapshot.id),
+          seq: group.last_index,
+          message_id: Translate.id_of(group, snapshot.id),
           prompt: usage.context,
           input: usage.input,
           output: usage.call_answer.unwrap_or(usage.call_output.unwrap_or(0)),
@@ -639,13 +640,39 @@ def steps_of(snapshot: Protocol.Session, groups: List[Translate.MessageGroup]) -
           cache_read: usage.cache_read,
           cache_write: usage.cache_write,
           delta: usage.context,
-          label: "last model call",
+          label: step_label(group),
         ),
       )
     end
   end
 
   steps
+end
+
+## Whether a group holds a plain assistant text item (not thinking, a call or a stop).
+def said?(group: Translate.MessageGroup) -> Bool
+  group.items.any? { |item| text_item?(item) and not item.text.empty? }
+end
+
+def text_item?(item: Protocol.Message) -> Bool
+  item.role == Protocol.Role.Assistant and not item.thinking and item.tool.none? and item.stop.none?
+end
+
+## A snip of a group's last text: its first line, cut at 40 characters.
+def step_label(group: Translate.MessageGroup) -> String
+  label = "last model call"
+  for item in group.items
+    if text_item?(item) and not item.text.empty?
+      first = item.text.split("\n")[0]
+      if first.length > 40
+        first = first.slice(0, 40)
+      end
+
+      label = first
+    end
+  end
+
+  label
 end
 
 ## `GET /api/experimental/session/:sessionID/context/raw`: the context messages in wire order, one part each,

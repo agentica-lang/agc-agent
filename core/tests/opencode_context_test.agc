@@ -4,6 +4,7 @@ import Exchange from "../src/providers/exchange"
 import Catalog from "../src/providers/catalog"
 import Core from "../src/core"
 import Builtins from "../src/session/builtins"
+import Jobs from "../src/tools/jobs"
 import Extensions from "../src/config/registry"
 import Translate from "../src/http/opencode_sessions"
 import Fake from "support/fake_llm"
@@ -204,7 +205,6 @@ def test_the_context_reads_and_the_lists_answer_their_shapes() -> Result[Void]
     cache = field(usage, "cache")
     try Test.eq(keys_of(cache), ["last", "misses", "session"])
     try Test.eq(keys_of(field(cache, "last")), ["cacheRead", "cacheWrite", "input"])
-    try Test.eq(int_of(cache, "misses"), 0)
     try Test.eq(keys_of(field(usage, "media")), ["bytes", "count"])
     try Test.eq(int_of(field(usage, "media"), "count"), 0)
     try Test.eq(int_of(field(usage, "media"), "bytes"), 0)
@@ -221,10 +221,13 @@ def test_the_context_reads_and_the_lists_answer_their_shapes() -> Result[Void]
     try Test.eq(int_of(window, "lastOutput"), int_of(steps[0], "output"))
     try Test.assert(int_of(window, "lastOutput") > 0, "the last output: #{usage_reply.text}")
     try Test.eq(int_of(steps[0], "reasoning"), int_of(window, "lastReasoning"))
-    # The session cache sums are the sums of the steps Finn keeps (the one measured call), by the same rule.
-    try Test.eq(int_of(field(cache, "session"), "input"), int_of(field(cache, "last"), "input"))
-    try Test.eq(int_of(field(cache, "session"), "cacheRead"), int_of(field(cache, "last"), "cacheRead"))
-    try Test.eq(int_of(field(cache, "session"), "cacheWrite"), int_of(field(cache, "last"), "cacheWrite"))
+    # The session cache sums are over every counted call of the epoch (two text calls of 22 input tokens, no
+    # cache read): the second call, with no cache read, is a miss by the reference rule.
+    try Test.eq(int_of(cache, "misses"), 1)
+    try Test.eq(int_of(field(cache, "session"), "input"), 44)
+    try Test.eq(int_of(field(cache, "session"), "cacheRead"), 0)
+    try Test.eq(int_of(field(cache, "session"), "cacheWrite"), 0)
+    try Test.eq(int_of(field(cache, "last"), "input"), 22)
     # The step's seq is the history row of its assistant answer.
     answer_at = 0
     position = 0
@@ -643,6 +646,9 @@ def test_a_failed_mcp_server_answers_failed_with_its_error() -> Result[Void]
     try S.write_config(dir, {"bad": bad})
     mounted = try Builtins.mcp(Extensions.Served(registry: Extensions.Registry()), reader(dir), dir, [])
     result = H.using(wired(mounted)) do |h|
+      # Bounded polling is the behavior under test here: the MCP control exposes no event or channel for a
+      # server's state change (status, reconnect and log only), and a server whose program is missing settles
+      # to `failed` asynchronously as its start is attempted — the same settle `mcp_status_test` polls for.
       failed: List[JSON.Value] = []
       for _try in 0...300
         servers = items_of(try data_of(try get(h, located(h, "/api/mcp"))))
@@ -664,3 +670,274 @@ def test_a_failed_mcp_server_answers_failed_with_its_error() -> Result[Void]
     result
   end
 end
+
+# Two calls whose cache read covers most of the prompt are no miss, and the session sums are both calls'.
+def test_cache_without_a_miss_sums_both_calls() -> Result[Void]
+  H.using(H.Setup(replies: ["text_cached.sse", "text_cached.sse"], compat_password: "secret", approvals: false)) do |h|
+    id = try H.new_session(h)
+    oc_id = oc_session(id)
+    sub = try H.subscribe(h, id)
+    _ = try H.send(h, id, "One.")
+    sub = try H.until(sub, Protocol.EventKind.TurnFinished)
+    _ = try H.send(h, id, "Two.")
+    sub = try H.until(sub, Protocol.EventKind.TurnFinished)
+    H.close(sub)
+
+    usage = field(try JSON.parse((try get(h, "/api/experimental/session/#{oc_id}/context/usage")).text), "data")
+    cache = field(usage, "cache")
+    try Test.eq(int_of(cache, "misses"), 0)
+    try Test.eq(int_of(field(cache, "session"), "input"), 60)
+    try Test.eq(int_of(field(cache, "session"), "cacheRead"), 240)
+    try Test.eq(int_of(field(cache, "session"), "cacheWrite"), 0)
+    try Test.eq(int_of(field(cache, "last"), "input"), 30)
+    Test.eq(int_of(field(cache, "last"), "cacheRead"), 120)
+  end
+end
+
+# The output of a call excludes its reasoning: on the Responses format the write call reports 20 output tokens
+# of which 5 are reasoning, so while its answer call is held the window and the step name 15 and 5. (In the
+# compaction flow the last counted call is the final text call, which reports no reasoning split.)
+def test_the_last_call_output_excludes_its_reasoning() -> Result[Void]
+  setup = H.Setup(
+    api: "openai_responses",
+    replies: ["write_file.sse", "text.sse@hold"],
+    compat_password: "secret",
+    approvals: false,
+  )
+
+  H.using(setup) do |h|
+    id = try H.new_session(h)
+    oc_id = oc_session(id)
+    sub = try H.subscribe(h, id)
+    _ = try H.send(h, id, "Write hello.txt.")
+    sub = try H.until(sub, Protocol.EventKind.ToolFinished)
+
+    usage = field(try JSON.parse((try get(h, "/api/experimental/session/#{oc_id}/context/usage")).text), "data")
+    window = field(usage, "window")
+    try Test.eq(int_of(window, "lastOutput"), 15)
+    try Test.eq(int_of(window, "lastReasoning"), 5)
+    steps = items_of(field(usage, "steps"))
+    try Test.eq(steps.size, 1)
+    try Test.eq(int_of(steps[0], "output"), 15)
+    try Test.eq(int_of(steps[0], "reasoning"), 5)
+
+    H.release(h)
+    sub = try H.until(sub, Protocol.EventKind.TurnFinished)
+    H.close(sub)
+    ok()
+  end
+end
+
+# While a turn runs (its answer held mid-stream), the step still names the last completed assistant message,
+# at its real history row and with its measured prompt.
+def test_the_step_names_the_last_completed_turn_while_another_runs() -> Result[Void]
+  H.using(H.Setup(replies: ["text.sse", "text.sse@part"], compat_password: "secret", approvals: false)) do |h|
+    id = try H.new_session(h)
+    oc_id = oc_session(id)
+    sub = try H.subscribe(h, id)
+    _ = try H.send(h, id, "First.")
+    sub = try H.until(sub, Protocol.EventKind.TurnFinished)
+    first = items_of(try data_of(try get(h, "/api/session/#{oc_id}/message?order=asc")))
+    try Test.eq(first.map { |item| text_of(item, "type") }, ["user", "assistant", "idle"])
+
+    _ = try H.send(h, id, "Again.")
+    sub = try H.until(sub, Protocol.EventKind.TextDelta)
+
+    usage = field(try JSON.parse((try get(h, "/api/experimental/session/#{oc_id}/context/usage")).text), "data")
+    steps = items_of(field(usage, "steps"))
+    try Test.eq(steps.size, 1)
+    try Test.eq(text_of(steps[0], "messageID"), text_of(first[1], "id"))
+    try Test.eq(int_of(steps[0], "seq"), answer_row(try H.session(h, id)))
+    try Test.eq(int_of(steps[0], "prompt"), 22)
+
+    H.release(h)
+    sub = try H.until(sub, Protocol.EventKind.TurnFinished)
+    H.close(sub)
+    ok()
+  end
+end
+
+# In a turn whose history rows include a subagent's lines and stops the step's seq is the real row of the
+# final assistant text, not a count of the group's shown items.
+def test_the_step_seq_is_the_real_row_of_the_final_text() -> Result[Void]
+  calls: Channel[Core.Call] = Channel.new(4)
+  setup = H.Setup(
+    replies: ["spawn.sse", "text.sse"],
+    registry: some(with_spawn(calls)),
+    compat_password: "secret",
+    approvals: false,
+  )
+
+  H.using(setup) do |h|
+    id = try H.new_session(h)
+    oc_id = oc_session(id)
+    sub = try H.subscribe(h, id)
+    _ = try H.send(h, id, "Go.")
+    sub = try H.until(sub, Protocol.EventKind.TurnFinished)
+    H.close(sub)
+
+    usage = field(try JSON.parse((try get(h, "/api/experimental/session/#{oc_id}/context/usage")).text), "data")
+    steps = items_of(field(usage, "steps"))
+    try Test.eq(steps.size, 1)
+    Test.eq(int_of(steps[0], "seq"), answer_row(try H.session(h, id)))
+  end
+end
+
+def answer_row(session: Protocol.Session) -> Int
+  at = 0
+  position = 0
+  for item in session.history
+    if (
+      item.role == Protocol.Role.Assistant and
+      not item.thinking and
+      item.tool.none? and
+      item.stop.none? and
+      not item.text.empty?
+    )
+      at = position
+    end
+
+    position = position + 1
+  end
+
+  at
+end
+
+# A message steered into the first turn is part of that turn: when a later turn folds the history at its
+# start, the context is that turn alone (the steered message goes with the folded turn).
+def test_a_steered_message_folds_with_its_turn() -> Result[Void]
+  replies = ["write_file.sse", "text.sse@hold", "text_cached.sse", "summary.sse", "text.sse"]
+  setup = H.Setup(replies: replies, context_window: 120, compat_password: "secret", approvals: false)
+  H.using(setup) do |h|
+    id = try H.new_session(h)
+    oc_id = oc_session(id)
+    sub = try H.subscribe(h, id)
+    _ = try H.send(h, id, "Write hello.txt.")
+    sub = try H.until(sub, Protocol.EventKind.TextDelta)
+    _ = try H.send(h, id, "Steered note.")
+    sub = try H.until(sub, Protocol.EventKind.MessageQueued)
+    H.release(h)
+    sub = try H.until(sub, Protocol.EventKind.TurnFinished)
+    # The steer turn's call carries the big cached context; the next turn folds at its start.
+    _ = try H.send(h, id, "Go on.")
+    sub = try H.until(sub, Protocol.EventKind.TurnFinished)
+    _ = try H.send(h, id, "After.")
+    sub = try H.until(sub, Protocol.EventKind.TurnFinished)
+    H.close(sub)
+
+    usage = field(try JSON.parse((try get(h, "/api/experimental/session/#{oc_id}/context/usage")).text), "data")
+    try Test.eq(bool_of(usage, "compacted"), true)
+    try Test.eq(int_of(usage, "compactionCount"), 1)
+    context = JSON.encode(try data_of(try get(h, "/api/session/#{oc_id}/context")))
+    try Test.assert(context.include?("After."), "the folding turn is not kept: #{context}")
+    try Test.assert(not context.include?("Steered note."), "the steered message survived its fold: #{context}")
+    try Test.assert(not context.include?("Write hello.txt."), "the folded task is still there: #{context}")
+    try Test.assert(not context.include?("Go on."), "the folded turn is still there: #{context}")
+    ok()
+  end
+end
+
+# A steered message and a manual fold after its turn: everything folds, so the context is empty until the
+# next message.
+def test_a_steered_message_folds_with_a_manual_fold() -> Result[Void]
+  replies = ["text.sse@part", "text.sse", "summary.sse", "text.sse"]
+  H.using(H.Setup(replies: replies, compat_password: "secret", approvals: false)) do |h|
+    id = try H.new_session(h)
+    oc_id = oc_session(id)
+    sub = try H.subscribe(h, id)
+    _ = try H.send(h, id, "One.")
+    sub = try H.until(sub, Protocol.EventKind.TextDelta)
+    _ = try H.send(h, id, "Steered note.")
+    sub = try H.until(sub, Protocol.EventKind.MessageQueued)
+    H.release(h)
+    _ = try H.idle(h, id)
+    H.close(sub)
+
+    folded = try H.post(h, Protocol.compact_path(id), "")
+    try Test.eq(Protocol.decode_compacted(folded.text), ok(Protocol.Compacted(compacted: true)))
+    try Test.eq(items_of(try data_of(try get(h, "/api/session/#{oc_id}/context"))).size, 0)
+
+    sub = try H.subscribe(h, id)
+    _ = try H.send(h, id, "Next.")
+    sub = try H.until(sub, Protocol.EventKind.TurnFinished)
+    H.close(sub)
+    context = JSON.encode(try data_of(try get(h, "/api/session/#{oc_id}/context")))
+    Test.assert(context.include?("Next.") and not context.include?("Steered note."), "the context: #{context}")
+  end
+end
+
+# Sixty finished background jobs (seeded as meta files, found by the board when the server restarts — sixty
+# real processes would exhaust the runner's step budget on their watchers): the compat list enumerates them
+# all, each once, while the model's list keeps its recent window.
+def test_sixty_background_jobs_are_all_listed_once() -> Result[Void]
+  setup = H.Setup(replies: [], compat_password: "secret", approvals: false)
+  H.using(setup) do |h|
+    id = try H.new_session(h)
+    oc_id = oc_session(id)
+    try Dir.mkdir_private("#{H.sessions(h)}/jobs")
+    try Dir.mkdir_private("#{H.sessions(h)}/jobs/#{id}")
+    for n in (1...61).to_a
+      meta = JSON.object({
+        "id": JSON.from("job-#{n}"),
+        "command": JSON.from("true"),
+        "state": JSON.from("exited"),
+        "status": JSON.from("exit 0"),
+        "started_ms": JSON.from(1000 + n),
+        "ended_ms": JSON.from(2000 + n),
+        "notified": JSON.from(true),
+        "lost_ms": JSON.from(0),
+      })
+
+      try File.write_text("#{H.sessions(h)}/jobs/#{id}/job-#{n}.json", JSON.encode(meta))
+    end
+
+    H.restarted(h, setup, "") do |r|
+      jobs = items_of(try data_of(try get(r, "/api/experimental/job?sessionID=#{oc_id}")))
+      try Test.eq(jobs.size, 60)
+      ids = jobs.map { |job| text_of(job, "id") }
+      try Test.eq(ids.uniq.size, 60)
+      try Test.eq(jobs.map { |job| text_of(job, "status") }.uniq, ["completed"])
+
+      listed = try Protocol.decode_job_list((try H.get(r, Protocol.jobs_path(id))).text)
+      try Test.eq(listed.total, 60)
+      Test.eq(listed.jobs.size, 50)
+    end
+  end
+end
+
+# The board lists every job it scanned (sixty finished ones seeded as meta files, no processes): `all`
+# carries them all while `infos` keeps the recent window the model and `/v1` read.
+def test_the_board_lists_every_finished_job_beyond_the_recent_window() -> Result[Void]
+  tmp = System.env("TMPDIR").unwrap_or("/tmp")
+  dir = "#{tmp}/core-compat-jobs-#{Random.int(0, 999999999)}"
+  try Dir.mkdir_private(dir)
+  try Dir.mkdir_private("#{dir}/s3-0123abcd")
+  for n in (1...61).to_a
+    meta = JSON.object({
+      "id": JSON.from("job-#{n}"),
+      "command": JSON.from("true"),
+      "state": JSON.from("exited"),
+      "status": JSON.from("exit 0"),
+      "started_ms": JSON.from(1000 + n),
+      "ended_ms": JSON.from(2000 + n),
+      "notified": JSON.from(true),
+      "lost_ms": JSON.from(0),
+    })
+
+    try File.write_text("#{dir}/s3-0123abcd/job-#{n}.json", JSON.encode(meta))
+  end
+
+  ref = Jobs.start(dir)
+  listed = try Jobs.handle(ref, dir).list.call("s3-0123abcd")
+  Jobs.stop(ref)
+  try Path.remove(dir)
+  try Test.eq(listed.all.size, 60)
+  try Test.eq(listed.infos.size, 50)
+  try Test.eq(listed.older_running.size, 0)
+  Test.eq(listed.total, 60)
+end
+
+# No transitive-descendants case: Finn refuses to start a grandchild from a child (its handle answers
+# invalid, and a child's provider request hides the subagent tools), so no session tree deeper than a
+# parent and its children can exist to enumerate (`agents_test` pins the refusal). The descendants walk
+# above is recursive regardless; the parent/child case is the deepest real one.
