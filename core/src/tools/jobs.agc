@@ -1176,7 +1176,7 @@ def listed(board: Board, session: String) -> Spec.JobListing
   end
 
   older = all.take(all.size - recent.size).select { |info| info.state == "running" }
-  Spec.JobListing(infos: recent, older_running: older, total: board.totals.get(session).unwrap_or(all.size))
+  Spec.JobListing(infos: recent, older_running: older, total: board.totals.get(session).unwrap_or(all.size), all: all)
 end
 
 ## Drops the oldest completed records of `session` past `MAX_COMPLETED` from the index. Their meta and output files

@@ -229,6 +229,106 @@ def encode_inbox_item(id: String, session: String, text: String, created_ms: Int
   "#{head},\"type\":\"user\",\"payload\":{\"text\":#{quoted(text)}},\"delivery\":\"steer\"}"
 end
 
+## `RpcError`: an rpcID or method Finn does not serve. The app reads `type` and `message` and gives up.
+def encode_rpc_error(kind: String, message: String) -> String
+  "{\"_tag\":\"RpcError\",\"type\":#{quoted(kind)},\"message\":#{quoted(message)}}"
+end
+
+def encode_context_step(step: Types.ContextStep) -> String
+  base = "{\"seq\":#{step.seq},\"messageID\":#{quoted(step.message_id)},\"prompt\":#{step.prompt}"
+  base = "#{base},\"input\":#{step.input},\"output\":#{step.output},\"reasoning\":#{step.reasoning}"
+  base = "#{base},\"cacheRead\":#{step.cache_read},\"cacheWrite\":#{step.cache_write},\"delta\":#{step.delta}"
+  "#{base},\"label\":#{quoted(step.label)}}"
+end
+
+## `SessionContextUsage.Info`: the prompt parts and buckets are empty by construction (the handler has no
+## honest split of them), so the answer calls its source `estimated`.
+def encode_context_usage(info: Types.ContextUsageInfo) -> String
+  model_text = ""
+  case info.window_model_id
+    some(model_id) -> model_text = ",\"model\":#{encode_model_ref(model_id, info.window_provider_id)}"
+    none -> nil
+  end
+
+  window = "{\"measured\":#{info.window_measured},\"limit\":#{info.window_limit}"
+  window = "#{window},\"lastOutput\":#{info.window_last_output},\"lastReasoning\":#{info.window_last_reasoning}"
+  window = "#{window}#{model_text}}"
+  last = "{\"input\":#{info.cache_last_input},\"cacheRead\":#{info.cache_last_read}"
+  last = "#{last},\"cacheWrite\":#{info.cache_last_write}}"
+  session = "{\"input\":#{info.cache_session_input},\"cacheRead\":#{info.cache_session_read}"
+  session = "#{session},\"cacheWrite\":#{info.cache_session_write}}"
+  cache = "{\"last\":#{last},\"session\":#{session},\"misses\":#{info.cache_misses}}"
+  media = "{\"count\":#{info.media_count},\"bytes\":#{info.media_bytes}}"
+  prompt = "{\"source\":\"estimated\",\"system\":[],\"tools\":[]}"
+  steps = info.steps.map { |step| encode_context_step(step) }.join(",")
+
+  head = "{\"sessionID\":#{quoted(info.session_id)},\"throughSeq\":#{info.through_seq}"
+  head = "#{head},\"compacted\":#{bool_text(info.compacted)},\"compactionCount\":#{info.compaction_count}"
+  head = "#{head},\"estimatedTotal\":#{info.estimated_total},\"window\":#{window},\"cache\":#{cache}"
+  "#{head},\"media\":#{media},\"prompt\":#{prompt},\"buckets\":[],\"steps\":[#{steps}]}"
+end
+
+## `SessionContextUsage.RawInfo`: every part is a message of the context, in wire order.
+def encode_raw_info(info: Types.RawInfo) -> String
+  model_text = ""
+  case info.model_id
+    some(model_id) -> model_text = ",\"model\":#{encode_model_ref(model_id, info.provider_id)}"
+    none -> nil
+  end
+
+  parts = info.parts.map do |part|
+    base = "{\"index\":#{part.index},\"slot\":\"messages\",\"wire\":#{quoted(part.wire)}"
+    base = "#{base},\"role\":#{quoted(part.role)},\"category\":\"chat\",\"title\":#{quoted(part.title)}"
+    "#{base},\"chars\":#{part.chars},\"tokens\":#{part.tokens},\"offsetTokens\":#{part.offset_tokens}}"
+  end
+
+  head = "{\"sessionID\":#{quoted(info.session_id)},\"throughSeq\":#{info.through_seq},\"source\":\"estimated\""
+  "#{head}#{model_text},\"measuredPrompt\":#{info.measured_prompt},\"parts\":[#{parts.join(",")}]}"
+end
+
+def encode_command(command: Types.CommandInfo) -> String
+  "{\"name\":#{quoted(command.name)}#{opt_string_field("description", command.description)}}"
+end
+
+def encode_skill(skill: Types.SkillInfo) -> String
+  autoinvoke_text = ""
+  case skill.autoinvoke
+    some(flag) -> autoinvoke_text = ",\"autoinvoke\":#{bool_text(flag)}"
+    none -> nil
+  end
+
+  base = "{\"id\":#{quoted(skill.id)},\"name\":#{quoted(skill.name)}"
+  base = "#{base}#{opt_string_field("description", skill.description)}#{autoinvoke_text}"
+  "#{base},\"path\":#{quoted(skill.path)},\"content\":#{quoted(skill.content)}}"
+end
+
+def encode_mcp_server(server: Types.McpServerInfo) -> String
+  status = "{\"status\":#{quoted(server.status)}#{opt_string_field("error", server.error)}}"
+  "{\"name\":#{quoted(server.name)},\"status\":#{status}}"
+end
+
+## `Job.Shell`, the one background job kind Finn answers.
+def encode_job(job: Types.JobInfo) -> String
+  completed_text = ""
+  case job.completed_ms
+    some(completed) -> completed_text = ",\"completed\":#{completed}"
+    none -> nil
+  end
+
+  time = "{\"started\":#{job.started_ms}#{completed_text}}"
+  base = "{\"kind\":\"shell\",\"id\":#{quoted(job.id)},\"sessionID\":#{quoted(job.session_id)}"
+  base = "#{base},\"status\":#{quoted(job.status)},\"shellID\":#{quoted(job.shell_id)}"
+  "#{base},\"command\":#{quoted(job.command)},\"time\":#{time}}"
+end
+
+## `Shell.Info` of a running background job: no captured file and no pid (Finn keeps neither per job).
+def encode_shell(shell: Types.ShellInfo) -> String
+  base = "{\"id\":#{quoted(shell.id)},\"status\":\"running\",\"command\":#{quoted(shell.command)}"
+  base = "#{base},\"cwd\":#{quoted(shell.cwd)},\"shell\":\"bash\",\"file\":\"\""
+  base = "#{base},\"metadata\":{\"sessionID\":#{quoted(shell.session_id)}},\"time\":{\"started\":#{shell.started_ms}}}"
+  base
+end
+
 private
 
 def opt_string_field(name: String, value: Optional[String]) -> String

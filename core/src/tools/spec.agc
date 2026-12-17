@@ -94,6 +94,9 @@ struct JobListing
   ## Older jobs that still need to be counted and reachable for a kill.
   older_running: List[JobInfo]
   total: Int
+  ## Every job of the session, oldest first, beyond the recent window above: for a reader that enumerates
+  ## (a compat listener), not for the model's list. Empty from a port that does not fill it.
+  all: List[JobInfo] = []
 end
 
 ## The background jobs of the server, by the session each belongs to: start one, list a session's, read a job's
