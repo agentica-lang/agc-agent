@@ -81,6 +81,13 @@ struct Activity
   busy: Int
 end
 
+## The approvals that wait in a loaded session of its own, a child's included, with the session's folder.
+struct Waiting
+  session: String
+  folder: String
+  requests: List[Protocol.ApprovalRequested]
+end
+
 ## The folder of the session files.
 def folder(options: Config.Options) -> String = "#{options.data_dir}/#{SESSIONS_DIR}"
 
@@ -418,6 +425,26 @@ def created_ms(sessions: Sessions, id: String) -> Int
 
     error(_) -> 0
   end
+end
+
+## The approvals that wait now, by session of its own: an approval can only wait in a loaded session, so none is
+## loaded for it.
+def waiting(sessions: Sessions) -> Result[List[Waiting]]
+  found: List[Waiting] = []
+  for entry in try entries(sessions)
+    next if entry.header.parent.some? or entry.session.none?
+
+    case snapshot(sessions, entry.summary.id)
+      ok(seen) if not seen.pending_approvals.empty? ->
+        found = found.push(
+          Waiting(session: entry.summary.id, folder: entry.summary.cwd, requests: seen.pending_approvals),
+        )
+
+      _ -> nil
+    end
+  end
+
+  ok(found)
 end
 
 ## The pending approvals of the loaded children of `id`, each stamped with its owner, so a client that attaches

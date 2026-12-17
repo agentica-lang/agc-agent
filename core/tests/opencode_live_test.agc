@@ -919,6 +919,49 @@ def test_the_app_refuses_or_approves_a_call_that_asks() -> Result[Void]
   end
 end
 
+def requests_at(h: H.Harness, location: String) -> Result[List[JSON.Value]]
+  query = ""
+  if not location.empty?
+    query = "?location[directory]=#{location}"
+  end
+
+  listed = try api(h, "GET", "/api/permission/request#{query}", "")
+  try Test.eq(listed.status, 200)
+  ok(Model.items_of(field(try JSON.parse(try String.from_bytes(listed.body)), "data")))
+end
+
+# The app's list of the requests that wait is the location's: the call that asks is there with its session and id, not
+# in another location, and gone once answered; it needs the password, and `/api/form` is the empty list of Finn, which
+# has no forms.
+def test_the_requests_that_wait_are_listed_by_location() -> Result[Void]
+  H.using(asking(["bash_rm.sse", "text.sse"])) do |h|
+    _ = try made(h, "ses_live1")
+    try File.write_text("#{h.work}/open.txt", "gone\n")
+    feed = try opened(h)
+    _ = try prompt(h, "ses_live1", "msg_live1", "Go")
+    asked = try read_until(feed, ["permission.asked"])
+    id = text_of(request_of(asked), "id")
+    here = try requests_at(h, h.work)
+    try Test.eq(here.map { |item| [text_of(item, "id"), text_of(item, "sessionID")] }, [[id, "ses_live1"]])
+    try Test.eq((try requests_at(h, "")).size, 1)
+    try Test.eq((try requests_at(h, "#{h.work}/elsewhere")).size, 0)
+    try Test.eq((try answered(h, "ses_live1", id, "{\"decision\":\"reject\"}")).status, 204)
+    done = try read_until(asked.feed, ENDS)
+    try Test.eq((try requests_at(h, h.work)).size, 0)
+    left(done.feed)
+    forms = try api(h, "GET", "/api/form", "")
+    body = try JSON.parse(try String.from_bytes(forms.body))
+    try Test.eq([forms.status, Model.items_of(field(body, "data")).size], [200, 0])
+    options = HTTP.ClientOptions(timeout_ms: 10_000)
+    for path in ["/api/permission/request", "/api/form"]
+      denied = try Exchange.whole("GET", "#{h.compat_url}#{path}", "".bytes, [], options)
+      try Test.eq("#{path} #{denied.status}", "#{path} 401")
+    end
+
+    ok()
+  end
+end
+
 # `always` is an allow for this session and nothing else: the same file written again does not ask, a call of another
 # tool does; `save` says what it covers, the call itself or, for a command that has one, its prefix.
 def test_always_allows_the_same_call_in_the_session_and_nothing_more() -> Result[Void]
