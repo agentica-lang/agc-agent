@@ -53,7 +53,8 @@ USAGE = <<~TEXT
   reads, a bash command that names .git/ or .finn/, changes under them by a file tool, paths outside the session
   folder (for bash only those that cat, cp, rm and the like name: ls /etc runs) and a bash line that cannot be read;
   the other commands and edits run. "ask bash(*)", "ask write_file", "ask edit_file" and "ask apply_patch" in
-  permission ask for them too, and rules that only allow some commands need "ask bash(*)" before them. The rules {"permission": ["ask bash(*)", "allow bash(git *)", "deny read_file(*.pem)"]} come from
+  permission ask for them too, and rules that only allow some commands need "ask bash(*)" before them. The rules
+  {"permission": ["ask bash(*)", "allow bash(git *)", "deny read_file(*.pem)"]} come from
   FINN_CONFIG, else $XDG_CONFIG_HOME/finn/config.json, else ~/.config/finn/config.json, and from .finn/config.json of
   the session folder: its allow and ask rules (in a trusted folder only) after the defaults that allow bash and the
   file tools, and before the other defaults, Finn's denies of its key files and the user's rules, its deny rules after

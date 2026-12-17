@@ -27,7 +27,8 @@ import WebFetch from "../tools/web_fetch"
 
 ## The defaults before the rules of the config: a `.env` file asks (`.env.example` does not), and so do the folders
 ## outside the session that `Shell.FILES` name, the commands `rm`, `sudo` and `git push`, and a command whose text
-## names `.git/` or `.finn/` (the redirect of a group, `{ echo x; } > .git/f`, is in the text of no command). The files
+## names `.git/` or `.finn/` (the redirect of a group, `{ echo x; } > .git/f`, is in the text of no command). The
+## worktree of a subagent, under `.finn/worktrees/`, is its session folder: its path alone does not ask. The files
 ## of Finn's own folders that hold keys, tokens and the server's address are denied to every tool by `finn_denies` (an
 ## `allow` rule of the config comes after and wins).
 DEFAULTS = [
@@ -35,11 +36,12 @@ DEFAULTS = [
   "ask read_file(*.env.*)",
   "allow read_file(*.env.example)",
   "ask external_directory(*)",
+  "ask bash(*.finn/*)",
+  "allow bash(*.finn/worktrees/*)",
+  "ask bash(*.git/*)",
   "ask bash(rm *)",
   "ask bash(sudo *)",
   "ask bash(git push *)",
-  "ask bash(*.git/*)",
-  "ask bash(*.finn/*)",
 ]
 ## What runs without asking, before even the project's rules, so that its `ask` rules win over it. The `DEFAULTS`
 ## asks, `.git/` and `.finn/` and the paths outside the session folder still ask.
@@ -250,7 +252,8 @@ PATH_TOOLS = READS + WRITES
 # Each path of `apply_patch` decides as the call that does the same would: an updated file as `edit_file`, an added
 # file or the target of a move as `write_file`, each also as `apply_patch`. A deny rule of `edit_file`, `write_file`
 # or `apply_patch` on a path (or of `read_file`, as for `edit_file`) denies the patch. A deleted file, or the old path
-# of a move, asks unless an `apply_patch` rule allows it. The patch runs without asking only when every path is
+# of a move, has only the `apply_patch` rules, which allow it by default. The patch runs without asking only when every
+# path is
 # allowed.
 def patch_verdict(rules: Rules, ctx: Spec.Context, input: JSON.Value) -> Spec.Verdict
   case Patch.touched(ctx, input)
