@@ -28,6 +28,7 @@ NAMES = [
   "turn_finished",
   "usage",
   "error",
+  "compaction_finished",
 ]
 
 ## What a session's translation remembers: the user message that the running turn's idle row hangs on (the last one
@@ -168,6 +169,17 @@ def turn_step(track: Track, seen: Extensions.Seen, oc_id: String) -> Stepped
       replied(track, oc_id, seen.root, resolved.approval_id, resolved.decision)
     Protocol.Event.Error(failure) -> failed(track, oc_id, seen.root, failure)
     Protocol.Event.Usage(usage) -> Stepped(track: counted(track, usage), frames: usage_frames(oc_id, usage))
+    Protocol.Event.CompactionFinished(done) ->
+      Stepped(
+        track: track,
+        frames: [
+          session_frame(
+            "session.compaction.ended",
+            oc_id,
+            ",\"reason\":#{Wire.quoted(done.reason)},\"text\":#{Wire.quoted(done.text)}",
+          ),
+        ],
+      )
     Protocol.Event.TurnFinished(finished) ->
       ended = closed(track, place, some(finished.stop_reason))
       kept = Track()

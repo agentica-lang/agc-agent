@@ -391,6 +391,7 @@ def on_event(app: State.Model, id: Optional[Int], event: Protocol.Event) -> Stat
       steered.with(waiting: steered.waiting.push(waiting))
     Protocol.Event.MessageDelivered(delivered) -> delivered(shown, delivered)
     Protocol.Event.Todos(list) -> State.noted(shown, todos(list.todos))
+    Protocol.Event.CompactionFinished(_) -> State.noted(shown, "history compacted")
     _ -> shown
   end
 end

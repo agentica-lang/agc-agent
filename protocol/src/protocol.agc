@@ -278,6 +278,10 @@ export Events.ShellStarted
 export Events.ShellFinished
 export Events.Todo
 export Events.Todos
+export Events.CompactionFinished
+export Events.COMPACTION_MANUAL
+export Events.COMPACTION_AUTO
+export Events.COMPACTION_REASONS
 export Events.TODO_STATUSES
 export Events.event_kinds
 export Events.event_kind

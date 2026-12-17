@@ -644,7 +644,8 @@ def test_the_session_commands_change_the_session() -> Result[Void]
   compacting = App.update(model.with(prompt: "/compact", cursor: 8), enter())
   try Test.eq(compacting.model.entries.last.text, "compacting the history")
   done = App.update(compacting.model, run(compacting.cmds[0])[0]).model
-  try Test.eq(done.entries.last.text, "compacted")
+  # A fold that happens gets no second note here: its `compaction_finished` event notes it (a fake backend sends none).
+  try Test.eq(done.entries.last.text, "compacting the history")
   down = model.with(backend: backend.with(compact: ->(_id: String) { error("busy", kind: "session.busy") }))
   failing = App.update(down.with(prompt: "/compact", cursor: 8), enter())
   failed = App.update(failing.model, run(failing.cmds[0])[0]).model

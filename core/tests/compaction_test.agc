@@ -1,5 +1,6 @@
 import LLM from "pkg/llm/llm"
 import Protocol from "pkg/protocol/protocol"
+import Logger from "std/logger"
 import Agent from "../src/agent/agent"
 import Compaction from "../src/agent/compaction"
 import Store from "../src/session/store"
@@ -35,6 +36,16 @@ def test_past_the_window_the_history_is_compacted_and_keeps_the_first_task() -> 
     H.close(a)
     try Test.eq(a.seen.map { |s| s.id }, (1..a.seen.size).map { |n| Protocol.format_event_id(n) })
     try Test.eq(H.stop_reason(a), "end_turn")
+    folds = compacted(a.seen)
+    try Test.eq(folds.size, 1)
+    try Test.eq(folds[0].reason, "auto")
+    try Test.eq(folds[0].from, 1)
+    try Test.assert(folds[0].text.include?("The user said hello"), "no summary: #{folds[0].text}")
+    # The fold lands between the call that crossed the limit and the next call's answer, not anywhere else.
+    kinds = a.seen.map { |s| Protocol.event_kind(s.event) }
+    at = kinds.find_index { |kind| kind == Protocol.EventKind.CompactionFinished }.unwrap!
+    try Test.eq(kinds[at - 1], Protocol.EventKind.ToolFinished)
+    try Test.eq(kinds[at + 1], Protocol.EventKind.TextDelta)
     props = try H.next_request(h)
     try Test.eq([props.method, props.path], ["GET", "/props"])
     first = try body(h)
@@ -67,6 +78,57 @@ def test_past_the_window_the_history_is_compacted_and_keeps_the_first_task() -> 
       try Test.eq(prefix(again), prefix(first))
       Test.eq(contents(again).take(3).drop(1), ["Say hello.", summary()])
     end
+  end
+end
+
+# A compact a client sends folds now and tells the subscribers with a `compaction_finished` event (reason
+# `manual`), so a client that only watches the stream sees that the history changed; the event comes right
+# after the last finished turn, before the compact's answer. On a fresh session it folds nothing
+# (`compacted: false`) and emits nothing: the one fold at the end is the only event. Every outcome is also
+# logged, which a temporary handler captures here: nothing, refused (an unknown session), and the fold.
+def test_a_manual_compact_emits_compaction_finished() -> Result[Void]
+  replies = ["text.sse", "text.sse", "summary.sse"]
+  H.using(H.Setup(replies: replies)) do |h|
+    logged: ATS[String, String] = ATS.new()
+    _ = Logger.attach(
+      "compact-log-test",
+      Logger.Level.Info,
+      ->(event: Logger.Event) {
+        if event.message.include?("compact")
+          ATS.put(logged, "all", "#{ATS.get(logged, "all").unwrap_or("")}\n#{event.message}")
+        end
+      },
+    )
+
+    id = try H.new_session(h)
+    a = try H.subscribe(h, id)
+    fresh = try H.post(h, Protocol.compact_path(id), "")
+    try Test.eq((try Protocol.decode_compacted(fresh.text)).compacted, false)
+    gone = try H.post(h, Protocol.compact_path("s999-nope"), "")
+    try Test.eq(gone.status, 404)
+
+    _ = try H.send(h, id, "Say hello.")
+    a = try H.until(a, Protocol.EventKind.TurnFinished)
+    _ = try H.send(h, id, "And again.")
+    a = try H.until(a, Protocol.EventKind.TurnFinished)
+
+    answer = try H.post(h, Protocol.compact_path(id), "")
+    try Test.eq(answer.status, 200)
+    try Test.eq((try Protocol.decode_compacted(answer.text)).compacted, true)
+    a = try H.until(a, Protocol.EventKind.CompactionFinished)
+    H.close(a)
+    _ = Logger.detach("compact-log-test")
+    lines = ATS.get(logged, "all").unwrap_or("")
+    try Test.assert(lines.include?("compact of session #{id}: nothing to fold"), "no nothing line: #{lines}")
+    try Test.assert(lines.include?("compact of session s999-nope refused:"), "no refused line: #{lines}")
+    try Test.assert(lines.include?("session #{id} compacted messages 1 to"), "no fold line: #{lines}")
+    try Test.assert(lines.include?("(manual)"), "no manual line: #{lines}")
+    try Test.eq(Protocol.event_kind(a.seen.last.event), Protocol.EventKind.CompactionFinished)
+    try Test.eq(Protocol.event_kind(a.seen[a.seen.size - 2].event), Protocol.EventKind.TurnFinished)
+    folds = compacted(a.seen)
+    try Test.eq(folds.size, 1)
+    try Test.eq(folds[0].reason, "manual")
+    Test.assert(folds[0].text.include?("The user said hello"), "no summary: #{folds[0].text}")
   end
 end
 
@@ -551,6 +613,18 @@ end
 private
 
 def failures(seen: List[H.Seen]) -> List[String] = errors(seen).map { |f| f.kind }
+
+def compacted(seen: List[H.Seen]) -> List[Protocol.CompactionFinished]
+  found: List[Protocol.CompactionFinished] = []
+  for s in seen
+    case s.event
+      Protocol.Event.CompactionFinished(done) -> found = found.push(done)
+      _ -> nil
+    end
+  end
+
+  found
+end
 
 def errors(seen: List[H.Seen]) -> List[Protocol.Failure]
   found: List[Protocol.Failure] = []

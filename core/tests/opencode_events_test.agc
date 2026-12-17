@@ -537,6 +537,23 @@ def turn_seen(session: String, name: String, data: String) -> Result[Extensions.
   ok(Extensions.Seen(session: session, root: "/work", name: name, data: try JSON.parse(data)))
 end
 
+# A fold finished becomes the app's `session.compaction.ended`, with the session, the reason and the summary
+# text, as OpenCode's event carries them.
+def test_a_compaction_finished_becomes_the_ended_event_of_opencode() -> Result[Void]
+  seen = try turn_seen(
+    "s1-fold",
+    "compaction_finished",
+    "{\"reason\":\"manual\",\"text\":\"Summary so far.\",\"from\":1,\"to\":4}",
+  )
+
+  stepped = Events.step(Events.Track(), seen, "9")
+  try Test.eq(stepped.frames.map { |frame| frame.type }, ["session.compaction.ended"])
+  data = try JSON.parse(stepped.frames[0].data)
+  try Test.eq(text_of(data, "sessionID"), Translate.session_id("s1-fold"))
+  try Test.eq(text_of(data, "reason"), "manual")
+  Test.eq(text_of(data, "text"), "Summary so far.")
+end
+
 # Ends a hub of a test and waits for its task, so no task is left behind.
 def finish(hub: Hub.Hub) -> Result[Void]
   Hub.close(hub)

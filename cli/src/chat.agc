@@ -726,19 +726,28 @@ def changed(chat: Chat, change: Protocol.UpdateSession, done: String) -> Result[
   ok(shown.with(new_model: change.model))
 end
 
-# The summary takes as long as a turn: a task asks for it and puts the outcome on the inbox.
+# The summary takes as long as a turn: a task asks for it and puts the outcome on the inbox. A fold that
+# happens is told by its `compaction_finished` event instead, so the task only notes the outcomes with no event.
 def compact_command(chat: Chat) -> Chat
   server = chat.server
   id = chat.id
   inbox = chat.inbox
-  _ = Task.spawn(-> { _ = inbox.send(Inbox.Input.Note(compacted(server, id)), SEND_MS) })
+  _ = Task.spawn(
+    -> {
+      for text in option_list(compacted(server, id))
+        _ = inbox.send(Inbox.Input.Note(text), SEND_MS)
+      end
+    },
+  )
+
   chat
 end
 
-def compacted(server: Client.Server, id: String) -> String
+def compacted(server: Client.Server, id: String) -> Optional[String]
   case Client.compact(server, id)
-    ok(folded) -> "[#{Client.compacted(folded)}]"
-    error(e) -> "[error] #{e.message}"
+    ok(true) -> none
+    ok(folded) -> some("[#{Client.compacted(folded)}]")
+    error(e) -> some("[error] #{e.message}")
   end
 end
 
