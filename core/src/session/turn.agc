@@ -800,7 +800,7 @@ def end_fold(
     staying = Compaction.staying(done.history, summary)
     extra = on_fold(done.setup).call(done.marks, staying)
     extra = "#{extra}#{Agent.folded_todos(staying, todos_of(done))}"
-    folded = compact(done, summary.with(summary: "#{summary.summary}#{extra}"), "manual")
+    folded = compact(done, summary.with(summary: "#{summary.summary}#{extra}"), Protocol.COMPACTION_MANUAL)
     if folded.broken.some?
       Actor.reply(reply, error("the session file cannot be written", kind: Protocol.KIND_SESSION_STORAGE))
       return folded

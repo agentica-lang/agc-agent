@@ -15,8 +15,10 @@ import Wire from "wire"
 ## The states of an item of the model's todo list.
 TODO_STATUSES = ["pending", "in_progress", "completed"]
 
-## The reasons a fold can have been asked for: a compact a client sent, or a turn past its limit.
-COMPACTION_REASONS = ["manual", "auto"]
+## Who can ask for a fold: `COMPACTION_MANUAL` (a compact a client sent) or `COMPACTION_AUTO` (a turn past its limit).
+COMPACTION_MANUAL = "manual"
+COMPACTION_AUTO = "auto"
+COMPACTION_REASONS = [COMPACTION_MANUAL, COMPACTION_AUTO]
 
 enum EventKind
   TurnStarted
@@ -860,6 +862,8 @@ def decode_compaction_finished(data: String) -> Result[Event]
 
   try Wire.non_negative("from", finished.from)
   try Wire.non_negative("to", finished.to)
+  return error("invalid compaction span", kind: Kinds.KIND_INVALID) if finished.from > finished.to
+
   ok(Event.CompactionFinished(finished))
 end
 

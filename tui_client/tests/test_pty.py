@@ -913,7 +913,8 @@ class PtyTest(unittest.TestCase):
         self.fake.requests.get(timeout=1)
         self.assertEqual(self.fake.requests.get(timeout=5)["model"], "other-model")
         term.type("/compact\r")
-        term.wait_for(" compacted")
+        # The fold's own note, from its event: the command's result no longer repeats it.
+        term.wait_for("history compacted")
         self.fake.requests.get(timeout=1)
         term.type("/new\r")
         rows = term.wait_for("ready")

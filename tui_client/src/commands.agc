@@ -406,7 +406,8 @@ end
 ## The last lines of the server log in the side panel, which follows it.
 def logs_command(app: State.Model, count: Int) -> State.Model = Sides.logs(app, count)
 
-# The summary takes as long as a turn: a command asks for it and gives the outcome as a note.
+# The summary takes as long as a turn: a command asks for it and gives the outcome as a note. A fold that
+# happens is told by its `compaction_finished` event instead, so the note is empty then (and skipped).
 def compact_command(app: State.Model) -> State.Model
   backend = app.backend
   id = app.id
@@ -415,6 +416,7 @@ end
 
 def compacted(backend: Client.Backend, id: String) -> String
   case backend.compact.call(id)
+    ok(true) -> ""
     ok(folded) -> Client.compacted(folded)
     error(e) -> "error: #{e.message}"
   end

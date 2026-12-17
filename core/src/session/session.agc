@@ -572,7 +572,12 @@ end
 ## Folds the history now; a fold that happens logs in the session, this logs the attempts that fold nothing
 ## (the history is short, the session is busy, the summary failed), which would otherwise leave no trace.
 def compact(sessions: Sessions, id: String) -> Result[Bool]
-  result = SessionActor.compact_now(try find(sessions, id))
+  found = find(sessions, id)
+  result = case found
+    ok(address) -> SessionActor.compact_now(address)
+    error(e) -> error(e.message, kind: e.kind, cause: e)
+  end
+
   if result == ok(false)
     Logger.info("compact of session #{id}: nothing to fold")
   end

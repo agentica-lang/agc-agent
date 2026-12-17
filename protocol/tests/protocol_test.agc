@@ -506,6 +506,27 @@ def test_invalid_input_is_a_typed_error() -> Result[Void]
     "protocol.invalid",
   )
 
+  try Test.eq(
+    error_kind(
+      Protocol.decode_event("compaction_finished", "{\"reason\":\"magic\",\"text\":\"x\",\"from\":1,\"to\":2}"),
+    ),
+    "protocol.invalid",
+  )
+
+  try Test.eq(
+    error_kind(
+      Protocol.decode_event("compaction_finished", "{\"reason\":\"manual\",\"text\":\"x\",\"from\":-1,\"to\":2}"),
+    ),
+    "protocol.invalid",
+  )
+
+  try Test.eq(
+    error_kind(
+      Protocol.decode_event("compaction_finished", "{\"reason\":\"manual\",\"text\":\"x\",\"from\":9,\"to\":1}"),
+    ),
+    "protocol.invalid",
+  )
+
   bad_todo = session_json(0, "[]").replace(
     "\"history\"",
     "\"todos\": [{\"content\": \"x\", \"status\": \"done\"}], \"history\"",
