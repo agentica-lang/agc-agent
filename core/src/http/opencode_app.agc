@@ -17,6 +17,7 @@ import Config from "../config/config"
 import Sessions from "../session/session"
 import Auth from "opencode_auth"
 import Catalog from "opencode_catalog"
+import Fs from "opencode_fs"
 import Translate from "opencode_sessions"
 import Types from "opencode_types"
 import Wire from "opencode_wire"
@@ -101,7 +102,7 @@ def stream_headers(conn: Bond.Conn) -> Bond.Conn
 end
 
 ## The phase 2 reads over Finn's sessions: the session list, active, one and its messages (one by id, and the
-## inbox), and the model, provider, agent, location, project and config reads.
+## inbox), the model, provider, agent, location, project and config reads, and the folder reads (`fs/list`, `fs/find`).
 def with_reads(app: Bond.App, sessions: Sessions.Sessions, hub: Optional[Hub.Hub]) -> Bond.App
   app
     |> Bond.get("/api/session", ->(conn) { list_sessions(sessions, conn) })
@@ -122,6 +123,8 @@ def with_reads(app: Bond.App, sessions: Sessions.Sessions, hub: Optional[Hub.Hub
     |> Bond.get("/api/location", ->(conn) { get_location(sessions, conn) })
     |> Bond.get("/api/project", ->(conn) { list_projects(sessions, conn) })
     |> Bond.get("/api/config", ->(conn) { get_config(sessions, conn) })
+    |> Bond.get("/api/fs/list", ->(conn) { list_folder(sessions, conn) })
+    |> Bond.get("/api/fs/find", ->(conn) { find_entries(sessions, conn) })
 end
 
 ## The writes of a chat: create, prompt, interrupt, rename, delete, the agent and model switches, and the calls the
@@ -660,6 +663,32 @@ def list_projects(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.C
 
       ok(json(conn, 200, Wire.encode_project_list(Catalog.projects(directories))))
 
+    error(_) -> ok(unknown_error(conn))
+  end
+end
+
+## `GET /api/fs/list`: the children of `path` (absolute, or from the location; the location by default).
+def list_folder(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.Conn]
+  folder_reply(conn, Fs.list(sessions, directory_or_cwd(conn), query_text(conn, "path")))
+end
+
+## `GET /api/fs/find`: the entries under the location that `query` names, of `type`, at most `limit`.
+def find_entries(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.Conn]
+  query: List[String] = Bond.query_all(conn, "query").unwrap_or([])
+  asked: Optional[String] = none
+  if not query.empty?
+    asked = some(query[0])
+  end
+
+  folder_reply(
+    conn,
+    Fs.find(sessions, directory_or_cwd(conn), asked, query_text(conn, "type"), query_text(conn, "limit")),
+  )
+end
+
+def folder_reply(conn: Bond.Conn, reply: Result[Fs.Reply]) -> Result[Bond.Conn]
+  case reply
+    ok(answer) -> ok(json(conn, answer.status, answer.body))
     error(_) -> ok(unknown_error(conn))
   end
 end

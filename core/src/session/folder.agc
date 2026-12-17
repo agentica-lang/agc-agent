@@ -15,6 +15,8 @@ WALK_MS = 2000
 ## The longest one read of the disk may take.
 STEP_MS = 500
 SKIPPED_DIRS = ["node_modules", "deps", "target", "dist", "build", "__pycache__"]
+## Folders that are not files on a disk: a walk from `/` does not go in.
+SYSTEM_DIRS = ["/proc", "/sys", "/dev"]
 TIMEOUT = "io.timeout"
 COMMAND_MS = 2000
 ## The most lines and bytes of the command's output that are read; the rest is cut.
@@ -23,15 +25,31 @@ MAX_BYTES = 1_048_576
 ## How long the leader of the command's group waits to be killed, longer than any read of the output.
 LEADER_S = 30
 
+## What a walk found under a folder, relative to it: its files and its folders (not the folder itself).
+struct Tree
+  files: List[String]
+  dirs: List[String]
+  truncated: Bool
+end
+
 ## The paths of the files under `root`, relative to it.
 def files(root: String, hidden: Optional[Fn[String, Bool]], walk_ms: Int = WALK_MS) -> Protocol.FileList
+  found = tree(root, hidden, true, walk_ms)
+  Protocol.FileList(files: found.files, truncated: found.truncated)
+end
+
+## The walk of `files`, with the folders it went into. `with_files` false lists no files, so only the folders and the
+## time bound them.
+def tree(root: String, hidden: Optional[Fn[String, Bool]], with_files: Bool, walk_ms: Int = WALK_MS) -> Tree
   deadline = Time.monotonic_ms + walk_ms
   found: List[String] = []
   dirs = [""]
   at = 0
   cut = false
   while at < dirs.size
-    return Protocol.FileList(files: found, truncated: true) if found.size >= MAX_FILES or Time.monotonic_ms >= deadline
+    if found.size >= MAX_FILES or Time.monotonic_ms >= deadline
+      return Tree(files: found, dirs: dirs.drop(1), truncated: true)
+    end
 
     dir = dirs[at]
     at += 1
@@ -43,25 +61,25 @@ def files(root: String, hidden: Optional[Fn[String, Bool]], walk_ms: Int = WALK_
 
     for name in names
       if found.size >= MAX_FILES or Time.monotonic_ms >= deadline
-        return Protocol.FileList(files: found, truncated: true)
+        return Tree(files: found, dirs: dirs.drop(1), truncated: true)
       end
 
       next if name.start_with?(".") or SKIPPED_DIRS.include?(name)
 
       path = under(dir, name)
-      next if hides?(hidden, path)
+      next if hides?(hidden, path) or SYSTEM_DIRS.include?(under(root, path))
 
       case File.lstat(under(root, path), STEP_MS)
         ok(info) if info.kind == "directory" and dirs.size < MAX_DIRS -> dirs = dirs.push(path)
         ok(info) if info.kind == "directory" -> cut = true
-        ok(info) if info.kind == "file" -> found = found.push(path)
+        ok(info) if info.kind == "file" and with_files -> found = found.push(path)
         error(e) -> cut = cut or e.kind == TIMEOUT
         _ -> nil
       end
     end
   end
 
-  Protocol.FileList(files: found, truncated: cut)
+  Tree(files: found, dirs: dirs.drop(1), truncated: cut)
 end
 
 ## The files of `command` (a program and its arguments, from the user's config) when it is not empty, else of the walk.
@@ -211,6 +229,7 @@ end
 def under(root: String, path: String) -> String
   return path if root == ""
   return root if path == ""
+  return "#{root}#{path}" if root.end_with?("/")
 
   "#{root}/#{path}"
 end
