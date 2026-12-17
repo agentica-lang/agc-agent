@@ -111,6 +111,8 @@ def with_reads(app: Bond.App, sessions: Sessions.Sessions, hub: Optional[Hub.Hub
     |> Bond.get("/api/session/:sessionID/message/:messageID", ->(conn) { get_message(sessions, hub, conn) })
     |> Bond.get("/api/session/:sessionID/inbox", ->(conn) { list_inbox(sessions, hub, conn) })
     |> Bond.get("/api/session/:sessionID/permission", ->(conn) { list_permissions(sessions, conn) })
+    |> Bond.get("/api/permission/request", ->(conn) { list_permission_requests(sessions, conn) })
+    |> Bond.get("/api/form", ->(conn) { list_forms(conn) })
     |> Bond.get("/api/model", ->(conn) { list_models(sessions, conn) })
     |> Bond.get("/api/model/default", ->(conn) { default_model(sessions, conn) })
     |> Bond.get("/api/provider", ->(conn) { list_providers(sessions, conn) })
@@ -388,6 +390,26 @@ def list_permissions(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bon
 
     error(e) -> ok(session_error(conn, oc_id, e))
   end
+end
+
+## The approvals that wait in the sessions of the location, as the app's list of the location.
+def list_permission_requests(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.Conn]
+  case Sessions.waiting(sessions)
+    ok(found) ->
+      here = found.select { |one| in_named_location(conn, one.folder) }
+      items = here.flat_map do |one|
+        one.requests.map { |request| Permission.encode_request(Translate.session_id(one.session), request) }
+      end
+
+      ok(json(conn, 200, Wire.encode_location_response(directory_or_cwd(conn), "[#{items.join(",")}]")))
+
+    error(_) -> ok(unknown_error(conn))
+  end
+end
+
+## Finn has no forms.
+def list_forms(conn: Bond.Conn) -> Result[Bond.Conn]
+  ok(json(conn, 200, Wire.encode_location_response(directory_or_cwd(conn), "[]")))
 end
 
 ## The app's answer to a request: `204`; `404` for a request that does not wait in this session (or no longer).
