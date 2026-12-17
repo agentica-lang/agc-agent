@@ -204,6 +204,22 @@ def parse(text: String) -> Result[Frontmatter]
   ok(Frontmatter(fields: fields, body: body))
 end
 
+## The SKILL.md body of a skill, for a listing built outside this module (empty for the built-in skill, whose
+## body is made from its pages, and when its file cannot be read as discovery read it).
+def body_of(skill: Skill) -> String
+  return "" if skill.location.empty?
+
+  case read(skill.location)
+    ok(text) ->
+      case parse(text)
+        ok(front) -> front.body
+        error(_) -> ""
+      end
+
+    error(_) -> ""
+  end
+end
+
 private
 
 struct ActivateArgs

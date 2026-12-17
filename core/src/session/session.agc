@@ -88,6 +88,39 @@ struct Waiting
   requests: List[Protocol.ApprovalRequested]
 end
 
+## One skill discovered in a folder, as a compat listener reads it without importing `ext`: its name, description,
+## the path of its SKILL.md (the built-in skill's folder, which has no file), its body (empty for the built-in
+## one, whose body Finn makes from its pages) and whether the model may load it.
+struct SkillListing
+  name: String
+  description: String
+  path: String
+  content: String
+  autoinvoke: Bool
+end
+
+## What the branch records say of its compactions: how many there were, and how many of the first user turns
+## a reader that only wants the context after the last one leaves out (the turn that was running then counts
+## as kept, with the messages after the fold).
+struct ContextFacts
+  count: Int
+  drop_turns: Int = 0
+end
+
+## One background job with the session it belongs to and that session's folder, with the times the jobs port
+## keeps (`ended_ms` when it ended, `lost_ms` when a restart found it running).
+struct JobEntry
+  session: String
+  folder: String
+  id: String
+  command: String
+  state: String
+  status: String
+  started_ms: Int
+  ended_ms: Optional[Int] = none
+  lost_ms: Optional[Int] = none
+end
+
 ## The folder of the session files.
 def folder(options: Config.Options) -> String = "#{options.data_dir}/#{SESSIONS_DIR}"
 
@@ -265,6 +298,27 @@ def commands(sessions: Sessions, id: String) -> Result[Protocol.CommandList]
   }
 
   ok(Protocol.CommandList(commands: (listed + broken).sort_by { |c| c.name }))
+end
+
+## The skills discovered in `root`, with the same place a session there declares (its home, its trust and its
+## configured skill paths), as listings for a compat listener: the bodies are the SKILL.md bodies, read now.
+def skills_of(sessions: Sessions, root: String) -> List[SkillListing]
+  place = place_of(Config.now(sessions.options), root)
+  found = Skills.discover(place.root, place.home, place.trusted, place.docs, place.skill_user, place.skill_project)
+  found.skills.map do |skill|
+    path = skill.location
+    if path.empty?
+      path = skill.dir
+    end
+
+    SkillListing(
+      name: skill.name,
+      description: skill.description,
+      path: path,
+      content: Skills.body_of(skill),
+      autoinvoke: skill.for_model,
+    )
+  end
 end
 
 ## The profiles a session may take: the built-in ones, the user's and a trusted project's, and those that do not load.
@@ -527,6 +581,65 @@ def list_jobs(sessions: Sessions, id: String) -> Result[Protocol.JobList]
   ok(Protocol.JobList(jobs: jobs, total: listed.total))
 end
 
+## The background jobs of one session (`id` as Finn knows it) or of every session in the registry (none), with
+## their times, for a compat listener. With `descendants`, the children of that session and theirs are included
+## too. A session the registry does not know is the not-found error of `folder_of`.
+def session_jobs(sessions: Sessions, id: Optional[String], descendants: Bool) -> Result[List[JobEntry]]
+  all = try entries(sessions)
+  targets: List[Entry] = []
+  for given in option_list(id)
+    found = all.select { |entry| entry.summary.id == given }
+    return error("no session #{given}", kind: Protocol.KIND_SESSION_NOT_FOUND) if found.empty?
+
+    targets = found
+    if descendants
+      seen = [given]
+      frontier = [given]
+      while not frontier.empty?
+        next_frontier: List[String] = []
+        for parent in frontier
+          for child in children(all, parent)
+            if not seen.include?(child.summary.id)
+              seen = seen.push(child.summary.id)
+              next_frontier = next_frontier.push(child.summary.id)
+              targets = targets.push(child)
+            end
+          end
+        end
+
+        frontier = next_frontier
+      end
+    end
+  end
+
+  if id.none?
+    targets = all
+  end
+
+  out: List[JobEntry] = []
+  for entry in targets
+    port = try jobs_of(sessions, entry.summary.id)
+    listed = try port.list.call(entry.summary.id)
+    for job in listed.older_running + listed.infos
+      out = out.push(
+        JobEntry(
+          session: entry.summary.id,
+          folder: entry.summary.cwd,
+          id: job.id,
+          command: job.command,
+          state: job.state,
+          status: job.status,
+          started_ms: job.started_ms,
+          ended_ms: job.ended_ms,
+          lost_ms: job.lost_ms,
+        ),
+      )
+    end
+  end
+
+  ok(out)
+end
+
 def job_output(sessions: Sessions, id: String, job: String) -> Result[Protocol.JobText]
   port = try jobs_of(sessions, id)
   ok(Protocol.JobText(text: without_footer(try port.output.call(id, job, none))))
@@ -717,6 +830,35 @@ def tree(sessions: Sessions, id: String) -> Result[Protocol.SessionTree] = Sessi
 
 def exported(sessions: Sessions, id: String) -> Result[Protocol.SessionExport]
   SessionActor.exported(try find(sessions, id))
+end
+
+## The compaction facts of the branch `id` is on, from its records: the display history a snapshot shows is
+## never folded (only the history the model reads is), so the records are where a compaction is still visible.
+def context_facts(sessions: Sessions, id: String) -> Result[ContextFacts]
+  entries = (try exported(sessions, id)).entries
+  count = 0
+  last_at = -1
+  position = 0
+  for entry in entries
+    if entry.kind == "compaction"
+      count = count + 1
+      last_at = position
+    end
+
+    position = position + 1
+  end
+
+  drop_turns = 0
+  if last_at >= 0 and last_at + 1 < entries.size
+    users_before = entries.take(last_at).count { |entry| entry.kind == "user" }
+    if entries[last_at + 1].kind == "user"
+      drop_turns = users_before
+    elsif users_before > 0
+      drop_turns = users_before - 1
+    end
+  end
+
+  ok(ContextFacts(count: count, drop_turns: drop_turns))
 end
 
 def branch(sessions: Sessions, id: String, entry: Int) -> Result[Protocol.Branched]

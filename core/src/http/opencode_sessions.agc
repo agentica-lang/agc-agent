@@ -585,6 +585,47 @@ def tokens_of(snapshot: Protocol.Session) -> List[Int]
   end
 end
 
+## The groups from the `drop_turns`-th user turn on: what a compaction left of the display history, at turn
+## granularity (the fold itself only rewrites the history the model reads, never this one). With none to
+## drop, all of them.
+def context_groups(groups: List[MessageGroup], drop_turns: Int) -> List[MessageGroup]
+  out: List[MessageGroup] = []
+  seen = 0
+  for group in groups
+    if group.kind == "user"
+      seen = seen + 1
+    end
+
+    if seen > drop_turns
+      out = out.push(group)
+    end
+  end
+
+  out
+end
+
+## Estimated tokens of a text: its characters over four, rounded. An estimate is all a text-only read has where
+## the provider measured no prompt; the routes that use it say `estimated` where the schema lets them.
+def estimated_tokens(text: String) -> Int = (text.length + 2) / 4
+
+## The job status the app expects of a Finn job: `state` is `running`, `exited` or `lost`, and `status` is its
+## exit line (`exit N`, `killed`, a timeout, or the lost line), so a clean exit completed, a killed or timed
+## out job was cancelled, and any other end is an error.
+def job_status(state: String, status: String) -> String
+  return "running" if state == "running"
+  return "error" if state == "lost"
+  return "cancelled" if status == "killed" or status.start_with?("timed out")
+
+  if status.start_with?("exit ")
+    case status.slice(5, status.length - 5).strip.to_i
+      ok(code) if code == 0 -> return "completed"
+      _ -> return "error"
+    end
+  end
+
+  "error"
+end
+
 def first_user_text(history: List[Protocol.Message]) -> String
   for item in history
     return item.text if item.role == Protocol.Role.User

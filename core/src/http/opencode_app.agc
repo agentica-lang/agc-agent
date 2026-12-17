@@ -27,6 +27,8 @@ CHALLENGE = "Basic realm=\"Secure Area\""
 UNAUTHORIZED_MESSAGE = "Authentication required"
 ## How long a read of a running turn waits for the frames of its view to reach the sockets (see `Hub.flushed`).
 FLUSH_MS = 50
+JOB_KINDS = ["shell", "subagent", "image", "video", "codemode"]
+JOB_STATUSES = ["running", "completed", "error", "cancelled"]
 MESSAGE_TYPES = [
   "agent-switched",
   "model-switched",
@@ -125,6 +127,17 @@ def with_reads(app: Bond.App, sessions: Sessions.Sessions, hub: Optional[Hub.Hub
     |> Bond.get("/api/config", ->(conn) { get_config(sessions, conn) })
     |> Bond.get("/api/fs/list", ->(conn) { list_folder(sessions, conn) })
     |> Bond.get("/api/fs/find", ->(conn) { find_entries(sessions, conn) })
+    |> Bond.get("/api/session/:sessionID/context", ->(conn) { session_context(sessions, hub, conn) })
+    |> Bond.get("/api/session/:sessionID/form", ->(conn) { session_forms(sessions, conn) })
+    |> Bond.get("/api/command", ->(conn) { list_commands(conn) })
+    |> Bond.get("/api/skill", ->(conn) { list_skills(sessions, conn) })
+    |> Bond.get("/api/mcp", ->(conn) { list_mcp(sessions, conn) })
+    |> Bond.get("/api/experimental/usage/limits", ->(conn) { usage_limits(conn) })
+    |> Bond.get("/api/experimental/session/:sessionID/context/usage", ->(conn) { context_usage(sessions, hub, conn) })
+    |> Bond.get("/api/experimental/session/:sessionID/context/raw", ->(conn) { context_raw(sessions, hub, conn) })
+    |> Bond.get("/api/experimental/push", ->(conn) { push_info(conn) })
+    |> Bond.get("/api/experimental/job", ->(conn) { job_list(sessions, conn) })
+    |> Bond.get("/api/shell", ->(conn) { shell_list(sessions, conn) })
 end
 
 ## The writes of a chat: create, prompt, interrupt, rename, delete, the agent and model switches, and the calls the
@@ -143,6 +156,7 @@ def with_writes(app: Bond.App, sessions: Sessions.Sessions, claims: ATS[String, 
     |> Bond.post("#{one}/view", ->(conn) { settle_session(sessions, conn) })
     |> Bond.post("#{one}/background", ->(conn) { settle_session(sessions, conn) })
     |> Bond.delete("#{one}/inbox/:inboxID", ->(conn) { settle_session(sessions, conn) })
+    |> Bond.post("/api/rpc/:rpcID/:method", ->(conn) { rpc_call(conn) })
 end
 
 def info(conn: Bond.Conn, tmp: String) -> Bond.Conn
@@ -421,6 +435,382 @@ end
 ## Finn has no forms.
 def list_forms(conn: Bond.Conn) -> Result[Bond.Conn]
   ok(json(conn, 200, Wire.encode_location_response(directory_or_cwd(conn), "[]")))
+end
+
+## A session's forms: the same empty list, in the session shape (`{data}` with no location wrapper), once the
+## session is known to exist.
+def session_forms(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.Conn]
+  oc_id = try Bond.param(conn, "sessionID")
+  case Sessions.snapshot(sessions, Translate.finn_session_id(oc_id))
+    ok(snapshot) ->
+      return ok(session_not_found(conn, oc_id)) if not in_named_location(conn, snapshot.cwd)
+
+      ok(json(conn, 200, "{\"data\":[]}"))
+
+    error(e) -> ok(session_error(conn, oc_id, e))
+  end
+end
+
+## The compaction facts of a session, from its records: the display history is never folded, so a snapshot
+## alone cannot say whether one happened. When the records cannot be read, none (the whole history).
+def facts_of(sessions: Sessions.Sessions, snapshot: Protocol.Session) -> Sessions.ContextFacts
+  case Sessions.context_facts(sessions, snapshot.id)
+    ok(facts) -> facts
+    error(_) -> Sessions.ContextFacts(count: 0)
+  end
+end
+
+## The public groups from the last compaction on, at turn granularity, live turn included.
+def context_groups_of(
+  sessions: Sessions.Sessions,
+  hub: Optional[Hub.Hub],
+  snapshot: Protocol.Session,
+) -> List[Translate.MessageGroup]
+  Translate.context_groups(groups_with_turn(sessions, hub, snapshot), facts_of(sessions, snapshot).drop_turns)
+end
+
+## The messages the model would read next: the public messages after the last compaction (the whole
+## history when there is none), encoded as `list_messages` encodes them, with no paging.
+def session_context(sessions: Sessions.Sessions, hub: Optional[Hub.Hub], conn: Bond.Conn) -> Result[Bond.Conn]
+  oc_id = try Bond.param(conn, "sessionID")
+  case Sessions.snapshot(sessions, Translate.finn_session_id(oc_id))
+    ok(snapshot) ->
+      return ok(session_not_found(conn, oc_id)) if not in_named_location(conn, snapshot.cwd)
+
+      groups = context_groups_of(sessions, hub, snapshot)
+      encoded = encoded_groups(sessions, snapshot, groups)
+      ok(json(conn, 200, "{\"data\":[#{encoded.join(",")}]}"))
+
+    error(e) -> ok(session_error(conn, oc_id, e))
+  end
+end
+
+## `GET /api/experimental/session/:sessionID/context/usage`: what Finn can say of the context without inventing
+## tokens. The total and the window's measured are the last model call's prompt when Finn measured one, else
+## the estimated tokens of the context messages (characters over four, rounded); the limit is the catalog
+## context of the session's resolved model (else the measured window, else 0); `lastReasoning` is 0 because
+## Finn keeps no reasoning split to add up (`tokens_of` says the same of a session); the cache session sums
+## mirror the last call's, the only ones `usage` keeps; the prompt parts and buckets are not mounted, so the
+## source is `estimated`; the one step is that last call.
+def context_usage(sessions: Sessions.Sessions, hub: Optional[Hub.Hub], conn: Bond.Conn) -> Result[Bond.Conn]
+  oc_id = try Bond.param(conn, "sessionID")
+  case Sessions.snapshot(sessions, Translate.finn_session_id(oc_id))
+    ok(snapshot) ->
+      return ok(session_not_found(conn, oc_id)) if not in_named_location(conn, snapshot.cwd)
+
+      facts = facts_of(sessions, snapshot)
+      groups = Translate.context_groups(groups_with_turn(sessions, hub, snapshot), facts.drop_turns)
+      encoded = encoded_groups(sessions, snapshot, groups)
+      estimated = 0
+      for text in encoded
+        estimated = estimated + Translate.estimated_tokens(text)
+      end
+
+      tokens = Translate.tokens_of(snapshot)
+      total = estimated
+      last_output = 0
+      for usage in option_list(snapshot.usage)
+        total = usage.context
+        last_output = usage.call_output.unwrap_or(0)
+      end
+
+      images = snapshot.history.flat_map { |item| item.images }
+      media_bytes = 0
+      for image in images
+        media_bytes = media_bytes + image.size
+      end
+
+      info = Types.ContextUsageInfo(
+        session_id: Translate.session_id(snapshot.id),
+        through_seq: snapshot.history.size,
+        compacted: facts.count > 0,
+        compaction_count: facts.count,
+        estimated_total: total,
+        window_measured: total,
+        window_limit: window_limit(sessions, snapshot),
+        window_last_output: last_output,
+        window_model_id: resolved_model_id(sessions, snapshot.model, snapshot.provider, snapshot.api),
+        window_provider_id: Translate.provider_of(snapshot.provider, snapshot.api),
+        cache_last_input: tokens[0],
+        cache_last_read: tokens[3],
+        cache_last_write: tokens[4],
+        cache_session_input: tokens[0],
+        cache_session_read: tokens[3],
+        cache_session_write: tokens[4],
+        media_count: images.size,
+        media_bytes: media_bytes,
+        steps: steps_of(snapshot, groups),
+      )
+
+      ok(json(conn, 200, "{\"data\":#{Wire.encode_context_usage(info)}}"))
+
+    error(e) -> ok(session_error(conn, oc_id, e))
+  end
+end
+
+## The catalog context of the session's resolved model, else the measured window of its last call, else 0.
+def window_limit(sessions: Sessions.Sessions, snapshot: Protocol.Session) -> Int
+  provider = Translate.provider_of(snapshot.provider, snapshot.api)
+  for named in option_list(resolved_model_id(sessions, snapshot.model, snapshot.provider, snapshot.api))
+    for model in option_list(Catalog.model_named(Sessions.providers(sessions), provider, named))
+      return model.context
+    end
+  end
+
+  for usage in option_list(snapshot.usage)
+    return usage.window.unwrap_or(0)
+  end
+
+  0
+end
+
+## The one step Finn answers: the last model call of `snapshot.usage`, named by the last assistant message of
+## the context. Finn keeps no per-message usage, so there is no series to build.
+def steps_of(snapshot: Protocol.Session, groups: List[Translate.MessageGroup]) -> List[Types.ContextStep]
+  last: Optional[Translate.MessageGroup] = none
+  for group in groups
+    if group.kind == "assistant"
+      last = some(group)
+    end
+  end
+
+  steps: List[Types.ContextStep] = []
+  for usage in option_list(snapshot.usage)
+    for named in option_list(last)
+      steps = steps.push(
+        Types.ContextStep(
+          seq: snapshot.history.size - 1,
+          message_id: Translate.id_of(named, snapshot.id),
+          prompt: usage.context,
+          input: usage.input,
+          output: usage.call_output.unwrap_or(usage.output),
+          reasoning: usage.call_reasoning.unwrap_or(0),
+          cache_read: usage.cache_read,
+          cache_write: usage.cache_write,
+          delta: usage.context,
+          label: "last model call",
+        ),
+      )
+    end
+  end
+
+  steps
+end
+
+## `GET /api/experimental/session/:sessionID/context/raw`: the context messages in wire order, one part each,
+## with estimated tokens (characters over four, rounded; offsets are their running sum). The idle rows that
+## close turns are not prompt messages and are left out; each part is titled by the id the app knows it by.
+def context_raw(sessions: Sessions.Sessions, hub: Optional[Hub.Hub], conn: Bond.Conn) -> Result[Bond.Conn]
+  oc_id = try Bond.param(conn, "sessionID")
+  case Sessions.snapshot(sessions, Translate.finn_session_id(oc_id))
+    ok(snapshot) ->
+      return ok(session_not_found(conn, oc_id)) if not in_named_location(conn, snapshot.cwd)
+
+      groups = context_groups_of(sessions, hub, snapshot)
+      encoded = encoded_groups(sessions, snapshot, groups)
+      parts: List[Types.RawPart] = []
+      offset = 0
+      position = 0
+      for group in groups
+        wire = encoded[position]
+        position = position + 1
+        next if group.kind == "idle"
+
+        role = "assistant"
+        if group.kind == "user"
+          role = "user"
+        end
+
+        tokens = Translate.estimated_tokens(wire)
+        parts = parts.push(
+          Types.RawPart(
+            index: parts.size,
+            wire: wire,
+            role: role,
+            title: Translate.id_of(group, snapshot.id),
+            chars: wire.length,
+            tokens: tokens,
+            offset_tokens: offset,
+          ),
+        )
+
+        offset = offset + tokens
+      end
+
+      info = Types.RawInfo(
+        session_id: Translate.session_id(snapshot.id),
+        through_seq: snapshot.history.size,
+        measured_prompt: offset,
+        parts: parts,
+        model_id: resolved_model_id(sessions, snapshot.model, snapshot.provider, snapshot.api),
+        provider_id: Translate.provider_of(snapshot.provider, snapshot.api),
+      )
+
+      ok(json(conn, 200, "{\"data\":#{Wire.encode_raw_info(info)}}"))
+
+    error(e) -> ok(session_error(conn, oc_id, e))
+  end
+end
+
+## Finn registers no composer commands on the server: the command list is empty.
+def list_commands(conn: Bond.Conn) -> Result[Bond.Conn]
+  ok(json(conn, 200, Wire.encode_location_response(directory_or_cwd(conn), "[]")))
+end
+
+## There is no login in an OpenCode Console: the usage limits are null, as the schema answers when signed out.
+def usage_limits(conn: Bond.Conn) -> Result[Bond.Conn]
+  ok(json(conn, 200, Wire.encode_location_response(directory_or_cwd(conn), "null")))
+end
+
+## The skills discovered in the location, through `Sessions` (which owns `ext`; `http` does not import it):
+## a skill's id and name are its Finn name.
+def list_skills(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.Conn]
+  directory = directory_or_cwd(conn)
+  items = Sessions.skills_of(sessions, directory).map do |skill|
+    Wire.encode_skill(
+      Types.SkillInfo(
+        id: skill.name,
+        name: skill.name,
+        path: skill.path,
+        content: skill.content,
+        description: some(skill.description),
+        autoinvoke: some(skill.autoinvoke),
+      ),
+    )
+  end
+
+  ok(json(conn, 200, Wire.encode_location_response(directory, "[#{items.join(",")}]")))
+end
+
+## The MCP servers of the location, through `Sessions.mcp`: their names and states, as the app reads them.
+def list_mcp(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.Conn]
+  directory = directory_or_cwd(conn)
+  case Sessions.mcp(sessions, directory)
+    ok(status) ->
+      items = status.servers.map { |server| Wire.encode_mcp_server(mcp_server_of(server)) }
+      ok(json(conn, 200, Wire.encode_location_response(directory, "[#{items.join(",")}]")))
+
+    error(_) -> ok(unknown_error(conn))
+  end
+end
+
+## A Finn MCP state as the app reads it: `connecting` has not connected yet, so it is `pending`; a failed
+## server carries the error Finn knows.
+def mcp_server_of(server: Protocol.McpServer) -> Types.McpServerInfo
+  case server.state
+    "connected" -> Types.McpServerInfo(name: server.name, status: "connected")
+    "failed" -> Types.McpServerInfo(name: server.name, status: "failed", error: some(server.error))
+    _ -> Types.McpServerInfo(name: server.name, status: "pending")
+  end
+end
+
+## No phone is registered with Finn and push delivery is not served: no device is listed and nothing is paused.
+## Registering a device (and delivering) stays with the later work; faking a registration would lose its notices.
+def push_info(conn: Bond.Conn) -> Result[Bond.Conn]
+  ok(json(conn, 200, "{\"data\":{\"settings\":{\"paused\":false},\"devices\":[],\"sessions\":{}}}"))
+end
+
+## The plugin RPC the app calls for a session goal. Finn has no goals and no plugin RPC registry: `get` answers
+## the explicit absence (null) instead of a 404 the app keeps retrying, and any other rpcID or method is an
+## `RpcError` (404 here, so the app stops asking for what will never be there).
+def rpc_call(conn: Bond.Conn) -> Result[Bond.Conn]
+  rpc_id = try Bond.param(conn, "rpcID")
+  method = try Bond.param(conn, "method")
+  if rpc_id == "opencode.goal"
+    return ok(json(conn, 200, "{\"output\":null}")) if method == "get"
+
+    message = "Unknown RPC method: #{rpc_id}.#{method}"
+    return ok(json(conn, 404, Wire.encode_rpc_error("rpc.method_not_found", message)))
+  end
+
+  ok(json(conn, 404, Wire.encode_rpc_error("rpc.unavailable", "RPC is unavailable: #{rpc_id}")))
+end
+
+## The background jobs, as `Job.Shell` (the only kind Finn has): filtered by session, kind and status as the
+## protocol names them, with `descendants=true` also taking the jobs of a session's child sessions.
+def job_list(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.Conn]
+  kind = query_text(conn, "kind")
+  if not kind.empty? and not JOB_KINDS.include?(kind)
+    return ok(invalid_request(conn, "kind is not a job kind", "kind"))
+  end
+
+  status = query_text(conn, "status")
+  if not status.empty? and not JOB_STATUSES.include?(status)
+    return ok(invalid_request(conn, "status is not a job status", "status"))
+  end
+
+  descendants_text = query_text(conn, "descendants")
+  if not ["", "true", "false"].include?(descendants_text)
+    return ok(invalid_request(conn, "descendants must be true or false", "descendants"))
+  end
+
+  session_text = query_text(conn, "sessionID")
+  target: Optional[String] = none
+  if not session_text.empty?
+    target = some(Translate.finn_session_id(session_text))
+  end
+
+  case Sessions.session_jobs(sessions, target, descendants_text == "true")
+    ok(entries) ->
+      items = entries.select { |entry| job_shown?(entry, kind, status) }.map { |entry| Wire.encode_job(job_of(entry)) }
+      ok(json(conn, 200, "{\"data\":[#{items.join(",")}]}"))
+
+    error(e) ->
+      if session_text.empty?
+        ok(unknown_error(conn))
+      else
+        ok(session_error(conn, session_text, e))
+      end
+  end
+end
+
+def job_shown?(entry: Sessions.JobEntry, kind: String, status: String) -> Bool
+  return false if not kind.empty? and kind != "shell"
+
+  status.empty? or Translate.job_status(entry.state, entry.status) == status
+end
+
+def job_of(entry: Sessions.JobEntry) -> Types.JobInfo
+  completed = entry.ended_ms
+  if completed.none?
+    completed = entry.lost_ms
+  end
+
+  Types.JobInfo(
+    id: entry.id,
+    session_id: Translate.session_id(entry.session),
+    status: Translate.job_status(entry.state, entry.status),
+    shell_id: entry.id,
+    command: entry.command,
+    started_ms: entry.started_ms,
+    completed_ms: completed,
+  )
+end
+
+## The shell commands still running in the location (everywhere when none is named), from the running
+## background jobs of the sessions in it.
+def shell_list(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.Conn]
+  directory = directory_or_cwd(conn)
+  named = directory_of(conn)
+  case Sessions.session_jobs(sessions, none, false)
+    ok(entries) ->
+      items = entries.select { |entry| entry.state == "running" and (named.empty? or entry.folder == named) }
+        .map do |entry|
+          Wire.encode_shell(
+            Types.ShellInfo(
+              id: "sh_#{entry.id}",
+              command: entry.command,
+              cwd: entry.folder,
+              session_id: Translate.session_id(entry.session),
+              started_ms: entry.started_ms,
+            ),
+          )
+        end
+
+      ok(json(conn, 200, Wire.encode_location_response(directory, "[#{items.join(",")}]")))
+
+    error(_) -> ok(unknown_error(conn))
+  end
 end
 
 ## The app's answer to a request: `204`; `404` for a request that does not wait in this session (or no longer).

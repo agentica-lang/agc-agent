@@ -120,3 +120,99 @@ struct MessagesCursor
   start: Int
   kind: String
 end
+
+## One step of `SessionContextUsage.Info`: the last model call Finn measured, when it has one.
+struct ContextStep
+  seq: Int
+  message_id: String
+  prompt: Int
+  input: Int
+  output: Int
+  reasoning: Int
+  cache_read: Int
+  cache_write: Int
+  delta: Int
+  label: String
+end
+
+## `SessionContextUsage.Info` as Finn can answer it: the measured prompt of the last call when there is one,
+## else the estimated total; the prompt parts and the buckets are empty (their source says `estimated`).
+struct ContextUsageInfo
+  session_id: String
+  through_seq: Int
+  compacted: Bool
+  compaction_count: Int
+  estimated_total: Int
+  window_measured: Int
+  window_limit: Int
+  window_last_output: Int
+  window_model_id: Optional[String] = none
+  window_provider_id: String = ""
+  cache_last_input: Int = 0
+  cache_last_read: Int = 0
+  cache_last_write: Int = 0
+  cache_session_input: Int = 0
+  cache_session_read: Int = 0
+  cache_session_write: Int = 0
+  media_count: Int = 0
+  media_bytes: Int = 0
+  steps: List[ContextStep] = []
+end
+
+## One part of `SessionContextUsage.RawInfo`: one public message, its wire and its estimated tokens.
+struct RawPart
+  index: Int
+  wire: String
+  role: String
+  title: String
+  chars: Int
+  tokens: Int
+  offset_tokens: Int
+end
+
+## `SessionContextUsage.RawInfo`: the messages of the context, estimated.
+struct RawInfo
+  session_id: String
+  through_seq: Int
+  measured_prompt: Int
+  parts: List[RawPart]
+  model_id: Optional[String] = none
+  provider_id: String = ""
+end
+
+## One skill of `GET /api/skill` (`Skill.Info`).
+struct SkillInfo
+  id: String
+  name: String
+  path: String
+  content: String
+  description: Optional[String] = none
+  autoinvoke: Optional[Bool] = none
+end
+
+## One MCP server of `GET /api/mcp` (`Mcp.Server`): status is the literal the app expects.
+struct McpServerInfo
+  name: String
+  status: String
+  error: Optional[String] = none
+end
+
+## One background job of `GET /api/experimental/job` (`Job.Shell`): the only kind Finn has.
+struct JobInfo
+  id: String
+  session_id: String
+  status: String
+  shell_id: String
+  command: String
+  started_ms: Int
+  completed_ms: Optional[Int] = none
+end
+
+## One running shell command of `GET /api/shell` (`Shell.Info`): `file` is empty, Finn captures no output file.
+struct ShellInfo
+  id: String
+  command: String
+  cwd: String
+  session_id: String
+  started_ms: Int
+end
