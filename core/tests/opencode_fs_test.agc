@@ -108,6 +108,47 @@ def test_the_list_answers_the_children_of_any_folder() -> Result[Void]
   end
 end
 
+# The location itself is never hidden: a catch-all deny (`.*`, which matches the `.` of the location) still lists
+# the children it does not hide, one by one.
+def test_the_list_lists_the_location_itself_under_a_catch_all_deny() -> Result[Void]
+  H.using(H.Setup(replies: [], compat_password: "secret", deny: ["read_file(.*)"])) do |h|
+    try touch("#{h.work}/visible.txt")
+    try touch("#{h.work}/.dotfile")
+
+    here = try at(h, "list", "")
+    try Test.eq(here.status, 200)
+    try Test.eq(here.text, data(h, [file("visible.txt")]))
+
+    dotted = try at(h, "list", "&path=.")
+    try Test.eq(dotted.status, 200)
+    try Test.eq(dotted.text, here.text)
+    ok()
+  end
+end
+
+# The cap of a list falls after sorting: `Dir.list` answers in sorted (bytewise) order, so a folder named last
+# (`zzz_last_dir`, created last) is past the first 5000 raw names but is the first entry by the answer's order
+# (folders first). Capping the raw names would leave it out; capping the sorted entries keeps it and drops the
+# last files by name.
+def test_the_list_caps_at_5000_after_sorting() -> Result[Void]
+  H.using(H.Setup(replies: [], compat_password: "secret")) do |h|
+    for i in 0..5000
+      try touch("#{h.work}/f#{i}.txt")
+    end
+
+    try Dir.mkdir("#{h.work}/zzz_last_dir")
+
+    listed = try at(h, "list", "")
+    try Test.eq(listed.status, 200)
+    paths = try paths_of(listed)
+    try Test.eq(paths.size, 5000)
+    try Test.eq(paths[0], "zzz_last_dir/")
+    try Test.assert(paths.include?("f0.txt"), "the first file by name is answered: #{paths.take(3)}")
+    try Test.assert(not paths.include?("f999.txt"), "the last file by name is past the cap")
+    ok()
+  end
+end
+
 # `fs/find`, as the picker calls it: a name that starts with the query first, then a path that holds it, then the
 # letters in order; `type` and `limit` apply; the folders of dependencies are not walked; a bad query is a 400.
 def test_the_find_ranks_the_folders_under_the_location() -> Result[Void]
@@ -143,10 +184,12 @@ end
 # inside it come back, neither spelled as itself nor through a link that names it.
 def test_the_list_answers_missing_for_a_folder_a_deny_rule_hides() -> Result[Void]
   H.using(H.Setup(replies: [], compat_password: "secret", deny: ["read_file(secrets)", "read_file(vault)"])) do |h|
-    try Dir.mkdir("#{h.work}/secrets")
-    try Dir.mkdir("#{h.work}/vault")
+    try Dir.mkdir("#{h.work}/secrets/sub")
+    try Dir.mkdir("#{h.work}/vault/sub")
     try touch("#{h.work}/secrets/api_key.txt")
+    try touch("#{h.work}/secrets/sub/api_key.txt")
     try touch("#{h.work}/vault/key.txt")
+    try touch("#{h.work}/vault/sub/key.txt")
     try File.symlink("vault", "#{h.work}/to_vault")
 
     named = try at(h, "list", "&path=secrets")
@@ -161,6 +204,15 @@ def test_the_list_answers_missing_for_a_folder_a_deny_rule_hides() -> Result[Voi
     linked = try at(h, "list", "&path=to_vault")
     try Test.eq(linked.status, 404)
     try Test.assert(not linked.text.include?("key.txt"), "no name inside leaks: #{linked.text}")
+
+    # A rule that names the folder (`secrets`, not `secrets/*`) hides what is under it too, spelled either way.
+    nested = try at(h, "list", "&path=secrets/sub")
+    try Test.eq(nested.status, 404)
+    try Test.assert(not nested.text.include?("api_key"), "no name inside leaks: #{nested.text}")
+
+    nested_linked = try at(h, "list", "&path=to_vault/sub")
+    try Test.eq(nested_linked.status, 404)
+    try Test.assert(not nested_linked.text.include?("key.txt"), "no name inside leaks: #{nested_linked.text}")
 
     here = try at(h, "list", "")
     try Test.assert(not here.text.include?("secrets"), "the hidden folder is not listed: #{here.text}")

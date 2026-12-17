@@ -222,7 +222,13 @@ def protected?(tool: String, target: String) -> Bool
 end
 
 ## Whether a rule of `read_file` denies the path (relative to the session folder): `glob` and `grep` skip it too.
-def read_denied?(rules: Rules, path: String) -> Bool = evaluate(rules, "read_file", path) == some(Spec.Verdict.Deny)
+## With no deny rule for `read_file` at all, no path is denied: the scan (a verdict compare per rule) spares the
+## walk of a folder the full evaluation of every rule against every entry.
+def read_denied?(rules: Rules, path: String) -> Bool
+  return false if not rules.all.any? { |rule| rule.action == Spec.Verdict.Deny and names_tool?(rule, "read_file") }
+
+  evaluate(rules, "read_file", path) == some(Spec.Verdict.Deny)
+end
 
 def combined(verdicts: List[Spec.Verdict]) -> Spec.Verdict
   return Spec.Verdict.Deny if verdicts.include?(Spec.Verdict.Deny)

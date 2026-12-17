@@ -3,7 +3,8 @@
 ## contents of a file. The paths of the answers are relative to the location, so a folder outside it starts with `..`,
 ## and a folder ends with `/`, as OpenCode writes them. What a deny rule of `read_file` hides is hidden here too, by
 ## the path as listed and by its real path: the children of a folder are judged both ways, and the folder asked for
-## itself, hidden either way, is answered as missing. A link is not listed among the children; a link named as the
+## itself, hidden by its spelling, its real path or a folder above it, is answered as missing (the location itself
+## never is). A link is not listed among the children; a link named as the
 ## folder is followed when no deny rule hides it or what is listed through it, and the answers keep the spelling of
 ## the request.
 
@@ -12,7 +13,7 @@ import Wire from "opencode_wire"
 
 ## The most entries one list answers: once sorted (folders first, then by name), the first of a bigger folder.
 MAX_ENTRIES = 5000
-## The longest a list reads the entries of a folder.
+## The longest a list reads the entries of a folder, `Dir.list` included; sorting what was read is not counted.
 LIST_MS = 2000
 ## The longest one read of the disk may take.
 STEP_MS = 500
@@ -42,18 +43,24 @@ def list(sessions: Sessions.Sessions, location: String, requested: String) -> Re
   return ok(missing(requested)) if not listed.ok?
 
   hidden = try Sessions.hiding(sessions, location)
-  return ok(missing(requested)) if hidden.call(directory)
+  # The real path of the folder asked for, once: a child's real path is this joined with its name (the child
+  # passed `lstat` as a file or folder, so its last part is no link), never resolved per child.
+  real_directory = Path.real(directory).unwrap_or(directory)
+  if hidden.call(directory) or (real_directory != directory and hidden.call(real_directory))
+    return ok(missing(requested))
+  end
 
   entries: List[Entry] = []
   for name in listed.unwrap!
     break if Time.monotonic_ms >= deadline
 
     child = joined(directory, name)
+    real_child = joined(real_directory, name)
     case File.lstat(child, STEP_MS)
-      ok(info) if info.kind == "directory" and not hidden.call(child) ->
+      ok(info) if info.kind == "directory" and visible?(hidden, child, real_child) ->
         entries = entries.push(Entry(path: "#{relative(location, child)}/", directory: true))
 
-      ok(info) if info.kind == "file" and not hidden.call(child) ->
+      ok(info) if info.kind == "file" and visible?(hidden, child, real_child) ->
         entries = entries.push(Entry(path: relative(location, child), directory: false))
 
       _ -> nil
@@ -114,6 +121,14 @@ RANK = 100_000
 struct Scored
   entry: Entry
   score: Int
+end
+
+## Whether neither spelling of a child is denied: the path as listed and its real path.
+def visible?(hidden: Fn[String, Bool], child: String, real_child: String) -> Bool
+  return false if hidden.call(child)
+  return true if real_child == child
+
+  not hidden.call(real_child)
 end
 
 def folder?(path: String) -> Bool

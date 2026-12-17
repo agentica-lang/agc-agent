@@ -588,23 +588,52 @@ def files(sessions: Sessions, id: String) -> Result[Protocol.FileList]
 end
 
 ## Whether a path (absolute) that a client lists under the folder `root` is hidden by a deny rule of `read_file`, as
-## `files` hides it for a session there. The rule is asked on the path as spelled and, when the path exists, on its
-## real path too (against the real root): a link does not unhide what it names. Its only caller today is the compat
-## folder list, which also asks about the folder the client named itself.
+## `files` hides it for a session there. The rule is asked on the path as spelled and on its real path too (against
+## the real root), and on every folder above it: a rule that names a folder (`secrets`) hides what is under it, not
+## only the folder. The caller supplies both spellings (the path as listed and its real path, computed once for the
+## folder it lists), so a link does not unhide what it names. Its only caller today is the compat folder list, which
+## also asks about the folder the client named itself; the location itself is never hidden by this check.
 def hiding(sessions: Sessions, root: String) -> Result[Fn[String, Bool]]
   rule = try hidden_rule(sessions, root)
   real_root = Path.real(root).unwrap_or(root)
   ok(->(path: String) { rule.map { |hidden| hidden_at(hidden, root, real_root, path) }.unwrap_or(false) })
 end
 
-## Whether `hidden` denies `path` under `root`, by its spelling or by its real path under the real root.
+## Whether `hidden` denies `path` or a folder above it, under `root` or under the real root. The root itself is
+## never denied here: what is under it is judged child by child.
 def hidden_at(hidden: Fn[String, Bool], root: String, real_root: String, path: String) -> Bool
-  return true if hidden.call(Sandbox.relative(root, path))
+  return false if path == root or path == real_root
+  return true if hidden_under(hidden, Sandbox.relative(root, path))
+  return false if real_root == root
 
-  case Path.real(path)
-    ok(real) -> hidden.call(Sandbox.relative(real_root, real))
-    error(_) -> false
+  hidden_under(hidden, Sandbox.relative(real_root, path))
+end
+
+## Whether `hidden` denies `relative` or any folder above it (each prefix of it, as written). The root (`.`) is not
+## denied: a catch-all rule must not turn the location into a missing folder.
+def hidden_under(hidden: Fn[String, Bool], relative: String) -> Bool
+  return false if relative.empty? or relative == "."
+
+  prefix = ""
+  if relative.start_with?("/")
+    prefix = "/"
   end
+
+  for part in relative.split("/")
+    next if part.empty?
+
+    if prefix.empty?
+      prefix = part
+    elsif prefix == "/"
+      prefix = "/#{part}"
+    else
+      prefix = "#{prefix}/#{part}"
+    end
+
+    return true if hidden.call(prefix)
+  end
+
+  false
 end
 
 ## The folders (and the files, with `with_files`) under `root` that its rules do not hide, read in the caller's task.
