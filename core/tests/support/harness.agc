@@ -111,6 +111,9 @@ struct Setup
   approvals: Bool = true
   deny: List[String] = []
   allow: List[String] = []
+  ## Every command and edit asks, whatever the defaults of the server let run, so that a test has a call to answer
+  ## (`ASK_ALL`, before the `allow` rules); false leaves the defaults.
+  ask_all: Bool = true
   ## When given, the rules and the mode come from this environment as the server reads them (`Config.from_env`), in
   ## place of `approvals` and `deny`.
   approvals_env: Optional[Fn[String, Result[String]]] = none
@@ -336,6 +339,12 @@ def login_setup(setup: Setup, fake: Fake.Fake, base: String) -> Optional[Logins.
   )
 end
 
+def asking(setup: Setup) -> List[String]
+  return [] if not setup.ask_all
+
+  ["ask bash(*)", "ask write_file", "ask edit_file", "ask apply_patch"]
+end
+
 def choice_file(base: String) -> String = "#{base}/state/#{Config.CHOICE_FILE}"
 
 def placed(reply: Fake.Reply, base: String) -> Fake.Reply
@@ -357,7 +366,9 @@ def start(setup: Setup, base: String, fake: Fake.Fake) -> Result[Harness]
   work = "#{base}/work"
   try Dir.mkdir(work)
   user = Permissions.User(
-    rules: try Approval.parse_rules(setup.allow.map { |r| "allow #{r}" } + setup.deny.map { |r| "deny #{r}" }),
+    rules: try Approval.parse_rules(
+      asking(setup) + setup.allow.map { |r| "allow #{r}" } + setup.deny.map { |r| "deny #{r}" },
+    ),
     asking: setup.approvals,
   )
 
