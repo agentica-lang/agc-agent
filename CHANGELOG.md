@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- On the compat listener, the folder picker of the OpenCode app works: `GET /api/fs/list` lists the folders and files of any folder the server can read (names only, links and what a deny rule of `read_file` hides left out, at most 5000 entries) and `GET /api/fs/find` ranks the folders or files under the location by a query, with the bounds of the `@` list of a session; a session can then be started in the folder picked.
 - On the compat listener, the OpenCode app shows why a turn failed when it reads the messages: the assistant message and the idle row of a failed turn carry its `error` (the type and message that the stream tells and the terminal shows, such as a provider's refusal), also after a restart. `GET /v1/sessions/ID` gives the `failure` of such a turn in its `stop` item.
 
 ## [finn-20261217123951] - 2026-12-17

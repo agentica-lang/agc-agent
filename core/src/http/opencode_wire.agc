@@ -131,6 +131,28 @@ def encode_location_response(directory: String, data: String) -> String
   "{\"location\":{\"directory\":#{quoted(directory)}},\"data\":#{data}}"
 end
 
+## One entry of `fs/list` and `fs/find`: a path relative to the location, with a closing `/` for a folder.
+def encode_fs_entry(path: String, directory: Bool) -> String
+  kind = "file"
+  if directory
+    kind = "directory"
+  end
+
+  "{\"path\":#{quoted(path)},\"type\":\"#{kind}\"}"
+end
+
+## `FileNotFoundError`: the folder that a list names is not there (or is not a folder).
+def encode_file_not_found(path: String, message: String) -> String
+  "{\"_tag\":\"FileNotFoundError\",\"path\":#{quoted(path)},\"message\":#{quoted(message)}}"
+end
+
+## `LocationNotFoundError`: the location that a request names is not a folder.
+def encode_location_not_found(directory: String) -> String
+  location = "{\"directory\":#{quoted(directory)}}"
+  message = quoted("Location not found: #{directory}")
+  "{\"_tag\":\"LocationNotFoundError\",\"location\":#{location},\"message\":#{message}}"
+end
+
 def encode_project(project: Types.ProjectInfo) -> String
   time = "{\"created\":#{project.created_ms},\"updated\":#{project.updated_ms}"
   time = "#{time},\"active\":#{project.active_ms}}"

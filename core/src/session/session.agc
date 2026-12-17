@@ -587,6 +587,18 @@ def files(sessions: Sessions, id: String) -> Result[Protocol.FileList]
   ok(Folder.listed(place.root, place.hidden, now.files_command, now.env))
 end
 
+## Whether a path (absolute) that a client lists under the folder `root` is hidden by a deny rule of `read_file`, as
+## `files` hides it for a session there.
+def hiding(sessions: Sessions, root: String) -> Result[Fn[String, Bool]]
+  rule = try hidden_rule(sessions, root)
+  ok(->(path: String) { rule.map { |hidden| hidden.call(Sandbox.relative(root, path)) }.unwrap_or(false) })
+end
+
+## The folders (and the files, with `with_files`) under `root` that its rules do not hide, read in the caller's task.
+def walk(sessions: Sessions, root: String, with_files: Bool) -> Result[Folder.Tree]
+  ok(Folder.tree(root, try hidden_rule(sessions, root), with_files))
+end
+
 def answer(sessions: Sessions, id: String, approval_id: String, decision: Protocol.Decision) -> Result[Void]
   address = try find(sessions, id)
   case SessionActor.answer(address, approval_id, decision)
@@ -1991,6 +2003,12 @@ def option_list[T](value: Optional[T]) -> List[T]
     some(v) -> [v]
     none -> []
   end
+end
+
+# The deny rules of `read_file` for a session in `root`, on paths relative to it.
+def hidden_rule(sessions: Sessions, root: String) -> Result[Optional[Fn[String, Bool]]]
+  found = try approver_of(Config.applied(sessions.options), root)
+  ok(found.map { |approver| approver.hidden })
 end
 
 # The approval of a session in `root`, when the server has one; one that cannot open (a broken project file) is an
