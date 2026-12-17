@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [finn-20261217123951] - 2026-12-17
+
 - On the compat listener, the OpenCode app no longer lists the sessions whose folder was deleted, which it could not open (`GET /api/session` and `GET /api/project`); nothing is deleted, and a session is listed again when its folder is back. `/v1` lists every session as before.
 - On the compat listener, the OpenCode app no longer says it could not load the requests: `GET /api/permission/request` lists the approvals that wait in the sessions of the location (a subagent's under its parent, with the id that answers it), and `GET /api/form` answers an empty list, as Finn has no forms.
 - `finn --help` and `finn serve --help` are short and in sections, within 80 columns; `finn user --help` has its own text. The details that they had are in the guide (`finn docs config`).
