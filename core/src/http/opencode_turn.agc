@@ -366,15 +366,7 @@ def finish_text(open: Open, reason: Optional[Protocol.StopReason]) -> String
 end
 
 def failed_step(place: Place, open: Open, failure: Optional[Protocol.Failure], fallback: String) -> Frame
-  kind = "unknown"
-  message = fallback
-  for found in option_list(failure)
-    kind = found.kind
-    message = found.message
-  end
-
-  problem = "{\"type\":#{Wire.quoted(kind)},\"message\":#{Wire.quoted(message)}}"
-  message_frame(place, open, "session.step.failed", ",\"error\":#{problem}")
+  message_frame(place, open, "session.step.failed", ",\"error\":#{Translate.error_json(failure, fallback)}")
 end
 
 # The last call's input and caches, and what the message's calls said in total (the thinking apart, as OpenCode

@@ -189,6 +189,18 @@ def ids_read(h: H.Harness, sid: String) -> Result[List[String]]
   ok(Model.items_of(try messages(h, sid)).map { |item| text_of(item, "id") })
 end
 
+# The `error` of the first frame of `type`, as text.
+def error_of(events: List[JSON.Value], type: String) -> String
+  frame = events.select { |event| text_of(event, "type") == type }[0]
+  JSON.encode(field(field(frame, "data"), "error"))
+end
+
+# The `error` of the assistant message and of the idle row that a read gives.
+def errors_read(h: H.Harness, sid: String) -> Result[List[String]]
+  items = Model.items_of(try messages(h, sid))
+  ok([items[1], items[2]].map { |item| JSON.encode(field(item, "error")) })
+end
+
 def start_of_turn() -> List[String]
   ["server.connected", "session.inbox.enqueued", "session.execution.started", "session.inbox.delivered"]
 end
@@ -334,9 +346,11 @@ def test_a_stop_mid_tool_ends_the_call_and_keeps_what_came_before_it() -> Result
 end
 
 # A provider that refuses fails the step and the execution with its error; the message exists, empty, as the read gives
-# it (OpenCode's `turn.provider_failure`). The read keeps the failure as the `finish` only, not the error's text.
+# it (OpenCode's `turn.provider_failure`). The read tells the same error as the stream, the message the terminal shows,
+# for the message and the idle row, and it does after a restart (the file has the `error` event).
 def test_a_provider_failure_fails_the_step_and_the_execution() -> Result[Void]
-  H.using(setup_of(["400:bad_request.json"])) do |h|
+  setup = setup_of(["410:model_deprecated.json"])
+  H.using(setup) do |h|
     _ = try made(h, "ses_live1")
     failed = try told(h, "ses_live1", "Go")
     wanted = start_of_turn() + ["session.step.started", "session.step.streamed", "session.step.failed"]
@@ -345,13 +359,14 @@ def test_a_provider_failure_fails_the_step_and_the_execution() -> Result[Void]
     wanted_app = ["user msg_ses_live1 Go", "assistant msg_ses_live1.a error llm.invalid_request []"]
     try Test.eq(Model.shown(app), wanted_app + ["idle msg_ses_live1.idle failed"])
     read = Model.shown(Model.read(try messages(h, "ses_live1")))
-    try Test.eq(
-      read,
-      ["user msg_ses_live1 Go", "assistant msg_ses_live1.a error  []", "idle msg_ses_live1.idle failed"],
-    )
+    try Test.eq(read, wanted_app + ["idle msg_ses_live1.idle failed"])
 
+    step = error_of(failed.events, "session.step.failed")
+    try Test.assert(step.include?("Model old-model has been deprecated. Use new-model instead."), step)
+    try Test.eq(error_of(failed.events, "session.execution.failed"), step)
+    try Test.eq(try errors_read(h, "ses_live1"), [step, step])
     left(failed.feed)
-    ok()
+    H.restarted(h, setup, "") do |r| Test.eq(try errors_read(r, "ses_live1"), [step, step]) end
   end
 end
 
@@ -468,6 +483,8 @@ def test_a_failed_turn_keeps_its_text_in_the_stream_too() -> Result[Void]
     app = after(Model.App(), "msg_ses_live1", "Tell me", failed.events)
     try Test.eq(parts_of(Model.shown(app)[1]), "[text:Hello]")
     try Test.eq(parts_of(Model.shown(Model.read(try messages(h, "ses_live1")))[1]), "[text:Hello]")
+    step = error_of(failed.events, "session.step.failed")
+    try Test.eq(try errors_read(h, "ses_live1"), [step, step])
     left(failed.feed)
     ok()
   end
@@ -547,8 +564,7 @@ def test_messages_queued_into_a_failed_turn_start_one_turn() -> Result[Void]
 
     app = fold(went, queue.events + more.events + first.events + second.events)
     try Test.eq(app.pending, [])
-    stream = Model.shown(app).map { |line| line.replace(" error llm.invalid_request ", " error  ") }
-    try Test.eq(stream, Model.shown(Model.read(try messages(h, "ses_live1"))))
+    try Test.eq(Model.shown(app), Model.shown(Model.read(try messages(h, "ses_live1"))))
     left(second.feed)
     ok()
   end

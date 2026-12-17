@@ -44,6 +44,8 @@ struct MessageGroup
   first_index: Int
   items: List[Protocol.Message]
   finish: Optional[Protocol.StopReason] = none
+  ## The error that a turn that failed met, when its file tells it.
+  failure: Optional[Protocol.Failure] = none
   completed: Bool = true
   ## The id of the user message that begins the group, or that the group answers; none for a message saved before ids.
   anchor: Optional[String] = none
@@ -171,6 +173,7 @@ def groups_of(history: List[Protocol.Message], first_index: Int, running: Bool =
   first_at = 0
   items: List[Protocol.Message] = []
   finish: Optional[Protocol.StopReason] = none
+  failure: Optional[Protocol.Failure] = none
   anchor: Optional[String] = none
   begun = false
   position = 0
@@ -190,9 +193,10 @@ def groups_of(history: List[Protocol.Message], first_index: Int, running: Bool =
 
     if item.role == Protocol.Role.User
       # A message sent into a running turn goes on its execution: only a new turn ends the one before it.
-      groups = List.concat(groups, turn_of(first_at, items, finish, anchor, true, not item.queued))
+      groups = List.concat(groups, turn_of(first_at, items, finish, failure, anchor, true, not item.queued))
       items = []
       finish = none
+      failure = none
       begun = false
       anchor = item.id.map { |own| app_message_id(own) }
       groups = groups.push(MessageGroup(kind: "user", first_index: absolute, items: [item], anchor: anchor))
@@ -203,7 +207,9 @@ def groups_of(history: List[Protocol.Message], first_index: Int, running: Bool =
       end
 
       case item.stop
-        some(finished) -> finish = some(finished.stop_reason)
+        some(finished) ->
+          finish = some(finished.stop_reason)
+          failure = item.failure
         none -> items = items.push(item)
       end
     end
@@ -211,7 +217,7 @@ def groups_of(history: List[Protocol.Message], first_index: Int, running: Bool =
     position = position + 1
   end
 
-  List.concat(groups, turn_of(first_at, items, finish, anchor, not running, not running))
+  List.concat(groups, turn_of(first_at, items, finish, failure, anchor, not running, not running))
 end
 
 def encode_group(
@@ -227,7 +233,9 @@ def encode_group(
     return encode_user(id, Protocol.shown_text(group.items[0].text, group.items[0].images), fallback_ms)
   end
 
-  return encode_idle(id, outcome_of(group.finish), fallback_ms) if group.kind == "idle"
+  if group.kind == "idle"
+    return encode_idle(id, outcome_of(group.finish), fallback_ms, error_field(group.finish, group.failure))
+  end
 
   parts = parts_of(group.items, group.completed, fallback_ms)
   finish = finish_text_of(group)
@@ -238,7 +246,7 @@ def encode_group(
 
   finish_text = ""
   case finish
-    some(text) -> finish_text = ",\"finish\":#{Wire.quoted(text)}#{error_field(group.finish)}"
+    some(text) -> finish_text = ",\"finish\":#{Wire.quoted(text)}#{error_field(group.finish, group.failure)}"
     none -> nil
   end
 
@@ -285,9 +293,9 @@ def encode_user(id: String, text: String, created_ms: Int) -> EncodedMessage
   EncodedMessage(text: "#{body},\"text\":#{Wire.quoted(text)},\"type\":\"user\"}")
 end
 
-def encode_idle(id: String, outcome: String, created_ms: Int) -> EncodedMessage
+def encode_idle(id: String, outcome: String, created_ms: Int, problem: String) -> EncodedMessage
   body = "{\"id\":#{Wire.quoted(id)},\"time\":{\"created\":#{created_ms}},\"type\":\"idle\""
-  EncodedMessage(text: "#{body},\"outcome\":#{Wire.quoted(outcome)}}")
+  EncodedMessage(text: "#{body},\"outcome\":#{Wire.quoted(outcome)}#{problem}}")
 end
 
 ## The content of an assistant message from the items of its turn. A tool call carries the text its round said before
@@ -484,6 +492,7 @@ def turn_of(
   first_at: Int,
   items: List[Protocol.Message],
   finish: Optional[Protocol.StopReason],
+  failure: Optional[Protocol.Failure],
   anchor: Optional[String],
   over: Bool,
   idle: Bool,
@@ -495,13 +504,17 @@ def turn_of(
     first_index: first_at,
     items: items,
     finish: finish,
+    failure: failure,
     completed: over,
     anchor: anchor,
   )
 
   return [assistant] if not (over and idle)
 
-  [assistant, MessageGroup(kind: "idle", first_index: first_at, items: [], finish: finish, anchor: anchor)]
+  [
+    assistant,
+    MessageGroup(kind: "idle", first_index: first_at, items: [], finish: finish, failure: failure, anchor: anchor),
+  ]
 end
 
 ## The `finish` of a message: the turn's stop reason, else for a finished turn how its last item ended a step.
@@ -532,10 +545,21 @@ def trimmed(items: List[Protocol.Message]) -> List[Protocol.Message]
   items.select { |item| not answer?(item) }
 end
 
-## An interrupted step carries the error the real server records for it; Finn's other stops say no more than `finish`.
-def error_field(finish: Optional[Protocol.StopReason]) -> String
+## The error of a turn that failed, as the app is told it live (a failed step and execution) and as it reads it: the
+## type and the message of what the turn met, which the terminal shows too; `fallback` for a turn that met none (a file
+## from before the error was kept).
+def error_json(failure: Optional[Protocol.Failure], fallback: String) -> String
+  kind = failure.map { |found| found.kind }.unwrap_or("unknown")
+  message = failure.map { |found| found.message }.unwrap_or(fallback)
+  "{\"type\":#{Wire.quoted(kind)},\"message\":#{Wire.quoted(message)}}"
+end
+
+## An interrupted step carries the error the real server records for it, a failed one the error that it met; Finn's
+## other stops say no more than `finish`.
+def error_field(finish: Optional[Protocol.StopReason], failure: Optional[Protocol.Failure]) -> String
   case finish
     some(Protocol.StopReason.Cancelled) -> ",\"error\":{\"type\":\"aborted\",\"message\":\"Step interrupted\"}"
+    some(Protocol.StopReason.Other(name)) if name == "error" -> ",\"error\":#{error_json(failure, "the turn failed")}"
     _ -> ""
   end
 end

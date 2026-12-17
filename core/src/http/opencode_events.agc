@@ -427,15 +427,7 @@ def finished_frames(track: Track, oc_id: String, finished: Protocol.TurnFinished
 end
 
 def failed_frame(track: Track, oc_id: String, fallback: String) -> Turn.Frame
-  kind = "unknown"
-  message = fallback
-  for failure in option_list(track.failure)
-    kind = failure.kind
-    message = failure.message
-  end
-
-  problem = "{\"type\":#{Wire.quoted(kind)},\"message\":#{Wire.quoted(message)}}"
-  session_frame("session.execution.failed", oc_id, ",\"error\":#{problem}")
+  session_frame("session.execution.failed", oc_id, ",\"error\":#{Translate.error_json(track.failure, fallback)}")
 end
 
 def option_list[T](value: Optional[T]) -> List[T]

@@ -29,6 +29,7 @@
       {"role": "assistant", "text": "I should write it.", "thinking": true},
       {"role": "assistant", "text": "", "lead": "I will write it.", "tool": {"call_id": "c1", "name": "write_file", "summary": "hello.txt"}, "done": {"call_id": "c1", "ok": true, "summary": "wrote 1 line", "duration_ms": 3, "output": null, "diff": null}},
       {"role": "assistant", "text": "", "stop": "max_tokens", "turn_id": "t1", "max_tokens": 8192},
+      {"role": "assistant", "text": "", "stop": "error", "turn_id": "t2", "failure": {"kind": "llm.invalid_request", "message": "llm: HTTP 410: gone"}},
       {"role": "assistant", "text": "Done."},
       {"role": "user", "text": "And run it.", "id": "msg_2", "queued": true}
     ],

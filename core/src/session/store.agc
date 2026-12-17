@@ -558,8 +558,13 @@ def listing(file: Ref) -> Result[Listing]
 end
 
 ## What the turn shows after `event`: a tool call adds its line, which its end completes (without its output and diff,
-## which a history of many calls cannot carry), and a turn that did not end as asked adds how it ended.
-def shown_after(shown: List[Protocol.Message], event: Protocol.Event) -> List[Protocol.Message]
+## which a history of many calls cannot carry), and a turn that did not end as asked adds how it ended, with the error
+## that `events`, the ones before it, tell of the turn.
+def shown_after(
+  shown: List[Protocol.Message],
+  event: Protocol.Event,
+  events: List[Logged] = [],
+) -> List[Protocol.Message]
   case event
     Protocol.Event.ToolStarted(started) ->
       shown.push(Protocol.Message(role: Protocol.Role.Assistant, text: "", tool: some(started)))
@@ -577,9 +582,30 @@ def shown_after(shown: List[Protocol.Message], event: Protocol.Event) -> List[Pr
       shown
     Protocol.Event.TurnFinished(finished) if finished.stop_reason != Protocol.StopReason.EndTurn ->
       stop = finished.with(history_size: none)
-      shown.push(Protocol.Message(role: Protocol.Role.Assistant, text: "", stop: some(stop)))
+      failure: Optional[Protocol.Failure] = none
+      if finished.stop_reason == Protocol.StopReason.Other("error")
+        failure = turn_failure(events)
+      end
+
+      shown.push(Protocol.Message(role: Protocol.Role.Assistant, text: "", stop: some(stop), failure: failure))
     _ -> shown
   end
+end
+
+## The last error of the turn that the events end in, the one a failed turn ends with; a dropped message is no turn's.
+def turn_failure(events: List[Logged]) -> Optional[Protocol.Failure]
+  at = events.size - 1
+  while at >= 0
+    case events[at].event
+      Protocol.Event.TurnStarted(_) -> return none
+      Protocol.Event.Error(failure) if failure.kind != Protocol.KIND_QUEUE_DROPPED -> return some(failure)
+      _ -> nil
+    end
+
+    at = at - 1
+  end
+
+  none
 end
 
 ## What the turn shows after a round of the model: its thinking goes before the tool calls it made, the last lines,
@@ -1232,7 +1258,7 @@ def added(saved: Saved, json: JSON.Value) -> Result[Saved]
       end
 
       events = saved.events.push(logged)
-      shown = shown_after(saved.shown, event)
+      shown = shown_after(saved.shown, event, saved.events)
       ok(
         saved.with(
           events: events,

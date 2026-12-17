@@ -121,7 +121,7 @@ end
 ## display with what it adds.
 def emit(state: Session.State, given: Protocol.Event) -> Session.State
   id = state.counter + 1
-  display = Store.shown_after(state.display, given)
+  display = Store.shown_after(state.display, given, state.log)
   event = case given
     Protocol.Event.TurnFinished(finished) ->
       Protocol.Event.TurnFinished(finished.with(history_size: finished.history_size.map { |_| display.size }))
