@@ -25,10 +25,27 @@ import Spec from "../tools/spec"
 import Tools from "../tools/tools"
 import WebFetch from "../tools/web_fetch"
 
-## OpenCode's defaults for reads, before the rules of the config: a `.env` file asks, `.env.example` does not. The files
-## of Finn's own folders that hold keys, tokens and the server's address are denied to every tool by `finn_denies`
-## (an `allow` rule of the config comes after and wins).
-DEFAULTS = ["ask read_file(*.env)", "ask read_file(*.env.*)", "allow read_file(*.env.example)"]
+## The defaults before the rules of the config: a `.env` file asks (`.env.example` does not), and so do the folders
+## outside the session that `Shell.FILES` name, the commands `rm`, `sudo` and `git push`, and a command whose text
+## names `.git/` or `.finn/` (the redirect of a group, `{ echo x; } > .git/f`, is in the text of no command). The
+## worktree of a subagent, under `.finn/worktrees/`, is its session folder: its path alone does not ask. The files
+## of Finn's own folders that hold keys, tokens and the server's address are denied to every tool by `finn_denies` (an
+## `allow` rule of the config comes after and wins).
+DEFAULTS = [
+  "ask read_file(*.env)",
+  "ask read_file(*.env.*)",
+  "allow read_file(*.env.example)",
+  "ask external_directory(*)",
+  "ask bash(*.finn/*)",
+  "allow bash(*.finn/worktrees/*)",
+  "ask bash(*.git/*)",
+  "ask bash(rm *)",
+  "ask bash(sudo *)",
+  "ask bash(git push *)",
+]
+## What runs without asking, before even the project's rules, so that its `ask` rules win over it. The `DEFAULTS`
+## asks, `.git/` and `.finn/` and the paths outside the session folder still ask.
+BROAD = ["allow bash(*)", "allow write_file", "allow edit_file", "allow apply_patch"]
 ## The files of Finn's own folders that no tool reads or writes by default, by their name in the folder.
 SECRET_FILES = ["auth.json", "server.json", "config.json", "chatgpt.json"]
 ## The longest glob of a rule: a match costs up to the length of the pattern times that of the target.
@@ -158,7 +175,7 @@ def evaluate(rules: Rules, tool: String, called: String) -> Optional[Spec.Verdic
     absolute = rule.pattern.start_with?("/")
     # With no full path, a pattern of an absolute path cannot match a relative one: no walk over it.
     next if absolute and full.empty? and not chars.empty?
-    next if rule.tool != tool and not match?(tool, rule.tool)
+    next if not names_tool?(rule, tool)
 
     wanted = chars
     if absolute
@@ -172,6 +189,14 @@ def evaluate(rules: Rules, tool: String, called: String) -> Optional[Spec.Verdic
   end
 
   found
+end
+
+# Most rules name one tool: the walk over a glob is for the others, since a search checks each file with every rule.
+def names_tool?(rule: Rule, tool: String) -> Bool
+  return true if rule.tool == tool
+  return false if not rule.tool.include?("*") and not rule.tool.include?("?")
+
+  match?(tool, rule.tool)
 end
 
 ## OpenCode's `Wildcard.match`: `*` any text, `?` one character, a trailing ` *` optional; `\\` counts as `/`.
@@ -235,7 +260,8 @@ PATH_TOOLS = READS + WRITES
 # Each path of `apply_patch` decides as the call that does the same would: an updated file as `edit_file`, an added
 # file or the target of a move as `write_file`, each also as `apply_patch`. A deny rule of `edit_file`, `write_file`
 # or `apply_patch` on a path (or of `read_file`, as for `edit_file`) denies the patch. A deleted file, or the old path
-# of a move, asks unless an `apply_patch` rule allows it. The patch runs without asking only when every path is
+# of a move, has only the `apply_patch` rules, which allow it by default. The patch runs without asking only when every
+# path is
 # allowed.
 def patch_verdict(rules: Rules, ctx: Spec.Context, input: JSON.Value) -> Spec.Verdict
   case Patch.touched(ctx, input)
