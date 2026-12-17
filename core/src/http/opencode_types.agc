@@ -146,6 +146,7 @@ struct ContextUsageInfo
   window_measured: Int
   window_limit: Int
   window_last_output: Int
+  window_last_reasoning: Int = 0
   window_model_id: Optional[String] = none
   window_provider_id: String = ""
   cache_last_input: Int = 0
@@ -154,6 +155,7 @@ struct ContextUsageInfo
   cache_session_input: Int = 0
   cache_session_read: Int = 0
   cache_session_write: Int = 0
+  cache_misses: Int = 0
   media_count: Int = 0
   media_bytes: Int = 0
   steps: List[ContextStep] = []
@@ -178,6 +180,12 @@ struct RawInfo
   parts: List[RawPart]
   model_id: Optional[String] = none
   provider_id: String = ""
+end
+
+## One command of `GET /api/command` (`Command.Info`).
+struct CommandInfo
+  name: String
+  description: Optional[String] = none
 end
 
 ## One skill of `GET /api/skill` (`Skill.Info`).

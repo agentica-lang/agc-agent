@@ -251,12 +251,13 @@ def encode_context_usage(info: Types.ContextUsageInfo) -> String
   end
 
   window = "{\"measured\":#{info.window_measured},\"limit\":#{info.window_limit}"
-  window = "#{window},\"lastOutput\":#{info.window_last_output},\"lastReasoning\":0#{model_text}}"
+  window = "#{window},\"lastOutput\":#{info.window_last_output},\"lastReasoning\":#{info.window_last_reasoning}"
+  window = "#{window}#{model_text}}"
   last = "{\"input\":#{info.cache_last_input},\"cacheRead\":#{info.cache_last_read}"
   last = "#{last},\"cacheWrite\":#{info.cache_last_write}}"
   session = "{\"input\":#{info.cache_session_input},\"cacheRead\":#{info.cache_session_read}"
   session = "#{session},\"cacheWrite\":#{info.cache_session_write}}"
-  cache = "{\"last\":#{last},\"session\":#{session},\"misses\":0}"
+  cache = "{\"last\":#{last},\"session\":#{session},\"misses\":#{info.cache_misses}}"
   media = "{\"count\":#{info.media_count},\"bytes\":#{info.media_bytes}}"
   prompt = "{\"source\":\"estimated\",\"system\":[],\"tools\":[]}"
   steps = info.steps.map { |step| encode_context_step(step) }.join(",")
@@ -283,6 +284,10 @@ def encode_raw_info(info: Types.RawInfo) -> String
 
   head = "{\"sessionID\":#{quoted(info.session_id)},\"throughSeq\":#{info.through_seq},\"source\":\"estimated\""
   "#{head}#{model_text},\"measuredPrompt\":#{info.measured_prompt},\"parts\":[#{parts.join(",")}]}"
+end
+
+def encode_command(command: Types.CommandInfo) -> String
+  "{\"name\":#{quoted(command.name)}#{opt_string_field("description", command.description)}}"
 end
 
 def encode_skill(skill: Types.SkillInfo) -> String

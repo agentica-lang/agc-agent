@@ -89,8 +89,8 @@ struct Waiting
 end
 
 ## One skill discovered in a folder, as a compat listener reads it without importing `ext`: its name, description,
-## the path of its SKILL.md (the built-in skill's folder, which has no file), its body (empty for the built-in
-## one, whose body Finn makes from its pages) and whether the model may load it.
+## the path of its SKILL.md (the built-in skill's folder, which has no file), its body (for the built-in one,
+## the index of its pages) and whether the model may load it.
 struct SkillListing
   name: String
   description: String
@@ -319,6 +319,19 @@ def skills_of(sessions: Sessions, root: String) -> List[SkillListing]
       autoinvoke: skill.for_model,
     )
   end
+end
+
+## The slash commands a session in `root` may run, as listings for a compat listener: the user's and a trusted
+## project's that load, by name. The broken ones are left out (they have no prompt to offer), as are the
+## warnings `commands` reports about clashes.
+def commands_of(sessions: Sessions, root: String) -> List[Protocol.CommandInfo]
+  place = place_of(Config.now(sessions.options), root)
+  loaded = Commands.load(Commands.user_folder(sessions.options.env), place.root, place.trusted)
+  listed = loaded.commands.map do |command|
+    Protocol.CommandInfo(name: command.name, source: command.source, description: command.description)
+  end
+
+  listed.sort_by { |command| command.name }
 end
 
 ## The profiles a session may take: the built-in ones, the user's and a trusted project's, and those that do not load.
@@ -616,28 +629,60 @@ def session_jobs(sessions: Sessions, id: Optional[String], descendants: Bool) ->
     targets = all
   end
 
+  # The port comes from the options, with the entries already known: no folder is re-resolved per session.
+  # Its list keeps the port's own window (the most recent `LIST_MAX` jobs per session, plus every older one
+  # still running), so older finished jobs past that window are not enumerated here either.
+  return error("background jobs unavailable") if id.some? and sessions.options.jobs.none?
+
   out: List[JobEntry] = []
   for entry in targets
-    port = try jobs_of(sessions, entry.summary.id)
-    listed = try port.list.call(entry.summary.id)
-    for job in listed.older_running + listed.infos
-      out = out.push(
-        JobEntry(
-          session: entry.summary.id,
-          folder: entry.summary.cwd,
-          id: job.id,
-          command: job.command,
-          state: job.state,
-          status: job.status,
-          started_ms: job.started_ms,
-          ended_ms: job.ended_ms,
-          lost_ms: job.lost_ms,
-        ),
-      )
+    for port in option_list(sessions.options.jobs)
+      # Enumerating every session skips one whose port fails; asking for one session propagates its failure.
+      listed: Optional[Spec.JobListing] = none
+      case port.list.call(entry.summary.id)
+        ok(found) -> listed = some(found)
+        error(e) -> return error(e.message, kind: e.kind) if id.some?
+      end
+
+      for jobs in option_list(listed)
+        for job in jobs.older_running + jobs.infos
+          out = out.push(
+            JobEntry(
+              session: entry.summary.id,
+              folder: entry.summary.cwd,
+              id: job.id,
+              command: job.command,
+              state: job.state,
+              status: job.status,
+              started_ms: job.started_ms,
+              ended_ms: job.ended_ms,
+              lost_ms: job.lost_ms,
+            ),
+          )
+        end
+      end
     end
   end
 
   ok(out)
+end
+
+## The window the catalog gives `model` on the provider `provider` (as Finn names it), after the short wait a
+## turn takes for a catalog that still loads: none when the server has no catalog, the provider is not offered
+## or the catalog does not know the model (or its window).
+def model_window(sessions: Sessions, provider: String, model: String) -> Optional[Int]
+  # The providers of the login holder ride in the applied options, as everywhere a session is read.
+  now = Config.now(sessions.options)
+  for found in option_list(now.providers.get(provider))
+    for catalog in option_list(now.catalog)
+      _ = Catalog.wait(catalog, now.catalog_wait_ms)
+      for listed in option_list(Catalog.find(catalog, catalog_of(now, found), model))
+        return listed.window
+      end
+    end
+  end
+
+  none
 end
 
 def job_output(sessions: Sessions, id: String, job: String) -> Result[Protocol.JobText]
@@ -834,13 +879,20 @@ end
 
 ## The compaction facts of the branch `id` is on, from its records: the display history a snapshot shows is
 ## never folded (only the history the model reads is), so the records are where a compaction is still visible.
+## A `queued` record is a message sent into a running turn, not a user turn of its own, so it never counts as
+## one here. What follows the last fold decides the drop: a fold with nothing after it (a manual one between
+## turns) folded everything before it, as does one the next user turn follows; any other following record
+## belongs to the turn that was running, which is kept.
 def context_facts(sessions: Sessions, id: String) -> Result[ContextFacts]
-  entries = (try exported(sessions, id)).entries
+  found = (try entries(sessions)).select { |entry| entry.summary.id == id }
+  return error("no session #{id}", kind: Protocol.KIND_SESSION_NOT_FOUND) if found.empty?
+
+  kinds = (try Store.branch_records(found[0].file)).map { |json| record_kind(json) }
   count = 0
   last_at = -1
   position = 0
-  for entry in entries
-    if entry.kind == "compaction"
+  for kind in kinds
+    if kind == "compaction"
       count = count + 1
       last_at = position
     end
@@ -849,17 +901,27 @@ def context_facts(sessions: Sessions, id: String) -> Result[ContextFacts]
   end
 
   drop_turns = 0
-  if last_at >= 0 and last_at + 1 < entries.size
-    users_before = entries.take(last_at).count { |entry| entry.kind == "user" }
-    if entries[last_at + 1].kind == "user"
-      drop_turns = users_before
-    elsif users_before > 0
-      drop_turns = users_before - 1
+  if last_at >= 0
+    users_before = kinds.take(last_at).count { |kind| kind == "user" }
+    drop_turns = users_before
+    for kind in kinds.drop(last_at + 1)
+      # Queued messages and records that show nothing belong to the turn that was running; skip to the first shown one.
+      next if kind == "queued" or not shown_kind?(kind)
+
+      if kind != "user" and users_before > 0
+        drop_turns = users_before - 1
+      end
+
+      break
     end
   end
 
   ok(ContextFacts(count: count, drop_turns: drop_turns))
 end
+
+def record_kind(json: JSON.Value) -> String = JSON.string(JSON.get(json, "type").unwrap_or(JSON.null())).unwrap_or("")
+
+def shown_kind?(kind: String) -> Bool = ["user", "answer", "compaction", "event"].include?(kind)
 
 def branch(sessions: Sessions, id: String, entry: Int) -> Result[Protocol.Branched]
   SessionActor.branch(try find(sessions, id), entry)

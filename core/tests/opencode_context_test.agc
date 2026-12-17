@@ -1,6 +1,13 @@
 import HTTP from "std/http"
 import Protocol from "pkg/protocol/protocol"
 import Exchange from "../src/providers/exchange"
+import Catalog from "../src/providers/catalog"
+import Core from "../src/core"
+import Builtins from "../src/session/builtins"
+import Extensions from "../src/config/registry"
+import Translate from "../src/http/opencode_sessions"
+import Fake from "support/fake_llm"
+import S from "support/mcp_fakes"
 import H from "support/harness"
 
 AUTH = HTTP.Header(name: "Authorization", value: "Basic b3BlbmNvZGU6c2VjcmV0")
@@ -56,6 +63,70 @@ def session_not_found(reply: Reply) -> Result[Void]
   Test.eq(text_of(body, "sessionID"), "ses_nope")
 end
 
+## The models.dev catalog of the fixtures, served on localhost: body runs with it started and loaded.
+def with_catalog(body: Fn[Catalog.Catalog, Result[Void]]) -> Result[Void]
+  tmp = System.env("TMPDIR").unwrap_or("/tmp")
+  dir = "#{tmp}/core-compat-window-#{Random.int(0, 999999999)}"
+  try Dir.mkdir_private(dir)
+  json = try Fake.fixture("models_dev/api.json")
+  handler = ->(_request: HTTP.Request) {
+    ok(HTTP.Response(status: 200, headers: [HTTP.Header(name: "Content-Type", value: "application/json")], body: json))
+  }
+
+  http = try HTTP.serve("127.0.0.1", 0, HTTP.app(handler))
+  catalog = Catalog.start(
+    Catalog.Options(url: "http://127.0.0.1:#{HTTP.local_port(http)}/api.json", cache: "#{dir}/models.json"),
+  )
+
+  result = body.call(catalog)
+  Catalog.stop(catalog)
+  HTTP.close_server(http)
+  _ = HTTP.wait(http)
+  _ = Path.remove(dir)
+  result
+end
+
+def with_spawn(calls: Channel[Core.Call]) -> Core.Registry = Core.registry() |> Core.add_tool(spawn_tool(calls))
+
+def spawn_tool(calls: Channel[Core.Call]) -> Core.Tool
+  Core.Tool(
+    name: "spawn",
+    description: "Gives the test its call.",
+    input_schema: JSON.object({"type": JSON.from("object")}),
+    asks: false,
+    run: ->(call: Core.Call) {
+      _ = calls.send(call, 1000)
+      ok("ok")
+    },
+    target: ->(_call: Core.Call) { ok("") },
+  )
+end
+
+def host_of(calls: Channel[Core.Call]) -> Result[Core.Host]
+  call = try calls.recv(5000)
+  call.host.to_result("the call has no host")
+end
+
+def reader(dir: String) -> Fn[String, Result[String]]
+  ->(name: String) {
+    return ok("#{dir}/xdg") if name == "XDG_CONFIG_HOME"
+    return ok("#{dir}/mcp.json") if name == "FINN_MCP_CONFIG"
+
+    System.env(name)
+  }
+end
+
+def wired(mounted: Builtins.Mounted) -> H.Setup
+  H.Setup(
+    replies: [],
+    registry: some(mounted.served.registry),
+    late_tools: Extensions.late_tools(mounted.served),
+    reloads: [mounted.reload],
+    mcp: some(mounted.control),
+    compat_password: "secret",
+  )
+end
+
 def write_skill(h: H.Harness) -> Result[Void]
   try Dir.mkdir_private("#{h.work}/.finn")
   try Dir.mkdir_private("#{h.work}/.finn/skills")
@@ -75,8 +146,22 @@ end
 # forms, no usage limits), the goal RPC says there is no goal, push has no device, and an unknown rpcID or
 # method is an RpcError. An unknown session is the SessionNotFoundError of `get_session` on every route.
 def test_the_context_reads_and_the_lists_answer_their_shapes() -> Result[Void]
-  H.using(H.Setup(replies: ["text.sse", "text.sse"], compat_password: "secret", approvals: false, skills: true)) do |h|
+  setup = H.Setup(
+    replies: ["text.sse", "text.sse"],
+    compat_password: "secret",
+    approvals: false,
+    skills: true,
+    profiles: true,
+    docs: true,
+    context_window: 32768,
+  )
+
+  H.using(setup) do |h|
     try write_skill(h)
+    try Dir.mkdir_private("#{h.work}/.finn/commands")
+    try File.write_text("#{h.work}/.finn/commands/demo.md", "---\ndescription: Demo command.\n---\nDo the demo.\n")
+    try Dir.mkdir_private("#{h.base}/docs")
+    try File.write_text("#{h.base}/docs/guide.md", "---\ndescription: The guide page.\n---\nGuide.\n")
     id = try H.new_session(h)
     oc_id = oc_session(id)
     sub = try H.subscribe(h, id)
@@ -101,14 +186,13 @@ def test_the_context_reads_and_the_lists_answer_their_shapes() -> Result[Void]
     )
 
     try Test.eq(text_of(usage, "sessionID"), oc_id)
-    try Test.eq(int_of(usage, "throughSeq"), history.size)
+    try Test.eq(int_of(usage, "throughSeq"), history.size - 1)
     try Test.eq(bool_of(usage, "compacted"), false)
     try Test.eq(int_of(usage, "compactionCount"), 0)
-    try Test.eq(int_of(usage, "estimatedTotal"), int_of(field(usage, "window"), "measured"))
     try Test.assert(int_of(usage, "estimatedTotal") > 0, "the estimated total: #{usage_reply.text}")
     window = field(usage, "window")
     try Test.eq(keys_of(window), ["lastOutput", "lastReasoning", "limit", "measured", "model"])
-    try Test.assert(int_of(window, "limit") > 0, "the window limit: #{usage_reply.text}")
+    try Test.eq(int_of(window, "limit"), 32768)
     try Test.assert(
       int_of(window, "measured") <= int_of(window, "limit"),
       "the measured context passes the limit: #{usage_reply.text}",
@@ -133,6 +217,26 @@ def test_the_context_reads_and_the_lists_answer_their_shapes() -> Result[Void]
     try Test.eq(steps.size, 1)
     try Test.assert(text_of(steps[0], "messageID").start_with?("msg_"), "the step: #{usage_reply.text}")
     try Test.eq(int_of(steps[0], "prompt"), int_of(window, "measured"))
+    try Test.assert(int_of(window, "measured") > 0, "the measured prompt: #{usage_reply.text}")
+    try Test.eq(int_of(window, "lastOutput"), int_of(steps[0], "output"))
+    try Test.assert(int_of(window, "lastOutput") > 0, "the last output: #{usage_reply.text}")
+    try Test.eq(int_of(steps[0], "reasoning"), int_of(window, "lastReasoning"))
+    # The session cache sums are the sums of the steps Finn keeps (the one measured call), by the same rule.
+    try Test.eq(int_of(field(cache, "session"), "input"), int_of(field(cache, "last"), "input"))
+    try Test.eq(int_of(field(cache, "session"), "cacheRead"), int_of(field(cache, "last"), "cacheRead"))
+    try Test.eq(int_of(field(cache, "session"), "cacheWrite"), int_of(field(cache, "last"), "cacheWrite"))
+    # The step's seq is the history row of its assistant answer.
+    answer_at = 0
+    position = 0
+    for item in history
+      if item.role == Protocol.Role.Assistant and not item.thinking and item.tool.none? and item.stop.none?
+        answer_at = position
+      end
+
+      position = position + 1
+    end
+
+    try Test.eq(int_of(steps[0], "seq"), answer_at)
 
     context_reply = try get(h, "/api/session/#{oc_id}/context")
     try Test.eq(context_reply.status, 200)
@@ -152,15 +256,20 @@ def test_the_context_reads_and_the_lists_answer_their_shapes() -> Result[Void]
     try Test.eq(raw_reply.status, 200)
     raw = field(try JSON.parse(raw_reply.text), "data")
     try Test.eq(text_of(raw, "sessionID"), oc_id)
-    try Test.eq(int_of(raw, "throughSeq"), history.size)
+    try Test.eq(int_of(raw, "throughSeq"), history.size - 1)
     try Test.eq(text_of(raw, "source"), "estimated")
     try Test.eq(text_of(field(raw, "model"), "id"), "qwen2.5-0.5b-instruct")
     parts = items_of(field(raw, "parts"))
     try Test.eq(parts.size, 4)
+    # Each wire locates its message in the context array (idle rows included in the numbering, left out as parts).
+    try Test.eq(
+      parts.map { |part| text_of(part, "wire") },
+      ["messages[0]", "messages[1]", "messages[3]", "messages[4]"],
+    )
+
     offset = 0
-    total = 0
     for part in parts
-      wire = text_of(part, "wire")
+      chars = int_of(part, "chars")
       tokens = int_of(part, "tokens")
       try Test.eq(text_of(part, "slot"), "messages")
       try Test.eq(text_of(part, "category"), "chat")
@@ -170,14 +279,14 @@ def test_the_context_reads_and_the_lists_answer_their_shapes() -> Result[Void]
       )
 
       try Test.assert(not text_of(part, "title").empty?, "the raw title: #{JSON.encode(part)}")
-      try Test.eq(int_of(part, "chars"), wire.length)
-      try Test.eq(tokens, (wire.length + 2) / 4)
+      try Test.eq(tokens, (chars + 2) / 4)
       try Test.eq(int_of(part, "offsetTokens"), offset)
       offset = offset + tokens
-      total = total + tokens
     end
 
-    try Test.eq(int_of(raw, "measuredPrompt"), total)
+    # Chars come from the real text of the items, and the measured prompt is the measured one, never the estimate.
+    try Test.eq(int_of(parts[0], "chars"), "Alpha turn.".length)
+    try Test.eq(int_of(raw, "measuredPrompt"), int_of(window, "measured"))
     try Test.eq(parts.map { |part| text_of(part, "role") }, ["user", "assistant", "user", "assistant"])
 
     for path in [
@@ -193,8 +302,10 @@ def test_the_context_reads_and_the_lists_answer_their_shapes() -> Result[Void]
     try Test.eq(forms.status, 200)
     try Test.eq(forms.text, "{\"data\":[]}")
 
-    commands = try get(h, located(h, "/api/command"))
-    try Test.eq(commands.text, "{\"location\":{\"directory\":\"#{h.work}\"},\"data\":[]}")
+    command_items = items_of(try data_of(try get(h, located(h, "/api/command"))))
+    demo_command = command_items.select { |command| text_of(command, "name") == "demo" }
+    try Test.eq(demo_command.size, 1)
+    try Test.eq(text_of(demo_command[0], "description"), "Demo command.")
 
     limits = try get(h, located(h, "/api/experimental/usage/limits"))
     try Test.eq(limits.text, "{\"location\":{\"directory\":\"#{h.work}\"},\"data\":null}")
@@ -207,6 +318,12 @@ def test_the_context_reads_and_the_lists_answer_their_shapes() -> Result[Void]
     try Test.eq(bool_of(demo[0], "autoinvoke"), true)
     try Test.assert(text_of(demo[0], "path").end_with?("/demo/SKILL.md"), "the skill path: #{JSON.encode(demo[0])}")
     try Test.assert(text_of(demo[0], "content").include?("Body text here."), "the skill body: #{JSON.encode(demo[0])}")
+    finn_skill = skills.select { |skill| text_of(skill, "name") == "finn" }
+    try Test.eq(finn_skill.size, 1)
+    try Test.assert(
+      text_of(finn_skill[0], "content").include?("- guide.md: The guide page."),
+      "the built-in skill body: #{JSON.encode(finn_skill[0])}",
+    )
 
     mcp = try get(h, located(h, "/api/mcp"))
     try Test.eq(mcp.text, "{\"location\":{\"directory\":\"#{h.work}\"},\"data\":[]}")
@@ -231,6 +348,14 @@ def test_the_context_reads_and_the_lists_answer_their_shapes() -> Result[Void]
       "{\"_tag\":\"RpcError\",\"type\":\"rpc.method_not_found\",\"message\":" +
       "\"Unknown RPC method: opencode.goal.nope\"}",
     )
+
+    for body in ["{}", "not json", "{\"input\":{}}", "{\"input\":{\"sessionID\":3}}"]
+      invalid = try post(h, "/api/rpc/opencode.goal/get", body)
+      try Test.eq(invalid.status, 400)
+      invalid_body = try JSON.parse(invalid.text)
+      try Test.eq(text_of(invalid_body, "_tag"), "RpcError")
+      try Test.eq(text_of(invalid_body, "type"), "rpc.invalid_input")
+    end
 
     ok()
   end
@@ -263,7 +388,7 @@ def test_the_context_after_a_compaction_starts_at_the_summary() -> Result[Void]
 
     usage = field(try JSON.parse((try get(h, "/api/experimental/session/#{oc_id}/context/usage")).text), "data")
     try Test.eq(bool_of(usage, "compacted"), true)
-    try Test.assert(int_of(usage, "compactionCount") >= 1, "the compaction count: #{JSON.encode(usage)}")
+    try Test.eq(int_of(usage, "compactionCount"), 1)
 
     context = items_of(try data_of(try get(h, "/api/session/#{oc_id}/context")))
     try Test.eq(context.map { |item| text_of(item, "type") }, ["user", "assistant", "idle"])
@@ -293,7 +418,7 @@ def test_the_background_jobs_answer_the_job_and_shell_lists() -> Result[Void]
     try Test.eq(text_of(job, "kind"), "shell")
     try Test.eq(text_of(job, "status"), "running")
     try Test.eq(text_of(job, "sessionID"), oc_id)
-    try Test.eq(text_of(job, "shellID"), text_of(job, "id"))
+    try Test.eq(text_of(job, "shellID"), "sh_#{text_of(job, "id")}")
     try Test.assert(text_of(job, "command").include?("while"), "the job command: #{JSON.encode(job)}")
     try Test.assert(int_of(field(job, "time"), "started") > 0, "the job start: #{JSON.encode(job)}")
     try Test.eq(JSON.get(field(job, "time"), "completed").ok?, false)
@@ -305,6 +430,12 @@ def test_the_background_jobs_answer_the_job_and_shell_lists() -> Result[Void]
     try Test.eq((try get(h, "/api/experimental/job?kind=nope")).status, 400)
     try Test.eq((try get(h, "/api/experimental/job?status=nope")).status, 400)
     try session_not_found(try get(h, "/api/experimental/job?sessionID=ses_nope"))
+    # A location that is not the session's folder scopes the list out, with the session-not-found answer.
+    wrong_place = try get(h, "/api/experimental/job?sessionID=#{oc_id}&location%5Bdirectory%5D=#{h.base}")
+    try Test.eq(wrong_place.status, 404)
+    try Test.eq(text_of(try JSON.parse(wrong_place.text), "_tag"), "SessionNotFoundError")
+    try Test.eq(text_of(try JSON.parse(wrong_place.text), "sessionID"), oc_id)
+    try Test.eq(items_of(try data_of(try get(h, "/api/experimental/job?location%5Bdirectory%5D=#{h.base}"))).size, 0)
 
     shells = items_of(try data_of(try get(h, located(h, "/api/shell"))))
     try Test.eq(shells.size, 1)
@@ -334,5 +465,202 @@ def test_the_background_jobs_answer_the_job_and_shell_lists() -> Result[Void]
 
     H.close(sub)
     ok()
+  end
+end
+
+# The status a Finn job line maps to, case by case: running stays, a clean exit completed, a nonzero exit is an
+# error, killed and timed out were cancelled, and a job a restart lost is an error.
+def test_the_job_status_mapping() -> Result[Void]
+  try Test.eq(Translate.job_status("running", ""), "running")
+  try Test.eq(Translate.job_status("exited", "exit 0"), "completed")
+  try Test.eq(Translate.job_status("exited", "exit 3"), "error")
+  try Test.eq(Translate.job_status("exited", "killed"), "cancelled")
+  try Test.eq(Translate.job_status("exited", "timed out after 1s and was killed"), "cancelled")
+  Test.eq(Translate.job_status("lost", "lost when the server restarted"), "error")
+end
+
+# A manual fold between turns folds everything before it: until the next message the context is empty (and the
+# usage still counts the fold); the next turn is the whole context again.
+def test_a_manual_fold_between_turns_leaves_the_context_empty_until_the_next_turn() -> Result[Void]
+  H.using(
+    H.Setup(replies: ["text.sse", "text.sse", "summary.sse", "text.sse"], compat_password: "secret", approvals: false),
+  ) do |h|
+    id = try H.new_session(h)
+    oc_id = oc_session(id)
+    sub = try H.subscribe(h, id)
+    _ = try H.send(h, id, "One.")
+    sub = try H.until(sub, Protocol.EventKind.TurnFinished)
+    _ = try H.send(h, id, "Two.")
+    sub = try H.until(sub, Protocol.EventKind.TurnFinished)
+    H.close(sub)
+
+    folded = try H.post(h, Protocol.compact_path(id), "")
+    try Test.eq(Protocol.decode_compacted(folded.text), ok(Protocol.Compacted(compacted: true)))
+
+    usage = field(try JSON.parse((try get(h, "/api/experimental/session/#{oc_id}/context/usage")).text), "data")
+    try Test.eq(bool_of(usage, "compacted"), true)
+    try Test.eq(int_of(usage, "compactionCount"), 1)
+    try Test.eq(items_of(try data_of(try get(h, "/api/session/#{oc_id}/context"))).size, 0)
+
+    sub = try H.subscribe(h, id)
+    _ = try H.send(h, id, "Three.")
+    sub = try H.until(sub, Protocol.EventKind.TurnFinished)
+    H.close(sub)
+    context = items_of(try data_of(try get(h, "/api/session/#{oc_id}/context")))
+    try Test.eq(context.map { |item| text_of(item, "type") }, ["user", "assistant", "idle"])
+    Test.eq(text_of(context[0], "text"), "Three.")
+  end
+end
+
+# A queued message sent into the turn that a fold happens in does not count as a user turn of its own: the
+# running turn (kept whole after the fold) stays in the context, the folded ones before it do not.
+def test_a_fold_mid_turn_keeps_the_running_turn_with_its_queued_message() -> Result[Void]
+  replies = ["write_file.sse", "text.sse", "text_cached.sse", "summary.sse", "text.sse@hold", "text.sse"]
+  setup = H.Setup(replies: replies, context_window: 120, compat_password: "secret", approvals: false)
+  H.using(setup) do |h|
+    id = try H.new_session(h)
+    oc_id = oc_session(id)
+    sub = try H.subscribe(h, id)
+    _ = try H.send(h, id, "Write hello.txt.")
+    sub = try H.until(sub, Protocol.EventKind.TurnFinished)
+    _ = try H.send(h, id, "Hi again.")
+    sub = try H.until(sub, Protocol.EventKind.TurnFinished)
+    _ = try H.send(h, id, "Go on.")
+    # The third turn folds at its start and its answer is held: the queued message lands after the fold record.
+    _ = try H.send(h, id, "Queued note.")
+    H.release(h)
+    sub = try H.until(sub, Protocol.EventKind.TurnFinished)
+    H.close(sub)
+
+    usage = field(try JSON.parse((try get(h, "/api/experimental/session/#{oc_id}/context/usage")).text), "data")
+    try Test.eq(bool_of(usage, "compacted"), true)
+    try Test.eq(int_of(usage, "compactionCount"), 1)
+    context = JSON.encode(try data_of(try get(h, "/api/session/#{oc_id}/context")))
+    try Test.assert(context.include?("Go on."), "the running turn is not kept: #{context}")
+    try Test.assert(not context.include?("Write hello.txt."), "the folded task is still there: #{context}")
+    try Test.assert(not context.include?("Hi again."), "the folded turn is still there: #{context}")
+    ok()
+  end
+end
+
+# Without any model call there is no measured prompt and no measured window: the limit is the real catalog
+# window of the session's model (the fixture's, computed here from the same catalog), and the estimated total
+# is the (empty) estimate, present as a field.
+def test_the_usage_of_a_session_without_calls_takes_its_limit_from_the_catalog() -> Result[Void]
+  with_catalog do |catalog|
+    try Test.assert(Catalog.wait(catalog, 10_000), "the catalog did not load")
+    listed = Catalog.models(catalog, "openai")
+    try Test.assert(listed.size >= 2, "the catalog models: #{listed}")
+    picked = listed[1]
+    expected = 0
+    for model in option_list(catalog_window(catalog, picked))
+      expected = model
+    end
+
+    try Test.assert(expected > 0, "the catalog window of #{picked}")
+    setup = H.Setup(
+      replies: ["models_small.json"],
+      logins: ["openai"],
+      catalog: some(catalog),
+      compat_password: "secret",
+    )
+
+    H.using(setup) do |h|
+      try Test.eq(
+        (try H.post(h, Protocol.auth_path("openai"), Protocol.encode_login(Protocol.Login(key: "sk-1")))).status,
+        200,
+      )
+
+      id = try H.new_session_in(h, h.work, none, some("openai"), model: some(picked))
+      usage = field(
+        try JSON.parse((try get(h, "/api/experimental/session/#{oc_session(id)}/context/usage")).text),
+        "data",
+      )
+
+      try Test.eq(int_of(usage, "throughSeq"), 0)
+      try Test.eq(int_of(field(usage, "window"), "measured"), 0)
+      try Test.eq(int_of(field(usage, "window"), "limit"), expected)
+      try Test.eq(items_of(field(usage, "steps")).size, 0)
+      Test.eq(int_of(usage, "estimatedTotal"), 0)
+    end
+  end
+end
+
+def catalog_window(catalog: Catalog.Catalog, model_id: String) -> Optional[Int]
+  for model in option_list(Catalog.find(catalog, "openai", model_id))
+    return model.window
+  end
+
+  none
+end
+
+def option_list[T](value: Optional[T]) -> List[T]
+  case value
+    some(v) -> [v]
+    none -> []
+  end
+end
+
+# A retained child's background job is a descendant job of its parent: without `descendants` the parent's list
+# is empty, with it the child's job appears (still a shell job, owned by the child session).
+def test_the_jobs_of_a_child_appear_only_as_descendants() -> Result[Void]
+  calls: Channel[Core.Call] = Channel.new(4)
+  replies = ["spawn.sse", "text.sse", "bg_bash.sse", "text.sse", "text.sse"]
+  setup = H.Setup(replies: replies, registry: some(with_spawn(calls)), compat_password: "secret", approvals: false)
+  H.using(setup) do |h|
+    parent = try H.new_session(h)
+    sub = try H.subscribe(h, parent)
+    _ = try H.send(h, parent, "Go.")
+    sub = try H.until(sub, Protocol.EventKind.TurnFinished)
+    H.close(sub)
+    host = try host_of(calls)
+    child = try host.create.call(Core.NewChild(retain: some(true)))
+    _ = try host.send.call(child, "Run it in the background.")
+    csub = try H.subscribe(h, child)
+    csub = try H.until(csub, Protocol.EventKind.TurnFinished)
+
+    own = items_of(try data_of(try get(h, "/api/experimental/job?sessionID=#{oc_session(parent)}")))
+    try Test.eq(own.size, 0)
+    descendants = items_of(
+      try data_of(try get(h, "/api/experimental/job?sessionID=#{oc_session(parent)}&descendants=true")),
+    )
+
+    try Test.eq(descendants.size, 1)
+    try Test.eq(text_of(descendants[0], "status"), "running")
+    try Test.eq(text_of(descendants[0], "sessionID"), oc_session(child))
+
+    try File.write_text("#{h.work}/go", "")
+    csub = try H.until(csub, Protocol.EventKind.TurnFinished)
+    H.close(csub)
+    ok()
+  end
+end
+
+# An MCP server whose program is not there answers as failed, with the error Finn knows, in the compat list.
+def test_a_failed_mcp_server_answers_failed_with_its_error() -> Result[Void]
+  S.within_dir do |dir|
+    bad = JSON.object({"command": JSON.from("/nonexistent/finn-mcp")})
+    try S.write_config(dir, {"bad": bad})
+    mounted = try Builtins.mcp(Extensions.Served(registry: Extensions.Registry()), reader(dir), dir, [])
+    result = H.using(wired(mounted)) do |h|
+      failed: List[JSON.Value] = []
+      for _try in 0...300
+        servers = items_of(try data_of(try get(h, located(h, "/api/mcp"))))
+        failed = servers.select { |server| text_of(field(server, "status"), "status") == "failed" }
+        break if not failed.empty?
+
+        Task.sleep(100)
+      end
+
+      try Test.eq(failed.size, 1)
+      try Test.eq(text_of(failed[0], "name"), "bad")
+      Test.assert(
+        not text_of(field(failed[0], "status"), "error").empty?,
+        "the failed server: #{JSON.encode(failed[0])}",
+      )
+    end
+
+    mounted.stop.call()
+    result
   end
 end

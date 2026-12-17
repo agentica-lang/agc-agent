@@ -129,7 +129,7 @@ def with_reads(app: Bond.App, sessions: Sessions.Sessions, hub: Optional[Hub.Hub
     |> Bond.get("/api/fs/find", ->(conn) { find_entries(sessions, conn) })
     |> Bond.get("/api/session/:sessionID/context", ->(conn) { session_context(sessions, hub, conn) })
     |> Bond.get("/api/session/:sessionID/form", ->(conn) { session_forms(sessions, conn) })
-    |> Bond.get("/api/command", ->(conn) { list_commands(conn) })
+    |> Bond.get("/api/command", ->(conn) { list_commands(sessions, conn) })
     |> Bond.get("/api/skill", ->(conn) { list_skills(sessions, conn) })
     |> Bond.get("/api/mcp", ->(conn) { list_mcp(sessions, conn) })
     |> Bond.get("/api/experimental/usage/limits", ->(conn) { usage_limits(conn) })
@@ -452,12 +452,9 @@ def session_forms(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.C
 end
 
 ## The compaction facts of a session, from its records: the display history is never folded, so a snapshot
-## alone cannot say whether one happened. When the records cannot be read, none (the whole history).
-def facts_of(sessions: Sessions.Sessions, snapshot: Protocol.Session) -> Sessions.ContextFacts
-  case Sessions.context_facts(sessions, snapshot.id)
-    ok(facts) -> facts
-    error(_) -> Sessions.ContextFacts(count: 0)
-  end
+## alone cannot say whether one happened. A failure to read them is told, never silently taken as none.
+def facts_of(sessions: Sessions.Sessions, snapshot: Protocol.Session) -> Result[Sessions.ContextFacts]
+  Sessions.context_facts(sessions, snapshot.id)
 end
 
 ## The public groups from the last compaction on, at turn granularity, live turn included.
@@ -465,8 +462,10 @@ def context_groups_of(
   sessions: Sessions.Sessions,
   hub: Optional[Hub.Hub],
   snapshot: Protocol.Session,
-) -> List[Translate.MessageGroup]
-  Translate.context_groups(groups_with_turn(sessions, hub, snapshot), facts_of(sessions, snapshot).drop_turns)
+) -> Result[List[Translate.MessageGroup]]
+  ok(
+    Translate.context_groups(groups_with_turn(sessions, hub, snapshot), (try facts_of(sessions, snapshot)).drop_turns),
+  )
 end
 
 ## The messages the model would read next: the public messages after the last compaction (the whole
@@ -477,7 +476,7 @@ def session_context(sessions: Sessions.Sessions, hub: Optional[Hub.Hub], conn: B
     ok(snapshot) ->
       return ok(session_not_found(conn, oc_id)) if not in_named_location(conn, snapshot.cwd)
 
-      groups = context_groups_of(sessions, hub, snapshot)
+      groups = try context_groups_of(sessions, hub, snapshot)
       encoded = encoded_groups(sessions, snapshot, groups)
       ok(json(conn, 200, "{\"data\":[#{encoded.join(",")}]}"))
 
@@ -486,60 +485,103 @@ def session_context(sessions: Sessions.Sessions, hub: Optional[Hub.Hub], conn: B
 end
 
 ## `GET /api/experimental/session/:sessionID/context/usage`: what Finn can say of the context without inventing
-## tokens. The total and the window's measured are the last model call's prompt when Finn measured one, else
-## the estimated tokens of the context messages (characters over four, rounded); the limit is the catalog
-## context of the session's resolved model (else the measured window, else 0); `lastReasoning` is 0 because
-## Finn keeps no reasoning split to add up (`tokens_of` says the same of a session); the cache session sums
-## mirror the last call's, the only ones `usage` keeps; the prompt parts and buckets are not mounted, so the
-## source is `estimated`; the one step is that last call.
+## tokens, with the reference's own separations: the window's `measured` is the last model call's prompt (0
+## when none was measured) and `estimatedTotal` is the estimate over the real text of the context messages
+## (characters over four, rounded); the limit is the measured window, else the real catalog window of the
+## session's resolved model, else 0; outputs exclude reasoning (`call_answer` when the call split it); the
+## cache session sums and misses are over the retained steps (see `steps_of`); the prompt parts and buckets
+## are not mounted, so the source is `estimated`; the one step is that last call.
 def context_usage(sessions: Sessions.Sessions, hub: Optional[Hub.Hub], conn: Bond.Conn) -> Result[Bond.Conn]
   oc_id = try Bond.param(conn, "sessionID")
   case Sessions.snapshot(sessions, Translate.finn_session_id(oc_id))
     ok(snapshot) ->
       return ok(session_not_found(conn, oc_id)) if not in_named_location(conn, snapshot.cwd)
 
-      facts = facts_of(sessions, snapshot)
+      facts = try facts_of(sessions, snapshot)
       groups = Translate.context_groups(groups_with_turn(sessions, hub, snapshot), facts.drop_turns)
-      encoded = encoded_groups(sessions, snapshot, groups)
+      # The estimate is over the real text of the context groups (idle rows are not prompt messages).
+      steps = steps_of(snapshot, groups)
       estimated = 0
-      for text in encoded
-        estimated = estimated + Translate.estimated_tokens(text)
+      for group in groups
+        if group.kind != "idle"
+          estimated = estimated + Translate.estimated_count(Translate.group_chars(group))
+        end
       end
 
-      tokens = Translate.tokens_of(snapshot)
-      total = estimated
+      # The measured prompt is the last call's, or 0 when Finn measured none; the estimate above stays the
+      # estimated total either way (the reference separates the two the same way).
+      measured = 0
       last_output = 0
+      last_reasoning = 0
       for usage in option_list(snapshot.usage)
-        total = usage.context
-        last_output = usage.call_output.unwrap_or(0)
+        measured = usage.context
+        last_output = usage.call_answer.unwrap_or(usage.call_output.unwrap_or(0))
+        last_reasoning = usage.call_reasoning.unwrap_or(0)
       end
 
-      images = snapshot.history.flat_map { |item| item.images }
+      # Media counts the images of the context groups, not of the whole (unfolded) history.
+      images = groups.flat_map { |group| group.items.flat_map { |item| item.images } }
       media_bytes = 0
       for image in images
         media_bytes = media_bytes + image.size
       end
 
+      # Session cache sums and misses are over the steps retained above, by the reference rule: a miss is a
+      # step after the first whose cache read is under half its prompt. Finn's snapshot retains a single
+      # measured call (a message of the history carries no per-call usage), so the sums are that call's and a
+      # miss needs a second retained call to exist; see the doc comment on `steps_of`.
+      session_input = 0
+      session_read = 0
+      session_write = 0
+      misses = 0
+      first = true
+      for step in steps
+        session_input = session_input + step.input
+        session_read = session_read + step.cache_read
+        session_write = session_write + step.cache_write
+        if not first and step.prompt > 0 and step.cache_read * 2 < step.prompt
+          misses = misses + 1
+        end
+
+        first = false
+      end
+
+      last_step_input = 0
+      last_step_read = 0
+      last_step_write = 0
+      for step in steps
+        last_step_input = step.input
+        last_step_read = step.cache_read
+        last_step_write = step.cache_write
+      end
+
+      through_seq = 0
+      if snapshot.history.size > 0
+        through_seq = snapshot.history.size - 1
+      end
+
       info = Types.ContextUsageInfo(
         session_id: Translate.session_id(snapshot.id),
-        through_seq: snapshot.history.size,
+        through_seq: through_seq,
         compacted: facts.count > 0,
         compaction_count: facts.count,
-        estimated_total: total,
-        window_measured: total,
+        estimated_total: estimated,
+        window_measured: measured,
         window_limit: window_limit(sessions, snapshot),
         window_last_output: last_output,
+        window_last_reasoning: last_reasoning,
         window_model_id: resolved_model_id(sessions, snapshot.model, snapshot.provider, snapshot.api),
         window_provider_id: Translate.provider_of(snapshot.provider, snapshot.api),
-        cache_last_input: tokens[0],
-        cache_last_read: tokens[3],
-        cache_last_write: tokens[4],
-        cache_session_input: tokens[0],
-        cache_session_read: tokens[3],
-        cache_session_write: tokens[4],
+        cache_last_input: last_step_input,
+        cache_last_read: last_step_read,
+        cache_last_write: last_step_write,
+        cache_session_input: session_input,
+        cache_session_read: session_read,
+        cache_session_write: session_write,
+        cache_misses: misses,
         media_count: images.size,
         media_bytes: media_bytes,
-        steps: steps_of(snapshot, groups),
+        steps: steps,
       )
 
       ok(json(conn, 200, "{\"data\":#{Wire.encode_context_usage(info)}}"))
@@ -548,24 +590,28 @@ def context_usage(sessions: Sessions.Sessions, hub: Optional[Hub.Hub], conn: Bon
   end
 end
 
-## The catalog context of the session's resolved model, else the measured window of its last call, else 0.
+## The measured window of the last call when it is known, else the real catalog window of the session's
+## resolved model, else 0. Never a default: a limit Finn does not know is 0, not a guessed context size.
 def window_limit(sessions: Sessions.Sessions, snapshot: Protocol.Session) -> Int
-  provider = Translate.provider_of(snapshot.provider, snapshot.api)
-  for named in option_list(resolved_model_id(sessions, snapshot.model, snapshot.provider, snapshot.api))
-    for model in option_list(Catalog.model_named(Sessions.providers(sessions), provider, named))
-      return model.context
-    end
+  for usage in option_list(snapshot.usage)
+    return usage.window.unwrap! if usage.window.unwrap_or(0) > 0
   end
 
-  for usage in option_list(snapshot.usage)
-    return usage.window.unwrap_or(0)
+  provider = Translate.provider_of(snapshot.provider, snapshot.api)
+  for named in option_list(resolved_model_id(sessions, snapshot.model, snapshot.provider, snapshot.api))
+    for window in option_list(Sessions.model_window(sessions, provider, named))
+      return window
+    end
   end
 
   0
 end
 
 ## The one step Finn answers: the last model call of `snapshot.usage`, named by the last assistant message of
-## the context. Finn keeps no per-message usage, so there is no series to build.
+## the context, at the history row of that message. A message of the history carries no per-call usage (and
+## the `Usage` struct is not extended here), so this single retained call is the whole series Finn can sum
+## over; a full per-call series would need usage kept per message. Its output excludes reasoning when the
+## call split it (`call_answer`), never the session sum `output`.
 def steps_of(snapshot: Protocol.Session, groups: List[Translate.MessageGroup]) -> List[Types.ContextStep]
   last: Optional[Translate.MessageGroup] = none
   for group in groups
@@ -577,13 +623,18 @@ def steps_of(snapshot: Protocol.Session, groups: List[Translate.MessageGroup]) -
   steps: List[Types.ContextStep] = []
   for usage in option_list(snapshot.usage)
     for named in option_list(last)
+      seq = named.first_index
+      if named.items.size > 0
+        seq = named.first_index + named.items.size - 1
+      end
+
       steps = steps.push(
         Types.ContextStep(
-          seq: snapshot.history.size - 1,
+          seq: seq,
           message_id: Translate.id_of(named, snapshot.id),
           prompt: usage.context,
           input: usage.input,
-          output: usage.call_output.unwrap_or(usage.output),
+          output: usage.call_answer.unwrap_or(usage.call_output.unwrap_or(0)),
           reasoning: usage.call_reasoning.unwrap_or(0),
           cache_read: usage.cache_read,
           cache_write: usage.cache_write,
@@ -598,21 +649,23 @@ def steps_of(snapshot: Protocol.Session, groups: List[Translate.MessageGroup]) -
 end
 
 ## `GET /api/experimental/session/:sessionID/context/raw`: the context messages in wire order, one part each,
-## with estimated tokens (characters over four, rounded; offsets are their running sum). The idle rows that
-## close turns are not prompt messages and are left out; each part is titled by the id the app knows it by.
+## located by their place in the context array (`messages[<position>]`, idle rows counted in the numbering
+## as the context lists them and left out as parts), with chars and estimated tokens from the real text of
+## the group's items (characters over four, rounded; offsets their running sum). The measured prompt is the
+## last call's measured prompt, or 0 when none was measured — never the estimate, which the parts carry.
+## Each part is titled by the id the app knows it by.
 def context_raw(sessions: Sessions.Sessions, hub: Optional[Hub.Hub], conn: Bond.Conn) -> Result[Bond.Conn]
   oc_id = try Bond.param(conn, "sessionID")
   case Sessions.snapshot(sessions, Translate.finn_session_id(oc_id))
     ok(snapshot) ->
       return ok(session_not_found(conn, oc_id)) if not in_named_location(conn, snapshot.cwd)
 
-      groups = context_groups_of(sessions, hub, snapshot)
-      encoded = encoded_groups(sessions, snapshot, groups)
+      groups = try context_groups_of(sessions, hub, snapshot)
       parts: List[Types.RawPart] = []
       offset = 0
       position = 0
       for group in groups
-        wire = encoded[position]
+        at = position
         position = position + 1
         next if group.kind == "idle"
 
@@ -621,14 +674,15 @@ def context_raw(sessions: Sessions.Sessions, hub: Optional[Hub.Hub], conn: Bond.
           role = "user"
         end
 
-        tokens = Translate.estimated_tokens(wire)
+        chars = Translate.group_chars(group)
+        tokens = Translate.estimated_count(chars)
         parts = parts.push(
           Types.RawPart(
             index: parts.size,
-            wire: wire,
+            wire: "messages[#{at}]",
             role: role,
             title: Translate.id_of(group, snapshot.id),
-            chars: wire.length,
+            chars: chars,
             tokens: tokens,
             offset_tokens: offset,
           ),
@@ -637,10 +691,20 @@ def context_raw(sessions: Sessions.Sessions, hub: Optional[Hub.Hub], conn: Bond.
         offset = offset + tokens
       end
 
+      measured = 0
+      for usage in option_list(snapshot.usage)
+        measured = usage.context
+      end
+
+      through_seq = 0
+      if snapshot.history.size > 0
+        through_seq = snapshot.history.size - 1
+      end
+
       info = Types.RawInfo(
         session_id: Translate.session_id(snapshot.id),
-        through_seq: snapshot.history.size,
-        measured_prompt: offset,
+        through_seq: through_seq,
+        measured_prompt: measured,
         parts: parts,
         model_id: resolved_model_id(sessions, snapshot.model, snapshot.provider, snapshot.api),
         provider_id: Translate.provider_of(snapshot.provider, snapshot.api),
@@ -652,9 +716,20 @@ def context_raw(sessions: Sessions.Sessions, hub: Optional[Hub.Hub], conn: Bond.
   end
 end
 
-## Finn registers no composer commands on the server: the command list is empty.
-def list_commands(conn: Bond.Conn) -> Result[Bond.Conn]
-  ok(json(conn, 200, Wire.encode_location_response(directory_or_cwd(conn), "[]")))
+## The slash commands a session in the location may run, through `Sessions` (which owns `ext`, as with the
+## skills): the user's and a trusted project's that load, by name and description.
+def list_commands(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.Conn]
+  directory = directory_or_cwd(conn)
+  items = Sessions.commands_of(sessions, directory).map do |command|
+    description: Optional[String] = none
+    if not command.description.empty?
+      description = some(command.description)
+    end
+
+    Wire.encode_command(Types.CommandInfo(name: command.name, description: description))
+  end
+
+  ok(json(conn, 200, Wire.encode_location_response(directory, "[#{items.join(",")}]")))
 end
 
 ## There is no login in an OpenCode Console: the usage limits are null, as the schema answers when signed out.
@@ -712,12 +787,20 @@ end
 
 ## The plugin RPC the app calls for a session goal. Finn has no goals and no plugin RPC registry: `get` answers
 ## the explicit absence (null) instead of a 404 the app keeps retrying, and any other rpcID or method is an
-## `RpcError` (404 here, so the app stops asking for what will never be there).
+## `RpcError` (404 here, so the app stops asking for what will never be there). A body that is not the goal
+## input (a JSON object with an `input` object naming a `sessionID`) is `rpc.invalid_input` at the reference's
+## 400 (`RpcError` in `errors.ts`); the rpcID and method are settled first, as the reference dispatch does.
 def rpc_call(conn: Bond.Conn) -> Result[Bond.Conn]
   rpc_id = try Bond.param(conn, "rpcID")
   method = try Bond.param(conn, "method")
   if rpc_id == "opencode.goal"
-    return ok(json(conn, 200, "{\"output\":null}")) if method == "get"
+    if method == "get"
+      if not goal_input?(text_of_body(conn))
+        return ok(json(conn, 400, Wire.encode_rpc_error("rpc.invalid_input", "Invalid RPC input")))
+      end
+
+      return ok(json(conn, 200, "{\"output\":null}"))
+    end
 
     message = "Unknown RPC method: #{rpc_id}.#{method}"
     return ok(json(conn, 404, Wire.encode_rpc_error("rpc.method_not_found", message)))
@@ -725,6 +808,27 @@ def rpc_call(conn: Bond.Conn) -> Result[Bond.Conn]
 
   ok(json(conn, 404, Wire.encode_rpc_error("rpc.unavailable", "RPC is unavailable: #{rpc_id}")))
 end
+
+## Whether a body is the `opencode.goal` `get` input: a JSON object whose `input` is an object with a string
+## `sessionID` (the dispatch checks nothing else: Finn has no goal of any session's to name).
+def goal_input?(text: String) -> Bool
+  case JSON.parse(text)
+    ok(body) ->
+      case JSON.node(body)
+        JSON.Node.Object(_) ->
+          case JSON.node(field_of(body, "input"))
+            JSON.Node.Object(_) -> JSON.string(field_of(field_of(body, "input"), "sessionID")).ok?
+            _ -> false
+          end
+
+        _ -> false
+      end
+
+    error(_) -> false
+  end
+end
+
+def field_of(json: JSON.Value, key: String) -> JSON.Value = JSON.get(json, key).unwrap_or(JSON.object({}))
 
 ## The background jobs, as `Job.Shell` (the only kind Finn has): filtered by session, kind and status as the
 ## protocol names them, with `descendants=true` also taking the jobs of a session's child sessions.
@@ -746,13 +850,21 @@ def job_list(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.Conn]
 
   session_text = query_text(conn, "sessionID")
   target: Optional[String] = none
+  named = directory_of(conn)
   if not session_text.empty?
     target = some(Translate.finn_session_id(session_text))
+    # A location that is not the session's folder does not see it, as on the other session reads.
+    case Sessions.folder_of(sessions, Translate.finn_session_id(session_text))
+      ok(folder) -> return ok(session_not_found(conn, session_text)) if not named.empty? and folder != named
+
+      error(e) -> return ok(session_error(conn, session_text, e))
+    end
   end
 
   case Sessions.session_jobs(sessions, target, descendants_text == "true")
     ok(entries) ->
-      items = entries.select { |entry| job_shown?(entry, kind, status) }.map { |entry| Wire.encode_job(job_of(entry)) }
+      shown = entries.select { |entry| job_shown?(entry, kind, status) and (named.empty? or entry.folder == named) }
+      items = shown.map { |entry| Wire.encode_job(job_of(entry)) }
       ok(json(conn, 200, "{\"data\":[#{items.join(",")}]}"))
 
     error(e) ->
@@ -780,7 +892,7 @@ def job_of(entry: Sessions.JobEntry) -> Types.JobInfo
     id: entry.id,
     session_id: Translate.session_id(entry.session),
     status: Translate.job_status(entry.state, entry.status),
-    shell_id: entry.id,
+    shell_id: "sh_#{entry.id}",
     command: entry.command,
     started_ms: entry.started_ms,
     completed_ms: completed,

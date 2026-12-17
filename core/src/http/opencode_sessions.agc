@@ -606,7 +606,30 @@ end
 
 ## Estimated tokens of a text: its characters over four, rounded. An estimate is all a text-only read has where
 ## the provider measured no prompt; the routes that use it say `estimated` where the schema lets them.
-def estimated_tokens(text: String) -> Int = (text.length + 2) / 4
+def estimated_tokens(text: String) -> Int = estimated_count(text.length)
+
+def estimated_count(chars: Int) -> Int = (chars + 2) / 4
+
+## The characters of a group as the model reads them: each item's text as shown (a user message with its image
+## lines), a tool call by its name and summary, thinking by its text. A call's `lead` repeats the round's answer
+## text, which the answer item already counts, so it is not counted twice; a finished call's output is not in
+## the shown history, so it contributes nothing here.
+def group_chars(group: MessageGroup) -> Int
+  chars = 0
+  for item in group.items
+    if item.role == Protocol.Role.User
+      chars = chars + Protocol.shown_text(item.text, item.images).length
+    else
+      chars = chars + item.text.length
+    end
+
+    for started in option_list(item.tool)
+      chars = chars + started.name.length + started.summary.length
+    end
+  end
+
+  chars
+end
 
 ## The job status the app expects of a Finn job: `state` is `running`, `exited` or `lost`, and `status` is its
 ## exit line (`exit N`, `killed`, a timeout, or the lost line), so a clean exit completed, a killed or timed
