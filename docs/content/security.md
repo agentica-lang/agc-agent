@@ -43,6 +43,28 @@ When no client is attached for 90 seconds, a call that waits is denied. `finn -p
 
 `web_fetch` reaches public addresses only, whatever the approvals say: it refuses a private, loopback, link-local or reserved address (a metadata endpoint such as 169.254.169.254 included), an IP written in any short or numeric form, `localhost`, user info and control characters in the URL, and it connects to the address it checked, so a DNS answer that changes cannot lead elsewhere ([how](tools.md#web_fetch)). When a name resolves to public and private addresses at once, Finn connects to the public ones only and never dials the private one. There is no setting that allows a private address.
 
+## Ask only for the risky calls
+
+With the approvals on and no rules, every command and every edit asks. To let the usual work run and be asked only for the rest, put this in `~/.config/finn/config.json` and restart the server:
+
+```json
+{
+  "approvals": true,
+  "permission": [
+    "allow bash(*)",
+    "allow write_file",
+    "allow edit_file",
+    "allow apply_patch",
+    "ask external_directory(*)",
+    "ask bash(rm *)",
+    "ask bash(sudo *)",
+    "ask bash(git push *)"
+  ]
+}
+```
+
+It still asks for a web fetch, an MCP tool, a `.env` file, a change under `.git/` or `.finn/`, and the paths outside the session folder that Finn sees. Add an `ask` line for each command you want to see first. It is a convenience, not a wall: a command can do the same thing written another way ([What rules cannot do](#what-rules-cannot-do)).
+
 ## Answer
 
 Both clients show the call: the tool, its path or command, and what it would write.
