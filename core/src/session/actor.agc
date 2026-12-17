@@ -442,7 +442,7 @@ def handle(state: Session.State, msg: Session.Msg) -> Actor.Step[Session.State]
     Session.Msg.Commit(turn_id, history, marks, read) ->
       Actor.continue(if_current(state, turn_id, ->(s) { Turn.commit(s, history, marks, read) }))
     Session.Msg.Compacted(turn_id, compaction) ->
-      Actor.continue(if_current(state, turn_id, ->(s) { Turn.compact(s, compaction) }))
+      Actor.continue(if_current(state, turn_id, ->(s) { Turn.compact(s, compaction, "auto") }))
     Session.Msg.Window(window) -> Actor.continue(state.with(window: window))
     Session.Msg.Stripped(turn_id) -> Actor.continue(if_current(state, turn_id, ->(s) { Turn.stripped(s) }))
     Session.Msg.Renewed(provider) -> Actor.continue(state.with(setup: state.setup.with(provider: provider)))

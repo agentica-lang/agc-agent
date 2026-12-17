@@ -54,6 +54,7 @@ def event(event: Protocol.Event, style: Style) -> Optional[Out]
     Protocol.Event.ShellStarted(started) -> some(line(shell_started(started)))
     Protocol.Event.ShellFinished(finished) -> some(line(shell_finished(finished)))
     Protocol.Event.Todos(list) -> some(line(todos(list.todos)))
+    Protocol.Event.CompactionFinished(_) -> some(line("[compacted] the history folds to a summary"))
   end
 end
 

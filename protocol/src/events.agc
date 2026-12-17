@@ -15,6 +15,9 @@ import Wire from "wire"
 ## The states of an item of the model's todo list.
 TODO_STATUSES = ["pending", "in_progress", "completed"]
 
+## The reasons a fold can have been asked for: a compact a client sent, or a turn past its limit.
+COMPACTION_REASONS = ["manual", "auto"]
+
 enum EventKind
   TurnStarted
   TextDelta
@@ -32,6 +35,7 @@ enum EventKind
   ShellStarted
   ShellFinished
   Todos
+  CompactionFinished
 end
 
 ## Who resolved an approval.
@@ -305,6 +309,15 @@ struct Todos
   todos: List[Todo]
 end
 
+## A fold of the history finished: the messages `from` to `to` were replaced by the one `text` says.
+## `reason` is who asked for it: `manual` (a compact a client sent) or `auto` (a turn past its limit).
+struct CompactionFinished
+  reason: String
+  text: String
+  from: Int
+  to: Int
+end
+
 struct TurnFinished
   turn_id: String
   stop_reason: StopReason
@@ -331,6 +344,7 @@ enum Event
   ShellStarted(ShellStarted)
   ShellFinished(ShellFinished)
   Todos(Todos)
+  CompactionFinished(CompactionFinished)
 end
 
 ## Every kind of event, in a fixed order.
@@ -354,6 +368,7 @@ def event_kind(event: Event) -> EventKind
     Event.ShellStarted(_) -> EventKind.ShellStarted
     Event.ShellFinished(_) -> EventKind.ShellFinished
     Event.Todos(_) -> EventKind.Todos
+    Event.CompactionFinished(_) -> EventKind.CompactionFinished
   end
 end
 
@@ -375,6 +390,7 @@ def kind_name(kind: EventKind) -> String
     EventKind.ShellStarted -> "shell_started"
     EventKind.ShellFinished -> "shell_finished"
     EventKind.Todos -> "todos"
+    EventKind.CompactionFinished -> "compaction_finished"
   end
 end
 
@@ -467,6 +483,7 @@ def encode_event(event: Event) -> String
     Event.ShellStarted(data) -> JSON.encode(data)
     Event.ShellFinished(data) -> JSON.encode(data)
     Event.Todos(data) -> JSON.encode(data)
+    Event.CompactionFinished(data) -> JSON.encode(data)
   end
 end
 
@@ -490,6 +507,7 @@ def decode_event(name: String, data: String) -> Result[Event]
     EventKind.ShellStarted -> ok(Event.ShellStarted(try Wire.decode(data, ShellStarted.codec)))
     EventKind.ShellFinished -> decode_shell_finished(data)
     EventKind.Todos -> decode_todos(data)
+    EventKind.CompactionFinished -> decode_compaction_finished(data)
   end
 end
 
@@ -530,6 +548,7 @@ def shape() -> List[String]
     Wire.record("ShellFinished", ShellFinished.members),
     Wire.record("Todo", Todo.members),
     Wire.record("Todos", Todos.members),
+    Wire.record("CompactionFinished", CompactionFinished.members),
     Wire.record("TurnFinished", TurnFinished.members),
     Wire.record("ResolvedWire", ResolvedWire.members),
     Wire.record("TurnStartedWire", TurnStartedWire.members),
@@ -778,7 +797,8 @@ def following_kind(kind: EventKind) -> Optional[EventKind]
     EventKind.MessageDelivered -> some(EventKind.ShellStarted)
     EventKind.ShellStarted -> some(EventKind.ShellFinished)
     EventKind.ShellFinished -> some(EventKind.Todos)
-    EventKind.Todos -> none
+    EventKind.Todos -> some(EventKind.CompactionFinished)
+    EventKind.CompactionFinished -> none
   end
 end
 
@@ -830,6 +850,17 @@ def decode_todos(data: String) -> Result[Event]
   todos = try Wire.decode(data, Todos.codec)
   try check_todos(todos.todos)
   ok(Event.Todos(todos))
+end
+
+def decode_compaction_finished(data: String) -> Result[Event]
+  finished = try Wire.decode(data, CompactionFinished.codec)
+  if not COMPACTION_REASONS.include?(finished.reason)
+    return error("invalid compaction reason", kind: Kinds.KIND_INVALID)
+  end
+
+  try Wire.non_negative("from", finished.from)
+  try Wire.non_negative("to", finished.to)
+  ok(Event.CompactionFinished(finished))
 end
 
 def decode_usage(data: String) -> Result[Event]

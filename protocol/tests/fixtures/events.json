@@ -40,5 +40,6 @@
   {"name": "todos", "data": {"todos": []}},
   {"name": "turn_started", "data": {"turn_id": "t9", "history_size": 1, "source": "child:s2"}},
   {"name": "tool_started", "data": {"call_id": "call_9", "name": "bash", "summary": "ls", "session": "s2"}},
-  {"name": "usage", "data": {"input": 10, "output": 5, "cache_read": 0, "cache_write": 0, "context": 10, "session": "s2"}}
+  {"name": "usage", "data": {"input": 10, "output": 5, "cache_read": 0, "cache_write": 0, "context": 10, "session": "s2"}},
+  {"name": "compaction_finished", "data": {"reason": "manual", "text": "Summary of the session so far:\n\nEarlier work.", "from": 1, "to": 9}}
 ]

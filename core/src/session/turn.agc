@@ -800,7 +800,7 @@ def end_fold(
     staying = Compaction.staying(done.history, summary)
     extra = on_fold(done.setup).call(done.marks, staying)
     extra = "#{extra}#{Agent.folded_todos(staying, todos_of(done))}"
-    folded = compact(done, summary.with(summary: "#{summary.summary}#{extra}"))
+    folded = compact(done, summary.with(summary: "#{summary.summary}#{extra}"), "manual")
     if folded.broken.some?
       Actor.reply(reply, error("the session file cannot be written", kind: Protocol.KIND_SESSION_STORAGE))
       return folded
@@ -814,10 +814,26 @@ def end_fold(
   done
 end
 
-def compact(state: Session.State, compaction: Compaction.Compaction) -> Session.State
+## The fold applied: the record is in the file, and the event is emitted so the clients (and the compat hub) learn
+## that the history changed; `reason` is `manual` for a compact a client sent, `auto` for a turn past its limit.
+def compact(state: Session.State, compaction: Compaction.Compaction, reason: String) -> Session.State
   answer = state.turn.map { |t| t.texts }.unwrap_or([])
   case Stream.save(state, -> { Store.append_compaction(state.setup.file, compaction, answer) })
-    ok(_) -> state.with(history: Compaction.apply(state.history, compaction), broken: none, stripped: false)
+    ok(_) ->
+      folded = state.with(history: Compaction.apply(state.history, compaction), broken: none, stripped: false)
+      Logger.info("session #{state.setup.id} compacted messages #{compaction.from} to #{compaction.to} (#{reason})")
+      Stream.emit(
+        folded,
+        Protocol.Event.CompactionFinished(
+          Protocol.CompactionFinished(
+            reason: reason,
+            text: compaction.summary,
+            from: compaction.from,
+            to: compaction.to,
+          ),
+        ),
+      )
+
     error(e) -> Stream.broke(state, e)
   end
 end

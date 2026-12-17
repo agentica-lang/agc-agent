@@ -569,7 +569,21 @@ def update(sessions: Sessions, id: String, change: Protocol.UpdateSession) -> Re
   SessionActor.update(try find(sessions, id), change)
 end
 
-def compact(sessions: Sessions, id: String) -> Result[Bool] = SessionActor.compact_now(try find(sessions, id))
+## Folds the history now; a fold that happens logs in the session, this logs the attempts that fold nothing
+## (the history is short, the session is busy, the summary failed), which would otherwise leave no trace.
+def compact(sessions: Sessions, id: String) -> Result[Bool]
+  result = SessionActor.compact_now(try find(sessions, id))
+  if result == ok(false)
+    Logger.info("compact of session #{id}: nothing to fold")
+  end
+
+  case result
+    error(e) -> Logger.info("compact of session #{id} refused: #{e.message}")
+    ok(_) -> nil
+  end
+
+  result
+end
 
 ## Stops the running turn or shell command of a session; with `turn_id`, only that turn while it runs. The turns of
 ## its children stop too, but only when the parent's stop applied, and they stay open.
@@ -914,9 +928,12 @@ def context_facts(sessions: Sessions, id: String) -> Result[ContextFacts]
   if last_at >= 0
     users_before = kinds.take(last_at).count { |kind| kind == "user" }
     drop_turns = users_before
-    for kind in kinds.drop(last_at + 1)
-      # Queued messages and records that show nothing belong to the turn that was running; skip to the first shown one.
-      next if kind == "queued" or not shown_kind?(kind)
+    names = records.map { |json| JSON.string(JSON.get(json, "name").unwrap_or(JSON.null())).unwrap_or("") }
+    for at in ((last_at + 1)...kinds.size).to_a
+      kind = kinds[at]
+      # Queued messages and records that show nothing belong to the turn that was running; skip to the first shown
+      # one. The `compaction_finished` event belongs to the fold itself, never to the turn that follows it.
+      next if kind == "queued" or not shown_kind?(kind) or names[at] == "compaction_finished"
 
       if kind != "user" and users_before > 0
         drop_turns = users_before - 1

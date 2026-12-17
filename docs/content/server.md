@@ -117,6 +117,7 @@ The page and the cookie exist only over HTTPS, and Bond has no TLS listener yet,
 | `shell_started`, `shell_finished` | a command that a client ran in the session folder (`!CMD`) |
 | `usage` | the tokens of a model call: `input`, `cache_read`, `cache_write` and `context` of that call, `output` summed over the session, `cost`, `turn_cost` and `session_cost` when the catalog has prices, `window`, the model's window in tokens, when it is known, `call_output`, the output of that call alone, `call_reasoning` and `call_answer`, its reasoning tokens and its output without them when the provider reports them apart, `output_ms`, the milliseconds from its first output to its end, `answer_ms` and `reasoning_ms`, from its first answer piece (text or a tool call) and from its first thinking piece to its first answer piece, and `session`, the child session whose call it prices |
 | `todos` | the model's whole todo list after a `todo_write` call: `{"todos": [{"content", "status"}]}` |
+| `compaction_finished` | a fold of the history finished, by hand (`manual`, a compact a client sent) or past the limit (`auto`): the messages `from` to `to` were replaced by the summary in `text`; on the compat listener this is the app's `session.compaction.ended` |
 | `turn_finished` | the turn ended, with its stop reason: `end_turn`, `max_tokens`, `refusal`, `cancelled`, `loop_guard` or `max_rounds` |
 | `error` | a failure, as `{"kind", "message"}` |
 | `resync` | the stream cannot go on from where you asked: read the session again |
