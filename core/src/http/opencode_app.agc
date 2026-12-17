@@ -217,8 +217,8 @@ def list_sessions(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.C
   return ok(json(conn, 200, Wire.encode_session_list([], none, none))) if state.parent != "" and state.parent != "null"
 
   case Sessions.list(sessions)
-    ok(summaries) ->
-      ordered = ordered_summaries(summaries, state)
+    ok(listed) ->
+      ordered = ordered_summaries(with_folder(listed), state)
       return ok(invalid_cursor(conn)) if state.start > 0 and state.start >= ordered.size
 
       page = page_of(ordered, state.start, limit).map { |summary|
@@ -234,6 +234,14 @@ def list_sessions(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.C
 
     error(_) -> ok(unknown_error(conn))
   end
+end
+
+## The sessions whose folder exists now, each distinct folder checked once; the app cannot open the others. They come
+## back with their folder, and nothing is deleted.
+def with_folder(summaries: List[Protocol.SessionSummary]) -> List[Protocol.SessionSummary]
+  folders = Set.new(summaries.map { |summary| summary.cwd }).to_a
+  present = Set.new(folders.select { |folder| Path.real(folder).ok? })
+  summaries.select { |summary| present.include?(summary.cwd) }
 end
 
 def ordered_summaries(
@@ -639,14 +647,14 @@ end
 
 def list_projects(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.Conn]
   case Sessions.list(sessions)
-    ok(summaries) ->
+    ok(listed) ->
       directories: List[String] = []
       requested = directory_of(conn)
       if not requested.empty?
         directories = directories.push(requested)
       end
 
-      for summary in summaries
+      for summary in with_folder(listed)
         directories = directories.push(summary.cwd)
       end
 

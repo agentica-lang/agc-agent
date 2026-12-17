@@ -58,6 +58,8 @@ This one can be reached by anyone who can reach the machine, so only the passwor
 
 If the app cannot connect, check that `finn serve` is still running and that its log has the `OpenCode compat` line.
 
+The app lists only the sessions whose folder exists: one whose folder was deleted (a temporary folder, say) is left out, nothing is deleted, and it is listed again if the folder comes back.
+
 ## Answer an approval
 
 When Finn asks, the app shows the whole command, or the file and the change, with these answers:
