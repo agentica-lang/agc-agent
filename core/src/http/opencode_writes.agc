@@ -15,6 +15,8 @@ SESSION_PREFIX = "ses_"
 MESSAGE_PREFIX = "msg_"
 ## A message id used for another session or another kind of item (OpenCode's `ConflictError`).
 KIND_CONFLICT = "compat.conflict"
+## A fold whose summary failed (`Compaction.KIND_FAILED`): the app answers it as its 500, with the fold's message.
+KIND_COMPACT_FAILED = "compaction.failed"
 DELETE_TRIES = 3
 ## The message ids the table of claims holds at most: past it the table is emptied before the next claim, so the
 ## `409` of an older id is forgotten (a repeat in its own session is still known from the session itself).
@@ -182,9 +184,16 @@ def interrupt(sessions: Sessions.Sessions, id: String, resume: String) -> Result
 end
 
 ## Folds the history now, as `/v1` compacting does, and gives the item to answer: the id the app sent (a `msg_`, as a
-## prompt's) or one made as a prompt's accepted ids are, and the delivery it asked for (`steer` by default). That
-## nothing folded (the history is short) still answers the item: the app waits for one either way.
-def compact(sessions: Sessions.Sessions, id: String, body_text: String) -> Result[Compaction]
+## prompt's) or one made as a prompt's accepted ids are, and the delivery it asked for (`steer` by default). The id
+## is claimed as a prompt's is: another session's is a conflict, its own repeat answers the item without folding
+## again, and a fold that fails lets the id go for a retry. That nothing folded (the history is short) still answers
+## the item: the app waits for one either way.
+def compact(
+  sessions: Sessions.Sessions,
+  claims: ATS[String, String],
+  id: String,
+  body_text: String,
+) -> Result[Compaction]
   body = try object_of(body_text)
   delivery = "steer"
   for asked in option_list(try text_of(body, "delivery"))
@@ -202,7 +211,18 @@ def compact(sessions: Sessions.Sessions, id: String, body_text: String) -> Resul
     end
   end
 
-  _ = try Sessions.compact(sessions, id)
+  claimed = try claim(sessions, claims, given, id)
+  if given.some? and not claimed
+    _ = try Sessions.folder_of(sessions, id)
+    return ok(Compaction(id: given.unwrap!, delivery: delivery))
+  end
+
+  folded = Sessions.compact(sessions, id)
+  if not folded.ok?
+    unclaim(claims, given, claimed)
+  end
+
+  _ = try folded
   ok(Compaction(id: given.unwrap_or(new_message_id()), delivery: delivery))
 end
 

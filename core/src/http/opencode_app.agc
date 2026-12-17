@@ -148,7 +148,7 @@ def with_writes(app: Bond.App, sessions: Sessions.Sessions, claims: ATS[String, 
     |> Bond.post("/api/session", ->(conn) { create_session(sessions, conn) })
     |> Bond.post("#{one}/prompt", ->(conn) { prompt_session(sessions, claims, conn) })
     |> Bond.post("#{one}/interrupt", ->(conn) { interrupt_session(sessions, conn) })
-    |> Bond.post("#{one}/compact", ->(conn) { compact_session(sessions, conn) })
+    |> Bond.post("#{one}/compact", ->(conn) { compact_session(sessions, claims, conn) })
     |> Bond.patch(one, ->(conn) { update_session(sessions, conn) })
     |> Bond.delete(one, ->(conn) { delete_session(sessions, claims, conn) })
     |> Bond.post("#{one}/agent", ->(conn) { switch_agent(sessions, conn) })
@@ -1269,11 +1269,17 @@ end
 ## done, with the delivery the app asked for echoed back. That deviates from OpenCode, which enqueues the fold to
 ## run before the next model call (`steer`) or after the current work (`queue`): here a fold that finds a turn (or
 ## another fold) running is the 409 ConflictError, never a queued fold.
-def compact_session(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.Conn]
+def compact_session(sessions: Sessions.Sessions, claims: ATS[String, String], conn: Bond.Conn) -> Result[Bond.Conn]
   oc_id = try Bond.param(conn, "sessionID")
-  case Writes.compact(sessions, Translate.finn_session_id(oc_id), text_of_body(conn))
+  case Writes.compact(sessions, claims, Translate.finn_session_id(oc_id), text_of_body(conn))
     ok(item) -> ok(json(conn, 200, Wire.encode_compaction(oc_id, item.id, item.delivery, Time.now_ms)))
+    error(e) if e.kind == Writes.KIND_CONFLICT ->
+      message = "Compaction input ID conflicts with an existing durable record: #{e.message}"
+      ok(json(conn, 409, Wire.encode_conflict(message, e.message)))
+
     error(e) if e.kind == Protocol.KIND_SESSION_BUSY -> ok(json(conn, 409, Wire.encode_conflict(e.message, oc_id)))
+    error(e) if e.kind == Writes.KIND_COMPACT_FAILED ->
+      ok(json(conn, 500, Wire.encode_error("UnknownError", e.message)))
     error(e) -> ok(write_failure(sessions, conn, oc_id, e))
   end
 end
