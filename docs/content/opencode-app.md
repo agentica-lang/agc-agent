@@ -70,7 +70,7 @@ An answer from the terminal, a timeout or a stop also removes the request from t
 
 ## What does not work yet
 
-- Files and images in a message of the app. The [terminal clients](cli.md) send images.
+- Files in a message of the app: an image attached to a message goes to a model that takes images, but the app shows it as a line `[Image: name]` in the message text, not as the image, and a file that you pick with `@` is only named in the text, which the model reads with its tools; a PDF or another file attached is refused. Which models take images is on [Sessions](sessions.md#images).
 - The steps of a subagent: the app shows only the call that started it, and its approvals.
 - Archiving, forking and compacting a session from the app.
 

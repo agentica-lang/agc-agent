@@ -810,9 +810,7 @@ def text_of_body(conn: Bond.Conn) -> String = String.from_bytes(conn.body).unwra
 ## A failed write as the OpenCode error it is. The messages that reach here name what the app sent (an id, a title, a
 ## model, a folder it gave), never a path of the server; any other failure is said generically.
 def write_failure(sessions: Sessions.Sessions, conn: Bond.Conn, oc_id: String, e: Error) -> Bond.Conn
-  if e.kind == Protocol.KIND_INVALID or e.kind == Protocol.KIND_UNKNOWN
-    return json(conn, 400, Wire.encode_payload_error(e.message))
-  end
+  return json(conn, 400, Wire.encode_payload_error(e.message)) if invalid?(e)
 
   if e.kind == Writes.KIND_CONFLICT
     message = "Prompt message ID conflicts with an existing durable record: #{e.message}"
@@ -828,6 +826,13 @@ def write_failure(sessions: Sessions.Sessions, conn: Bond.Conn, oc_id: String, e
   return session_not_found(conn, oc_id) if gone or e.kind == "channel.gone"
 
   session_error(conn, oc_id, e)
+end
+
+# An image that the core refuses is the app's to fix, as any request that is not valid is: the reason is in
+# its message.
+def invalid?(e: Error) -> Bool
+  refused = [Protocol.KIND_IMAGE_INVALID, Protocol.KIND_IMAGE_TOO_LARGE, Protocol.KIND_IMAGE_UNSUPPORTED]
+  e.kind == Protocol.KIND_INVALID or e.kind == Protocol.KIND_UNKNOWN or refused.include?(e.kind)
 end
 
 def json(conn: Bond.Conn, status: Int, text: String) -> Bond.Conn

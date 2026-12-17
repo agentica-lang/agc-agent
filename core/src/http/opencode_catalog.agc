@@ -16,7 +16,7 @@ def models(providers: List[Protocol.ProviderInfo]) -> List[Types.ModelInfo]
     for model in provider.models
       # `default` is Finn's sentinel for "no model chosen", resolved when a session runs; never offer it.
       if model != Config.DEFAULT_MODEL
-        all = all.push(model_info(provider.name, model))
+        all = all.push(model_info(provider.name, model, provider.images.include?(model)))
       end
     end
   end
@@ -24,13 +24,18 @@ def models(providers: List[Protocol.ProviderInfo]) -> List[Types.ModelInfo]
   all
 end
 
-def model_info(provider_id: String, model: String) -> Types.ModelInfo
+def model_info(provider_id: String, model: String, images: Bool) -> Types.ModelInfo
+  inputs = ["text"]
+  if images
+    inputs = ["text", "image"]
+  end
+
   Types.ModelInfo(
     id: model,
     model_id: model,
     provider_id: provider_id,
     name: model,
-    input_modalities: ["text"],
+    input_modalities: inputs,
     output_modalities: ["text"],
   )
 end

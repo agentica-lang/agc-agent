@@ -1556,7 +1556,8 @@ def provider_of_api(options: Config.Options, api: Optional[String]) -> String
 end
 
 # The models of a provider: those of the config file, the server's on its own, and those of its catalog entry that call
-# tools. A local server serves what it loaded, so `local` lists the catalog only for `FINN_MODELS_PROVIDER`.
+# tools. A local server serves what it loaded, so `local` lists the catalog only for `FINN_MODELS_PROVIDER`. `images`
+# are the models that are known to take images, as far as the catalog has loaded.
 def provider_info(options: Config.Options, name: String) -> Protocol.ProviderInfo
   found = options.providers[name]
   models = found.models
@@ -1575,7 +1576,16 @@ def provider_info(options: Config.Options, name: String) -> Protocol.ProviderInf
     end
   end
 
-  Protocol.ProviderInfo(name: name, api: found.api, models: models.uniq)
+  known = Images.Models(
+    catalog: options.catalog,
+    provider: catalog_of(options, found),
+    listed: found.images + options.image_models,
+    wait_ms: 0,
+  )
+
+  all = models.uniq
+  images = all.select { |model| Images.takes(known, model) == some(true) }
+  Protocol.ProviderInfo(name: name, api: found.api, models: all, images: images)
 end
 
 # The models.dev id of a provider.
