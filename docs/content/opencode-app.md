@@ -8,39 +8,55 @@ weight: 45
 
 The [OpenCode](https://opencode.ai) app can use Finn as its server: Finn answers the part of the OpenCode API that a chat needs. You pick a session or start one, send messages, follow the answer as it is written, stop it, and approve or refuse what Finn wants to run.
 
+Two rules for every setup: **always a long password**, since whoever has it can run commands on your machine through Finn, and **HTTPS as soon as the app is on another device**, since Finn's listener is plain HTTP and the password would travel in the clear.
+
 ## Start the server for the app
 
-The app reaches Finn through a second listener, which exists only when `FINN_COMPAT_PASSWORD` is set. Choose a long password: whoever has it can run commands on your machine through Finn.
+The app reaches Finn through a second listener, which exists only when `FINN_COMPAT_PASSWORD` is set:
 
 ```sh
 finn stop    # the running server does not have the listener
-read -rsp "Password: " FINN_COMPAT_PASSWORD && export FINN_COMPAT_PASSWORD
+printf 'Password: '; read -rs FINN_COMPAT_PASSWORD; echo; export FINN_COMPAT_PASSWORD
 finn serve --approvals
 ```
 
-`read -rsp` keeps the password out of the shell's history (bash). `--approvals` makes Finn ask before a call that no rule allows; without it the model runs commands without asking ([Approvals and security](security.md)). The server runs until Ctrl+C in that terminal.
+`read -rs` keeps the password out of the shell's history (bash and zsh). The log says `OpenCode compat http://127.0.0.1:4096 (user opencode)` when the listener is open. The server runs until Ctrl+C in that terminal.
 
-The listener is on `127.0.0.1`, port 4096: enough for an app on the same machine. `FINN_COMPAT_HOST` and `FINN_COMPAT_PORT` change it.
+The listener stays on `127.0.0.1`, port 4096; `FINN_COMPAT_PORT` picks another port. Do not confuse it with the port of OpenCode's own server.
 
-## Reach it from your phone
+`--approvals` makes Finn ask before a call that no rule allows; without it the model runs commands without asking. On its own it asks for every command and edit: give it [a few rules](security.md#ask-only-for-the-risky-calls) so that it asks only for the risky ones.
 
-The listener is plain HTTP, so use a VPN between the phone and the machine (Tailscale or WireGuard, for example). It encrypts the traffic and works away from home. Listen on the machine's address in the VPN:
+## HTTPS for another device
+
+Leave Finn on `127.0.0.1` and put a program that speaks HTTPS in front of it, on the same machine.
+
+**Tailscale**, for your own devices only: nothing is open to the internet. With Tailscale on both devices, and HTTPS certificates turned on for your tailnet:
 
 ```sh
-FINN_COMPAT_HOST=VPN_ADDRESS finn serve --approvals
+tailscale serve 4096
 ```
 
-On a home network that you trust, the machine's address in that network works too, but the password then travels in the clear: do it only for a try, and never on a public network. Do not forward the port on your router.
+It prints the address, `https://MACHINE.TAILNET.ts.net`.
+
+**A reverse proxy**, when you have a domain that points to the machine. With Caddy, which gets the certificate itself:
+
+```sh
+caddy reverse-proxy --from finn.example.com --to 127.0.0.1:4096
+```
+
+This one can be reached by anyone who can reach the machine, so only the password protects it. Prefer a VPN. Another proxy must pass `/api/event` on as it comes, with no buffering, or the answers arrive late.
+
+`FINN_COMPAT_HOST` opens the listener itself to a network, with no HTTPS: only inside a VPN that encrypts the traffic, never on a public network or a forwarded port.
 
 ## Add the server in the app
 
 | Field | Value |
 |---|---|
-| URL | `http://ADDRESS:4096` (`http://127.0.0.1:4096` on the same machine) |
+| URL | the `https://` address; on the same machine, `http://127.0.0.1:4096` |
 | User | `opencode` |
 | Password | the one of `FINN_COMPAT_PASSWORD` |
 
-If the app cannot connect, check that `finn serve` is still running, that the address is the one in `FINN_COMPAT_HOST`, and that the firewall lets the port through.
+If the app cannot connect, check that `finn serve` is still running and that its log has the `OpenCode compat` line.
 
 ## Answer an approval
 
