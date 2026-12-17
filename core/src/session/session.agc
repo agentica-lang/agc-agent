@@ -427,8 +427,8 @@ def created_ms(sessions: Sessions, id: String) -> Int
   end
 end
 
-## The approvals that wait now, by session of its own: an approval can only wait in a loaded session, so none is
-## loaded for it.
+## The approvals that wait now, by session of its own: an approval can only wait in a loaded session, so a session that
+## is not loaded has no approval that waits.
 def waiting(sessions: Sessions) -> Result[List[Waiting]]
   found: List[Waiting] = []
   for entry in try entries(sessions)

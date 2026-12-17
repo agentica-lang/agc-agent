@@ -379,6 +379,35 @@ def test_the_session_list_pages_without_repeating_the_order() -> Result[Void]
   end
 end
 
+# A session whose folder is gone is not listed, nor counted in a page or its cursor; it is back with its folder.
+def test_the_session_list_leaves_out_a_session_whose_folder_is_gone() -> Result[Void]
+  H.using(H.Setup(replies: [], compat_password: "secret")) do |h|
+    gone = "#{h.work}/gone"
+    try Dir.mkdir(gone)
+    first_id = try H.new_session(h)
+    lost_id = try H.new_session_in(h, gone)
+    second_id = try H.new_session(h)
+    try Path.remove(gone)
+
+    # Sessions made in the same second have no fixed order: the pages hold the two living ones, in either order.
+    page1 = try body_of(try compat(h, "/api/session?limit=1"))
+    next = cursor_next(page1)
+    try Test.assert(not next.empty?, "the first page: #{page1}")
+    page2 = try body_of(try compat(h, "/api/session?limit=1&cursor=#{in_query(next)}"))
+    try Test.assert(cursor_next(page2).empty?, "the second page: #{page2}")
+    both = "#{page1}#{page2}"
+    try Test.assert(both.include?(oc_session(first_id)) and both.include?(oc_session(second_id)), "pages: #{both}")
+    try Test.assert(not both.include?(oc_session(lost_id)), "a lost session: #{both}")
+
+    projects = try body_of(try compat(h, "/api/project"))
+    try Test.assert(not projects.include?(Translate.project_id(gone)), "a lost project: #{projects}")
+
+    try Dir.mkdir(gone)
+    back = try body_of(try compat(h, "/api/session"))
+    Test.assert(back.include?(oc_session(lost_id)), "the session is back: #{back}")
+  end
+end
+
 # While a turn waits for its approval the session is in the active map; when it ends the map is empty again.
 def test_active_lists_the_running_session() -> Result[Void]
   H.using(H.Setup(replies: ["bash_echo.sse", "text.sse"], compat_password: "secret")) do |h|

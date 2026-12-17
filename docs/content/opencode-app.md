@@ -68,6 +68,8 @@ When Finn asks, the app shows the whole command, or the file and the change, wit
 
 An answer from the terminal, a timeout or a stop also removes the request from the app. The app's own auto-approve setting answers every request for you: leave it off.
 
+The app lists only the sessions whose folder exists: one whose folder was deleted (a temporary folder, say) is left out, nothing is deleted, and it is listed again if the folder comes back.
+
 ## What does not work yet
 
 - Files in a message of the app: an image attached to a message goes to a model that takes images, but the app shows it as a line `[Image: name]` in the message text, not as the image, and a file that you pick with `@` is only named in the text, which the model reads with its tools; a PDF or another file attached is refused. Which models take images is on [Sessions](sessions.md#images).
