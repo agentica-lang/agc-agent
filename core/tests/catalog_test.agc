@@ -164,8 +164,10 @@ def test_the_list_leaves_out_the_models_of_another_api() -> Result[Void]
     try Test.assert(Catalog.wait(catalog, 10_000), "the catalog did not load")
     listed = Catalog.models(catalog, "opencode-go")
     openai = Catalog.models(catalog, "openai")
+    seeing = Catalog.images(catalog, "openai")
     Catalog.stop(catalog)
     try Test.eq(listed, ["deepseek-v4.1-flash", "kimi-k3"])
+    try Test.eq(seeing.sort, ["gpt-5.1", "gpt-6.1-terra"])
     Test.eq(openai.include?("gpt-5.1"), true)
   end
 end

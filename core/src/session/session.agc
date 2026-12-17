@@ -1576,15 +1576,13 @@ def provider_info(options: Config.Options, name: String) -> Protocol.ProviderInf
     end
   end
 
-  known = Images.Models(
-    catalog: options.catalog,
-    provider: catalog_of(options, found),
-    listed: found.images + options.image_models,
-    wait_ms: 0,
-  )
+  known = found.images + options.image_models
+  for catalog in option_list(options.catalog)
+    known = known + Catalog.images(catalog, catalog_of(options, found))
+  end
 
   all = models.uniq
-  images = all.select { |model| Images.takes(known, model) == some(true) }
+  images = all.select { |model| known.include?(model) }
   Protocol.ProviderInfo(name: name, api: found.api, models: all, images: images)
 end
 

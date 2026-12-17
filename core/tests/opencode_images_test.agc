@@ -31,8 +31,8 @@ def array_items(json: JSON.Value) -> List[JSON.Value]
   end
 end
 
-def prompt(h: H.Harness, text: String, files: String) -> Result[Reply]
-  body = "{\"id\":\"msg_img00001\",\"text\":\"#{text}\",\"files\":[#{files}]}"
+def prompt(h: H.Harness, text: String, files: String, id: String = "msg_img00001") -> Result[Reply]
+  body = "{\"id\":\"#{id}\",\"text\":\"#{text}\",\"files\":[#{files}]}"
   call(h, "POST", "/api/session/ses_img1/prompt", body)
 end
 
@@ -58,7 +58,7 @@ end
 # two images in order (the file is dropped: the model reads it with its tools). The message reads back with a line for
 # each image and none of its bytes, and the model that takes images says so.
 def test_a_prompt_with_images_reaches_the_model_and_reads_back() -> Result[Void]
-  setup = H.Setup(replies: ["text.sse"], compat_password: "secret", image_models: [MODEL])
+  setup = H.Setup(replies: ["text.sse", "text.sse"], compat_password: "secret", image_models: [MODEL])
   H.using(setup) do |h|
     _ = try call(h, "POST", "/api/session", "{\"id\":\"ses_img1\",\"location\":{\"directory\":\"#{h.work}\"}}")
     files = [
@@ -80,6 +80,13 @@ def test_a_prompt_with_images_reaches_the_model_and_reads_back() -> Result[Void]
     user = array_items(field(try JSON.parse(read.text), "data"))[0]
     try Test.eq(text_of(user, "text"), "Compare these.\n[Image: shot.png]\n[Image: image/gif]")
     try Test.assert(not read.text.include?(PNG), "the bytes of an image are in a read")
+    path = "C:\\\\Users\\\\ana\\\\" + "deep/" * 60 + "shot.png"
+    alone = try prompt(h, "", image("image/png", PNG, path), "msg_img00002")
+    try Test.eq(alone.status, 200)
+    _ = try H.idle(h, "ses_img1")
+    again = try call(h, "GET", "/api/session/ses_img1/message?order=asc", "")
+    users = array_items(field(try JSON.parse(again.text), "data")).select { |m| text_of(m, "type") == "user" }
+    try Test.eq(users.map { |m| text_of(m, "text") }, [text_of(user, "text"), "[Image: shot.png]"])
     offered = (try models(h)).select { |model| text_of(model, "id") == MODEL }
     Test.eq(inputs(offered[0]), ["text", "image"])
   end

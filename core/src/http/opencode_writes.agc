@@ -144,9 +144,8 @@ def prompt(sessions: Sessions.Sessions, claims: ATS[String, String], id: String,
 end
 
 ## The images of the prompt's `files`, in order: those in `data:` URLs, which the core checks as it does those of
-## `/v1`.
-## A `file:` URL is dropped: the text of the prompt names the file (`@path`) and the model reads it with its own tools,
-## under Finn's rules. Any other attachment is refused.
+## `/v1`. A `file:` URL is dropped: the text of the prompt names the file (`@path`) and the model reads it with its own
+## tools, under Finn's rules. Any other attachment is refused.
 def images_of(body: JSON.Value) -> Result[List[Protocol.ImageInput]]
   images: List[Protocol.ImageInput] = []
   for files in option_list(present(body, "files"))
@@ -386,10 +385,13 @@ def unsupported(body: JSON.Value, names: List[String], lists: Bool = false) -> R
   ok()
 end
 
-# A blank name is no name: the core refuses one.
+# The app names an image by its path on the desktop: the file name is what to show. A blank name is no name, which the
+# core refuses.
 def shown_name(file: JSON.Value) -> Result[Optional[String]]
   for name in option_list(try text_of(file, "name"))
-    return ok(some(name)) if not name.strip.empty?
+    parts = name.replace("\\", "/").split("/")
+    last = parts[parts.size - 1]
+    return ok(some(last)) if not last.strip.empty?
   end
 
   ok(none)
