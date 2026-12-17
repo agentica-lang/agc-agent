@@ -511,7 +511,11 @@ def test_a_manual_fold_between_turns_leaves_the_context_empty_until_the_next_tur
     H.close(sub)
     context = items_of(try data_of(try get(h, "/api/session/#{oc_id}/context")))
     try Test.eq(context.map { |item| text_of(item, "type") }, ["user", "assistant", "idle"])
-    Test.eq(text_of(context[0], "text"), "Three.")
+    try Test.eq(text_of(context[0], "text"), "Three.")
+    # The cache sums reset at the fold: only the third turn's call (22 input tokens, no cache read) counts.
+    after = field(try JSON.parse((try get(h, "/api/experimental/session/#{oc_id}/context/usage")).text), "data")
+    try Test.eq(int_of(field(after, "cache"), "misses"), 0)
+    Test.eq(int_of(field(field(after, "cache"), "session"), "input"), 22)
   end
 end
 
@@ -720,6 +724,9 @@ def test_the_last_call_output_excludes_its_reasoning() -> Result[Void]
     try Test.eq(steps.size, 1)
     try Test.eq(int_of(steps[0], "output"), 15)
     try Test.eq(int_of(steps[0], "reasoning"), 5)
+    # The measured call belongs to the turn still running (no completed assistant yet): its step takes the
+    # next history row, never 0.
+    try Test.eq(int_of(steps[0], "seq"), (try H.session(h, id)).history.size)
 
     H.release(h)
     sub = try H.until(sub, Protocol.EventKind.TurnFinished)

@@ -99,22 +99,18 @@ struct SkillListing
   autoinvoke: Bool
 end
 
-## What the branch records say of its compactions: how many there were, and how many of the first user turns
-## a reader that only wants the context after the last one leaves out (the turn that was running then counts
-## as kept, with the messages after the fold).
+## What the branch records say of its compactions: how many there were, how many of the first user turns a
+## reader that only wants the context after the last one leaves out (the turn that was running then counts
+## as kept, with the messages after the fold), and what the counted model calls after the last compaction add
+## up to in input and cache tokens and cache misses (every call after the first whose cache read is under
+## half its prompt) — all read in the one pass over the records.
 struct ContextFacts
   count: Int
   drop_turns: Int = 0
-end
-
-## What the counted model calls after the last compaction add up to, from the branch records: their input and
-## cache tokens, and how many of them were cache misses (every call after the first whose cache read is under
-## half its prompt).
-struct UsageFacts
-  input: Int = 0
-  cache_read: Int = 0
-  cache_write: Int = 0
-  misses: Int = 0
+  usage_input: Int = 0
+  usage_cache_read: Int = 0
+  usage_cache_write: Int = 0
+  usage_misses: Int = 0
 end
 
 ## One background job with the session it belongs to and that session's folder, with the times the jobs port
@@ -900,7 +896,8 @@ end
 ## turns) folded everything before it, as does one the next user turn follows; any other following record
 ## belongs to the turn that was running, which is kept.
 def context_facts(sessions: Sessions, id: String) -> Result[ContextFacts]
-  kinds = (try Store.branch_records(try file_of(sessions, id))).map { |json| record_kind(json) }
+  records = try Store.branch_records(try file_of(sessions, id))
+  kinds = records.map { |json| record_kind(json) }
   count = 0
   last_at = -1
   position = 0
@@ -929,34 +926,19 @@ def context_facts(sessions: Sessions, id: String) -> Result[ContextFacts]
     end
   end
 
-  ok(ContextFacts(count: count, drop_turns: drop_turns))
-end
-
-## The usage facts of the branch `id` is on: every counted call the records persist after the last compaction
-## (each usage event as the replay decodes it), of this session's own calls and with a measured prompt. The
-## snapshot keeps only the last call's usage; the records keep them all.
-def usage_facts(sessions: Sessions, id: String) -> Result[UsageFacts]
-  records = try Store.branch_records(try file_of(sessions, id))
-  last_at = -1
-  position = 0
-  for json in records
-    if record_kind(json) == "compaction"
-      last_at = position
-    end
-
-    position = position + 1
-  end
-
-  facts = UsageFacts()
+  # In the same pass over the records: every counted call after the last compaction (each usage event as the
+  # replay decodes it), of this session's own calls and with a measured prompt. The snapshot keeps only the
+  # last call's usage; the records keep them all.
+  facts = ContextFacts(count: count, drop_turns: drop_turns)
   seen = false
   for json in records.drop(last_at + 1)
     for usage in option_list(usage_of_record(json))
       if usage.context > 0
         facts = facts.with(
-          input: facts.input + usage.input,
-          cache_read: facts.cache_read + usage.cache_read,
-          cache_write: facts.cache_write + usage.cache_write,
-          misses: facts.misses + miss_of(seen, usage),
+          usage_input: facts.usage_input + usage.input,
+          usage_cache_read: facts.usage_cache_read + usage.cache_read,
+          usage_cache_write: facts.usage_cache_write + usage.cache_write,
+          usage_misses: facts.usage_misses + miss_of(seen, usage),
         )
 
         seen = true

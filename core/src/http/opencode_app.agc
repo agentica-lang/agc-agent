@@ -489,8 +489,9 @@ end
 ## when none was measured) and `estimatedTotal` is the estimate over the real text of the context messages
 ## (characters over four, rounded); the limit is the measured window, else the real catalog window of the
 ## session's resolved model, else 0; outputs exclude reasoning (`call_answer` when the call split it); the
-## cache session sums and misses are over the retained steps (see `steps_of`); the prompt parts and buckets
-## are not mounted, so the source is `estimated`; the one step is that last call.
+## cache session sums and misses are over every counted call after the last compaction (in the same facts
+## read); only the steps series is the one retained call (see `steps_of`); the prompt parts
+## and buckets are not mounted, so the source is `estimated`; the one step is that last call.
 def context_usage(sessions: Sessions.Sessions, hub: Optional[Hub.Hub], conn: Bond.Conn) -> Result[Bond.Conn]
   oc_id = try Bond.param(conn, "sessionID")
   case Sessions.snapshot(sessions, Translate.finn_session_id(oc_id))
@@ -527,13 +528,12 @@ def context_usage(sessions: Sessions.Sessions, hub: Optional[Hub.Hub], conn: Bon
       end
 
       # Session cache sums and misses are over every counted call the branch records persist after the last
-      # compaction (`Sessions.usage_facts`, by the reference rule: a miss is a call after the first whose
+      # compaction (in the same facts read, by the reference rule: a miss is a call after the first whose
       # cache read is under half its prompt) — not over the one call the snapshot retains.
-      usage_facts = try Sessions.usage_facts(sessions, snapshot.id)
-      session_input = usage_facts.input
-      session_read = usage_facts.cache_read
-      session_write = usage_facts.cache_write
-      misses = usage_facts.misses
+      session_input = facts.usage_input
+      session_read = facts.usage_cache_read
+      session_write = facts.usage_cache_write
+      misses = facts.usage_misses
 
       last_step_input = 0
       last_step_read = 0
@@ -629,9 +629,15 @@ def steps_of(
   steps: List[Types.ContextStep] = []
   for usage in option_list(snapshot.usage)
     for group in option_list(named)
+      # A live group has no history rows yet: its message takes the next row when it is persisted.
+      seq = group.last_index
+      if group.parts.some?
+        seq = snapshot.history.size
+      end
+
       steps = steps.push(
         Types.ContextStep(
-          seq: group.last_index,
+          seq: seq,
           message_id: Translate.id_of(group, snapshot.id),
           prompt: usage.context,
           input: usage.input,
