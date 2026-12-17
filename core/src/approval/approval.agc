@@ -222,8 +222,10 @@ def protected?(tool: String, target: String) -> Bool
 end
 
 ## Whether a rule of `read_file` denies the path (relative to the session folder): `glob` and `grep` skip it too.
-## With no deny rule for `read_file` at all, no path is denied: the scan (a verdict compare per rule) spares the
-## walk of a folder the full evaluation of every rule against every entry.
+## With no deny rule naming `read_file` at all, no path can be denied, so the scan below (a verdict compare per
+## rule) answers false without the full evaluation. A server session always carries the denies of `finn_denies`
+## (`read_file` over the files of Finn's own folders), so there the full evaluation runs as before; the shortcut
+## is for rulesets with no deny of `read_file` at all (tests, a custom extender's approver).
 def read_denied?(rules: Rules, path: String) -> Bool
   return false if not rules.all.any? { |rule| rule.action == Spec.Verdict.Deny and names_tool?(rule, "read_file") }
 
