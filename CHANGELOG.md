@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 - On the compat listener, the OpenCode app shows why a turn failed when it reads the messages: the assistant message and the idle row of a failed turn carry its `error` (the type and message that the stream tells and the terminal shows, such as a provider's refusal), also after a restart. `GET /v1/sessions/ID` gives the `failure` of such a turn in its `stop` item.
+
 ## [finn-20261217123951] - 2026-12-17
 
 - On the compat listener, the OpenCode app no longer lists the sessions whose folder was deleted, which it could not open (`GET /api/session` and `GET /api/project`); nothing is deleted, and a session is listed again when its folder is back. `/v1` lists every session as before.
