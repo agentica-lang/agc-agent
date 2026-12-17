@@ -1,13 +1,16 @@
 ## The folder routes of the OpenCode compat app: `GET /api/fs/list` (the children of a folder, anywhere the server can
 ## read) and `GET /api/fs/find` (the folders or files under the location that a query names). Names only, never the
 ## contents of a file. The paths of the answers are relative to the location, so a folder outside it starts with `..`,
-## and a folder ends with `/`, as OpenCode writes them. What a deny rule of `read_file` hides is hidden here too, and a
-## link is neither listed nor followed.
+## and a folder ends with `/`, as OpenCode writes them. What a deny rule of `read_file` hides is hidden here too, by
+## the path as listed and by its real path: the children of a folder are judged both ways, and the folder asked for
+## itself, hidden either way, is answered as missing. A link is not listed among the children; a link named as the
+## folder is followed when no deny rule hides it or what is listed through it, and the answers keep the spelling of
+## the request.
 
 import Sessions from "../session/session"
 import Wire from "opencode_wire"
 
-## The most entries one list answers: the first of a bigger folder, by name.
+## The most entries one list answers: once sorted (folders first, then by name), the first of a bigger folder.
 MAX_ENTRIES = 5000
 ## The longest a list reads the entries of a folder.
 LIST_MS = 2000
@@ -21,32 +24,43 @@ struct Reply
   body: String
 end
 
+## One answered name: its path as shown (a folder's ends with `/`) and whether it is a folder.
+struct Entry
+  path: String
+  directory: Bool
+end
+
 ## The direct children of `requested` (a path, absolute or relative to `location`; empty is the location itself):
-## folders first, then files, each by name.
+## folders first, then files, each by name. A requested folder that a deny rule hides (by its spelling or its real
+## path) is answered as missing, like one that does not exist.
 def list(sessions: Sessions.Sessions, location: String, requested: String) -> Result[Reply]
   return ok(no_location(location)) if not folder?(location)
 
   directory = resolved(location, requested)
+  deadline = Time.monotonic_ms + LIST_MS
   listed = Dir.list(directory, LIST_MS)
   return ok(missing(requested)) if not listed.ok?
 
   hidden = try Sessions.hiding(sessions, location)
-  deadline = Time.monotonic_ms + LIST_MS
-  entries: List[String] = []
-  for name in listed.unwrap!.take(MAX_ENTRIES)
+  return ok(missing(requested)) if hidden.call(directory)
+
+  entries: List[Entry] = []
+  for name in listed.unwrap!
     break if Time.monotonic_ms >= deadline
 
     child = joined(directory, name)
     case File.lstat(child, STEP_MS)
       ok(info) if info.kind == "directory" and not hidden.call(child) ->
-        entries = entries.push("#{relative(location, child)}/")
+        entries = entries.push(Entry(path: "#{relative(location, child)}/", directory: true))
 
-      ok(info) if info.kind == "file" and not hidden.call(child) -> entries = entries.push(relative(location, child))
+      ok(info) if info.kind == "file" and not hidden.call(child) ->
+        entries = entries.push(Entry(path: relative(location, child), directory: false))
+
       _ -> nil
     end
   end
 
-  ok(answer(location, entries.sort_by { |path| order_key(path) }))
+  ok(answer(location, entries.sort_by { |entry| order_key(entry.path) }.take(MAX_ENTRIES)))
 end
 
 ## The folders and files under `location` that match `query`, best first, at most `limit` (a number; empty for 50).
@@ -76,17 +90,18 @@ def find(
   return ok(answer(location, [])) if needle.empty?
 
   walked = try Sessions.walk(sessions, location, kind != "directory")
-  paths: List[String] = []
+  entries: List[Entry] = []
   if kind != "directory"
-    paths = paths + walked.files
+    entries = entries + walked.files.map { |file| Entry(path: file, directory: false) }
   end
 
   if kind != "file"
-    paths = paths + walked.dirs.map { |dir| "#{dir}/" }
+    entries = entries + walked.dirs.map { |dir| Entry(path: "#{dir}/", directory: true) }
   end
 
-  found = paths.sort.map { |path| scored(needle, path) }.select { |hit| hit.score < NO_MATCH * RANK }
-  ok(answer(location, found.sort_by { |hit| hit.score }.take(wanted).map { |hit| hit.path }))
+  scored_entries = entries.sort_by { |entry| entry.path }.map { |entry| scored(needle, entry) }
+  found = scored_entries.select { |hit| hit.score < NO_MATCH * RANK }
+  ok(answer(location, found.sort_by { |hit| hit.score }.take(wanted).map { |hit| hit.entry }))
 end
 
 private
@@ -97,7 +112,7 @@ NO_MATCH = 3
 RANK = 100_000
 
 struct Scored
-  path: String
+  entry: Entry
   score: Int
 end
 
@@ -108,8 +123,8 @@ def folder?(path: String) -> Bool
   end
 end
 
-def answer(location: String, entries: List[String]) -> Reply
-  shown = entries.map { |path| Wire.encode_fs_entry(path, path.end_with?("/")) }
+def answer(location: String, entries: List[Entry]) -> Reply
+  shown = entries.map { |entry| Wire.encode_fs_entry(entry.path, entry.directory) }
   Reply(status: 200, body: Wire.encode_location_response(location, "[#{shown.join(",")}]"))
 end
 
@@ -172,7 +187,9 @@ def order_key(path: String) -> String
   "#{rank}#{path.downcase}\t#{path}"
 end
 
-def scored(needle: String, path: String) -> Scored = Scored(path: path, score: tier(needle, path) * RANK + path.length)
+def scored(needle: String, entry: Entry) -> Scored
+  Scored(entry: entry, score: tier(needle, entry.path) * RANK + entry.path.length)
+end
 
 ## 0 for a name that starts with the query, 1 for a path that holds it, 2 for one that holds its letters in order.
 def tier(needle: String, path: String) -> Int

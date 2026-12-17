@@ -138,3 +138,83 @@ def test_the_find_ranks_the_folders_under_the_location() -> Result[Void]
     ok()
   end
 end
+
+# A folder a deny rule hides, named as the folder to list, is answered as missing: neither its name nor the names
+# inside it come back, neither spelled as itself nor through a link that names it.
+def test_the_list_answers_missing_for_a_folder_a_deny_rule_hides() -> Result[Void]
+  H.using(H.Setup(replies: [], compat_password: "secret", deny: ["read_file(secrets)", "read_file(vault)"])) do |h|
+    try Dir.mkdir("#{h.work}/secrets")
+    try Dir.mkdir("#{h.work}/vault")
+    try touch("#{h.work}/secrets/api_key.txt")
+    try touch("#{h.work}/vault/key.txt")
+    try File.symlink("vault", "#{h.work}/to_vault")
+
+    named = try at(h, "list", "&path=secrets")
+    try Test.eq(named.status, 404)
+    try Test.eq(
+      named.text,
+      "{\"_tag\":\"FileNotFoundError\",\"path\":\"secrets\",\"message\":\"Directory not found: secrets\"}",
+    )
+
+    try Test.assert(not named.text.include?("api_key"), "no name inside leaks: #{named.text}")
+
+    linked = try at(h, "list", "&path=to_vault")
+    try Test.eq(linked.status, 404)
+    try Test.assert(not linked.text.include?("key.txt"), "no name inside leaks: #{linked.text}")
+
+    here = try at(h, "list", "")
+    try Test.assert(not here.text.include?("secrets"), "the hidden folder is not listed: #{here.text}")
+    ok()
+  end
+end
+
+# A link named as the folder is followed, as before, but the hiding of its children is judged on the real path too:
+# a rule against the target's children hides them under the link's spelling, and the spellings that come back are
+# still the ones of the request.
+def test_the_list_hides_by_the_real_path_through_a_link() -> Result[Void]
+  H.using(H.Setup(replies: [], compat_password: "secret", deny: ["read_file(b_dir/*)"])) do |h|
+    try Dir.mkdir("#{h.work}/b_dir")
+    try touch("#{h.work}/b_dir/inner.txt")
+    try touch("#{h.work}/b_dir/also.txt")
+    try File.symlink("b_dir", "#{h.work}/to_dir")
+
+    linked = try at(h, "list", "&path=to_dir")
+    try Test.eq(linked.status, 200)
+    try Test.eq(linked.text, data(h, []))
+
+    named = try at(h, "list", "&path=b_dir")
+    try Test.eq(named.text, data(h, []))
+    ok()
+  end
+end
+
+# `fs/find` under a deny rule: the hidden file and the hidden folder (with what is inside it) are not found; a
+# missing location is a 404; a limit that is not a positive number is a 400 and a huge one just caps nothing; a
+# `type` in capital letters is a 400; two hits of one score come back by name.
+def test_the_find_honors_deny_rules_and_rejects_a_bad_limit() -> Result[Void]
+  deny = ["read_file(secret.txt)", "read_file(secretdir)"]
+  H.using(H.Setup(replies: [], compat_password: "secret", deny: deny)) do |h|
+    try Dir.mkdir("#{h.work}/secretdir")
+    try touch("#{h.work}/secret.txt")
+    try touch("#{h.work}/secretnote.txt")
+    try touch("#{h.work}/secretdir/secret_inner.txt")
+    try touch("#{h.work}/main_b.txt")
+    try touch("#{h.work}/main_a.txt")
+
+    found = try at(h, "find", "&query=secret")
+    try Test.eq(found.status, 200)
+    try Test.eq(found.text, data(h, [file("secretnote.txt")]))
+
+    lost = try get(h, "/api/fs/find?location%5Bdirectory%5D=#{h.work}/nope&query=main")
+    try Test.eq(lost.status, 404)
+    try Test.assert(lost.text.include?("\"_tag\":\"LocationNotFoundError\""), "the missing location: #{lost.text}")
+
+    try Test.eq((try at(h, "find", "&query=main&limit=abc")).status, 400)
+    try Test.eq((try at(h, "find", "&query=main&limit=-1")).status, 400)
+    try Test.eq((try at(h, "find", "&query=main&type=FILE")).status, 400)
+    tied = try at(h, "find", "&query=main&type=file&limit=1000000")
+    try Test.eq(tied.status, 200)
+    try Test.eq(tied.text, data(h, [file("main_a.txt"), file("main_b.txt")]))
+    ok()
+  end
+end

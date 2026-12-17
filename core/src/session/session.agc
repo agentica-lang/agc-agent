@@ -588,10 +588,23 @@ def files(sessions: Sessions, id: String) -> Result[Protocol.FileList]
 end
 
 ## Whether a path (absolute) that a client lists under the folder `root` is hidden by a deny rule of `read_file`, as
-## `files` hides it for a session there.
+## `files` hides it for a session there. The rule is asked on the path as spelled and, when the path exists, on its
+## real path too (against the real root): a link does not unhide what it names. Its only caller today is the compat
+## folder list, which also asks about the folder the client named itself.
 def hiding(sessions: Sessions, root: String) -> Result[Fn[String, Bool]]
   rule = try hidden_rule(sessions, root)
-  ok(->(path: String) { rule.map { |hidden| hidden.call(Sandbox.relative(root, path)) }.unwrap_or(false) })
+  real_root = Path.real(root).unwrap_or(root)
+  ok(->(path: String) { rule.map { |hidden| hidden_at(hidden, root, real_root, path) }.unwrap_or(false) })
+end
+
+## Whether `hidden` denies `path` under `root`, by its spelling or by its real path under the real root.
+def hidden_at(hidden: Fn[String, Bool], root: String, real_root: String, path: String) -> Bool
+  return true if hidden.call(Sandbox.relative(root, path))
+
+  case Path.real(path)
+    ok(real) -> hidden.call(Sandbox.relative(real_root, real))
+    error(_) -> false
+  end
 end
 
 ## The folders (and the files, with `with_files`) under `root` that its rules do not hide, read in the caller's task.
