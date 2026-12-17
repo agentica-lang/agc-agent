@@ -140,14 +140,15 @@ def with_reads(app: Bond.App, sessions: Sessions.Sessions, hub: Optional[Hub.Hub
     |> Bond.get("/api/shell", ->(conn) { shell_list(sessions, conn) })
 end
 
-## The writes of a chat: create, prompt, interrupt, rename, delete, the agent and model switches, and the calls the
-## app makes around a turn that Finn has nothing to do for (`view`, `background`, an inbox cancel).
+## The writes of a chat: create, prompt, interrupt, compact, rename, delete, the agent and model switches, and the
+## calls the app makes around a turn that Finn has nothing to do for (`view`, `background`, an inbox cancel).
 def with_writes(app: Bond.App, sessions: Sessions.Sessions, claims: ATS[String, String]) -> Bond.App
   one = "/api/session/:sessionID"
   app
     |> Bond.post("/api/session", ->(conn) { create_session(sessions, conn) })
     |> Bond.post("#{one}/prompt", ->(conn) { prompt_session(sessions, claims, conn) })
     |> Bond.post("#{one}/interrupt", ->(conn) { interrupt_session(sessions, conn) })
+    |> Bond.post("#{one}/compact", ->(conn) { compact_session(sessions, conn) })
     |> Bond.patch(one, ->(conn) { update_session(sessions, conn) })
     |> Bond.delete(one, ->(conn) { delete_session(sessions, claims, conn) })
     |> Bond.post("#{one}/agent", ->(conn) { switch_agent(sessions, conn) })
@@ -1260,6 +1261,19 @@ def interrupt_session(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bo
   oc_id = try Bond.param(conn, "sessionID")
   case Writes.interrupt(sessions, Translate.finn_session_id(oc_id), query_text(conn, "resume"))
     ok(stopped) -> ok(json(conn, 200, "{\"interrupted\":#{stopped}}"))
+    error(e) -> ok(write_failure(sessions, conn, oc_id, e))
+  end
+end
+
+## Compacting from the app: Finn folds now, as `/v1` compacting does, and the item is answered when the fold is
+## done, with the delivery the app asked for echoed back. That deviates from OpenCode, which enqueues the fold to
+## run before the next model call (`steer`) or after the current work (`queue`): here a fold that finds a turn (or
+## another fold) running is the 409 ConflictError, never a queued fold.
+def compact_session(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.Conn]
+  oc_id = try Bond.param(conn, "sessionID")
+  case Writes.compact(sessions, Translate.finn_session_id(oc_id), text_of_body(conn))
+    ok(item) -> ok(json(conn, 200, Wire.encode_compaction(oc_id, item.id, item.delivery, Time.now_ms)))
+    error(e) if e.kind == Protocol.KIND_SESSION_BUSY -> ok(json(conn, 409, Wire.encode_conflict(e.message, oc_id)))
     error(e) -> ok(write_failure(sessions, conn, oc_id, e))
   end
 end

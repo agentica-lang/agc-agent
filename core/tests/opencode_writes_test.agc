@@ -47,6 +47,10 @@ def field(json: JSON.Value, key: String) -> JSON.Value = JSON.get(json, key).unw
 
 def text_of(json: JSON.Value, key: String) -> String = JSON.string(field(json, key)).unwrap_or("")
 
+def bool_of(json: JSON.Value, key: String) -> Bool = JSON.bool(field(json, key)).unwrap_or(false)
+
+def int_of(json: JSON.Value, key: String) -> Int = JSON.int(field(json, key)).unwrap_or(0)
+
 def object_keys(json: JSON.Value) -> List[String]
   case JSON.node(json)
     JSON.Node.Object(map) -> map.keys.sort
@@ -81,6 +85,14 @@ def prompt(h: H.Harness, id: String, message_id: String, text: String) -> Result
 end
 
 def finished(h: H.Harness, id: String) -> Result[Protocol.Session] = H.idle(h, id)
+
+def compact(h: H.Harness, id: String, body: String) -> Result[Reply]
+  write(h, "POST", "/api/session/#{id}/compact", body)
+end
+
+def usage_of(h: H.Harness, id: String) -> Result[JSON.Value]
+  ok(field(try read(h, "/api/experimental/session/#{id}/context/usage"), "data"))
+end
 
 def texts(history: List[Protocol.Message]) -> List[String]
   history.select { |m| m.stop.none? and not m.thinking and m.tool.none? }.map { |m| m.text }
@@ -507,5 +519,108 @@ def test_a_delete_stops_the_turn_that_runs() -> Result[Void]
     H.close(sub)
     H.release(h)
     ok()
+  end
+end
+
+# Compacting from the app folds the history now, as `/v1` does, and answers the compaction item the app waits for:
+# the default delivery is `steer` with a made id, a given id and `delivery: "queue"` are echoed, and the fold really
+# happened (the usage counts it). Two turns fold, as in the manual fold of the context reads.
+def test_compacting_from_the_app_folds_and_answers_the_item() -> Result[Void]
+  replies = ["text.sse", "text.sse", "summary.sse", "text.sse", "text.sse", "summary.sse"]
+  H.using(H.Setup(replies: replies, compat_password: "secret", approvals: false)) do |h|
+    _ = try made(h, "ses_compact1")
+    _ = try prompt(h, "ses_compact1", "msg_compact01", "One.")
+    _ = try finished(h, "ses_compact1")
+    _ = try prompt(h, "ses_compact1", "msg_compact02", "Two.")
+    _ = try finished(h, "ses_compact1")
+
+    folded = try compact(h, "ses_compact1", "{}")
+    try Test.eq(folded.status, 200)
+    item = field(try JSON.parse(folded.text), "data")
+    try Test.eq(text_of(item, "type"), "compaction")
+    try Test.eq(text_of(item, "delivery"), "steer")
+    try Test.eq(text_of(item, "sessionID"), "ses_compact1")
+    try Test.assert(text_of(item, "id").start_with?("msg_"), "no made id: #{folded.text}")
+    try Test.assert(int_of(field(item, "time"), "created") > 0, "no creation time: #{folded.text}")
+    try Test.eq(object_keys(field(item, "payload")), [])
+
+    usage = try usage_of(h, "ses_compact1")
+    try Test.eq(bool_of(usage, "compacted"), true)
+    try Test.eq(int_of(usage, "compactionCount"), 1)
+
+    _ = try made(h, "ses_compact2")
+    _ = try prompt(h, "ses_compact2", "msg_compact03", "One.")
+    _ = try finished(h, "ses_compact2")
+    _ = try prompt(h, "ses_compact2", "msg_compact04", "Two.")
+    _ = try finished(h, "ses_compact2")
+
+    queued = try compact(h, "ses_compact2", "{\"id\":\"msg_client001\",\"delivery\":\"queue\"}")
+    try Test.eq(queued.status, 200)
+    item = field(try JSON.parse(queued.text), "data")
+    try Test.eq([text_of(item, "id"), text_of(item, "delivery")], ["msg_client001", "queue"])
+    Test.eq(int_of(try usage_of(h, "ses_compact2"), "compactionCount"), 1)
+  end
+end
+
+# A compact while a turn runs is the app's 409 ConflictError (Finn cannot fold mid-turn; it does not queue the
+# fold); once the turn ends, the same call answers the item — with one turn of history there is nothing to fold,
+# and the item is answered all the same, as it is for a fresh session.
+def test_a_compact_while_a_turn_runs_conflicts_and_answers_after_it() -> Result[Void]
+  H.using(H.Setup(replies: ["text.sse@hold"], compat_password: "secret")) do |h|
+    _ = try made(h, "ses_busy1")
+    _ = try prompt(h, "ses_busy1", "msg_busy00001", "Go.")
+    _ = try H.next_request(h)
+
+    refused = try compact(h, "ses_busy1", "{}")
+    try Test.eq(refused.status, 409)
+    body = try JSON.parse(refused.text)
+    try Test.eq(text_of(body, "_tag"), "ConflictError")
+    try Test.eq(text_of(body, "resource"), "ses_busy1")
+    try Test.assert(not text_of(body, "message").empty?, "no message: #{refused.text}")
+
+    H.release(h)
+    _ = try finished(h, "ses_busy1")
+    folded = try compact(h, "ses_busy1", "{}")
+    try Test.eq(folded.status, 200)
+    item = field(try JSON.parse(folded.text), "data")
+    try Test.eq([text_of(item, "type"), text_of(item, "delivery")], ["compaction", "steer"])
+    Test.eq(int_of(try usage_of(h, "ses_busy1"), "compactionCount"), 0)
+  end
+end
+
+# A compact with nothing to fold (a fresh session) still answers the item; an unknown session is the reads'
+# SessionNotFoundError, and a bad delivery, a bad id and a body that is no JSON are the prompt's payload error.
+def test_compacting_a_fresh_session_and_the_bad_calls() -> Result[Void]
+  H.using(H.Setup(replies: [], compat_password: "secret")) do |h|
+    _ = try made(h, "ses_fresh1")
+    folded = try compact(h, "ses_fresh1", "{}")
+    try Test.eq(folded.status, 200)
+    item = field(try JSON.parse(folded.text), "data")
+    try Test.eq([text_of(item, "type"), text_of(item, "delivery")], ["compaction", "steer"])
+    try Test.assert(text_of(item, "id").start_with?("msg_"), "no made id: #{folded.text}")
+    try Test.eq(int_of(try usage_of(h, "ses_fresh1"), "compactionCount"), 0)
+
+    bad = [
+      ["{\"delivery\":\"bogus\"}", "Expected \"steer\" | \"queue\""],
+      ["{\"id\":\"nope\"}", "Expected a string starting with \"msg_\""],
+      ["{not json", "Expected a valid JSON body"],
+    ]
+
+    for case_ in bad
+      got = try compact(h, "ses_fresh1", case_[0])
+      parsed = try JSON.parse(got.text)
+      try Test.eq(
+        ["#{got.status}", text_of(parsed, "_tag"), text_of(parsed, "kind")],
+        ["400", "InvalidRequestError", "Payload"],
+      )
+
+      try Test.assert(text_of(parsed, "message").include?(case_[1]), "#{case_[0]}: #{got.text}")
+    end
+
+    gone = try compact(h, "ses_nope", "{}")
+    try Test.eq(gone.status, 404)
+    body = try JSON.parse(gone.text)
+    try Test.eq(text_of(body, "_tag"), "SessionNotFoundError")
+    Test.eq(text_of(body, "sessionID"), "ses_nope")
   end
 end

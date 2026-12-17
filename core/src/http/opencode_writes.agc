@@ -30,6 +30,11 @@ struct Prompted
   text: String
 end
 
+struct Compaction
+  id: String
+  delivery: String
+end
+
 struct Choice
   provider: String
   model: String
@@ -174,6 +179,31 @@ def interrupt(sessions: Sessions.Sessions, id: String, resume: String) -> Result
   end
 
   Sessions.stop_turn(sessions, id, none)
+end
+
+## Folds the history now, as `/v1` compacting does, and gives the item to answer: the id the app sent (a `msg_`, as a
+## prompt's) or one made as a prompt's accepted ids are, and the delivery it asked for (`steer` by default). That
+## nothing folded (the history is short) still answers the item: the app waits for one either way.
+def compact(sessions: Sessions.Sessions, id: String, body_text: String) -> Result[Compaction]
+  body = try object_of(body_text)
+  delivery = "steer"
+  for asked in option_list(try text_of(body, "delivery"))
+    if asked != "steer" and asked != "queue"
+      return error("Expected \"steer\" | \"queue\"\n  at [\"delivery\"]", kind: Protocol.KIND_INVALID)
+    end
+
+    delivery = asked
+  end
+
+  given = try text_of(body, "id")
+  for named in option_list(given)
+    if not named.start_with?(MESSAGE_PREFIX)
+      return error("Expected a string starting with \"msg_\"\n  at [\"id\"]", kind: Protocol.KIND_INVALID)
+    end
+  end
+
+  _ = try Sessions.compact(sessions, id)
+  ok(Compaction(id: given.unwrap_or(new_message_id()), delivery: delivery))
 end
 
 ## The name of the session. A body without a title changes nothing; archiving is not Finn's.
@@ -479,6 +509,9 @@ def original_text(sessions: Sessions.Sessions, id: String, message_id: String, s
     error(_) -> sent
   end
 end
+
+# A message id made as the core makes a prompt's accepted id.
+def new_message_id() -> String = "msg_#{format("%012x", Time.now_ms)}#{OpenSSL.Random.hex(6)}"
 
 def option_list[T](value: Optional[T]) -> List[T]
   case value
