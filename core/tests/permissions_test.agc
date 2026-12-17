@@ -34,6 +34,27 @@ def test_session_answers_allow_a_prefix_or_the_whole_tool() -> Result[Void]
   end
 end
 
+# On the defaults of the server, the usual work runs and only the risky call asks: a write and `ls` run, and
+# `rm` waits.
+def test_on_the_defaults_only_the_risky_call_asks() -> Result[Void]
+  replies = ["write_file.sse", "bash_ls.sse", "bash_rm.sse", "text.sse"]
+  H.using(H.Setup(replies: replies, ask_all: false)) do |h|
+    try File.write_text("#{h.work}/open.txt", "x")
+    id = try H.new_session(h)
+    a = try H.subscribe(h, id)
+    _ = try H.send(h, id, "Write it, list, then remove one.")
+    a = try H.until(a, Protocol.EventKind.ApprovalRequested)
+    asked = try H.approval(a)
+    try Test.eq(asked.preview, "rm open.txt")
+    _ = try H.approve(h, id, asked.approval_id, Protocol.Decision.Deny)
+    a = try H.until(a, Protocol.EventKind.TurnFinished)
+    H.close(a)
+    try Test.eq(H.kinds(a.seen).select { |k| k == "approval_requested" }.size, 1)
+    try Test.eq(H.kinds(a.seen).select { |k| k == "tool_finished" }.size, 3)
+    Test.eq([File.stat("#{h.work}/hello.txt").ok?, File.stat("#{h.work}/open.txt").ok?], [true, true])
+  end
+end
+
 # With accept edits on (PATCH), a write runs without asking; the snapshot shows the mode.
 def test_accept_edits_runs_writes_without_asking() -> Result[Void]
   H.using(H.Setup(replies: ["write_file.sse", "text.sse"])) do |h|
@@ -163,7 +184,7 @@ end
 def test_a_deny_rule_after_an_allow_rule_wins_for_bash() -> Result[Void]
   deny = ["deny read_file(.env*)", "deny bash(rm *)"]
   allowed = try Approval.parse_rules(["allow bash(*)"] + deny)
-  bare = try Approval.parse_rules(deny)
+  bare = try Approval.parse_rules(["ask bash(*)"] + deny)
   root = try Path.real(System.env("TMPDIR").unwrap_or("/tmp"))
   ctx = try Tools.context(root, ->(_name: String) { error("unset") }, true)
   commands = ["rm -rf x", "ls && rm x", "cat .env", "git status"]

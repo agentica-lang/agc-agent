@@ -15,13 +15,16 @@ struct Approvals
   asking: Bool = true
 end
 
-## The extension of a session in `root`: the `allow` and `ask` rules of the project file (when `trusted`), then
-## `Approval.DEFAULTS`, then the server's `rules` (Finn's own denies, then the user's), then the project's deny rules:
-## a project's `allow` or `ask` never wins over a default or a rule of the server, and its denies only refuse more.
+## The extension of a session in `root`: `Approval.BROAD`, then the `allow` and `ask` rules of the project file (when
+## `trusted`), then `Approval.DEFAULTS`, then the server's `rules` (Finn's own denies, then the user's), then the
+## project's deny rules: a project's `allow` or `ask` never wins over a default or a rule of the server, its `ask`
+## wins over `BROAD`, and its denies only refuse more.
 def open(rules: Approval.Rules, root: String, trusted: Bool, asking: Bool) -> Result[Approvals]
+  broad = try Approval.parse_rules(Approval.BROAD)
   defaults = try Approval.parse_rules(Approval.DEFAULTS)
-  all = try Permissions.with_project(Approval.Rules(all: defaults.all + rules.all), root, trusted)
-  ok(Approvals(rules: all.with(root: root), allows: Permissions.Allows(), root: root, asking: asking))
+  project = try Permissions.with_project(Approval.Rules(all: defaults.all + rules.all), root, trusted)
+  all = Approval.Rules(all: broad.all + project.all, root: root)
+  ok(Approvals(rules: all, allows: Permissions.Allows(), root: root, asking: asking))
 end
 
 ## Whether tool calls pass the hook: when it asks, or when a deny rule may refuse one.

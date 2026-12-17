@@ -13,6 +13,13 @@ struct Setup
   rules: Approval.Rules
 end
 
+struct Case
+  rules: Extension.Approvals
+  tool: String
+  input: JSON.Value
+  want: String
+end
+
 def fake_env(name: String) -> Result[String]
   case name
     "PATH" -> System.env("PATH")
@@ -429,6 +436,75 @@ def test_verdicts_follow_the_defaults_and_judge_the_real_path() -> Result[Void]
 
   try Test.eq(verdict(s, "bash", JSON.from({"command": "git status; rm x"})), Tools.Verdict.Ask)
   try Test.eq(verdict(s, "bash", JSON.from({"command": " git status "})), Tools.Verdict.Allow)
+  done(s)
+end
+
+def sh(rules: Extension.Approvals, command: String, want: String) -> Case
+  row(rules, "bash", JSON.from({"command": command}), want)
+end
+
+def row(rules: Extension.Approvals, tool: String, input: JSON.Value, want: String) -> Case
+  Case(rules: rules, tool: tool, input: input, want: want)
+end
+
+# With the approvals on and no rules of the user, the usual work runs and the risky calls ask; a project's `ask` still
+# wins over the broad allows, its `allow` never over an ask of the defaults; the user's `ask` lines bring back the old
+# behaviour; with the approvals off nothing asks.
+def test_the_defaults_ask_only_for_the_risky_calls() -> Result[Void]
+  s = try setup_with([], [], false)
+  try Dir.mkdir("#{s.root}/.finn")
+  project = "{\"permission\": [\"ask bash(npm publish *)\", \"allow bash(rm *)\", \"allow bash(sudo *)\"]}"
+  try File.write_text("#{s.root}/.finn/config.json", project)
+  nothing = Approval.Rules(all: [])
+  open = try Extension.open(nothing, s.root, true, true)
+  bare = try Extension.open(nothing, s.root, false, true)
+  old = try Approval.parse_rules(["ask bash(*)", "ask write_file", "ask edit_file", "ask apply_patch"])
+  asking = try Extension.open(old, s.root, false, true)
+  off = try Extension.open(nothing, s.root, true, false)
+  patch = JSON.from({"input": "*** Begin Patch\n*** Add File: n.txt\n+x\n*** End Patch"})
+  fetch = JSON.from({"url": "https://example.com/a"})
+  rows = [
+    row(bare, "write_file", write("sub/x.txt"), "Allow"),
+    row(bare, "edit_file", edit("a.txt"), "Allow"),
+    row(bare, "apply_patch", patch, "Allow"),
+    sh(bare, "ls", "Allow"),
+    sh(bare, "git status", "Allow"),
+    sh(bare, "npm test", "Allow"),
+    sh(bare, "echo hi > f", "Allow"),
+    sh(bare, "rm x", "Ask"),
+    sh(bare, "ls; rm x", "Ask"),
+    sh(bare, "sudo ls", "Ask"),
+    sh(bare, "git push", "Ask"),
+    sh(bare, "git push origin main", "Ask"),
+    sh(bare, "cat .env", "Ask"),
+    sh(bare, "cat ../outside/secret.txt", "Ask"),
+    sh(bare, "cd #{s.outside}", "Ask"),
+    sh(bare, "echo `echo \\`ls\\``", "Ask"),
+    row(bare, "write_file", write(".git/config"), "Ask"),
+    row(bare, "write_file", write(".finn/config.json"), "Ask"),
+    row(bare, "write_file", write("#{s.outside}/n.txt"), "Ask"),
+    row(bare, "edit_file", edit("#{s.outside}/secret.txt"), "Ask"),
+    row(bare, "read_file", JSON.from({"path": ".env"}), "Ask"),
+    row(bare, "read_file", JSON.from({"path": "#{s.outside}/secret.txt"}), "Ask"),
+    row(bare, "web_fetch", fetch, "Ask"),
+    sh(open, "npm publish --tag x", "Ask"),
+    sh(open, "npm test", "Allow"),
+    sh(open, "rm x", "Ask"),
+    sh(open, "sudo ls", "Ask"),
+    sh(asking, "ls", "Ask"),
+    row(asking, "write_file", write("sub/x.txt"), "Ask"),
+    row(asking, "edit_file", edit("a.txt"), "Ask"),
+    row(asking, "apply_patch", patch, "Ask"),
+    sh(off, "rm x", "Allow"),
+    row(off, "write_file", write(".git/config"), "Allow"),
+    row(off, "web_fetch", fetch, "Allow"),
+  ]
+
+  for row in rows
+    shown = "#{row.tool} #{JSON.encode(row.input)}"
+    try Test.eq([shown, Extension.verdict(row.rules, s.ctx, row.tool, row.input).to_s], [shown, "Verdict.#{row.want}"])
+  end
+
   done(s)
 end
 

@@ -24,7 +24,7 @@ finn serve --approvals
 
 The listener stays on `127.0.0.1`, port 4096; `FINN_COMPAT_PORT` picks another port. Do not confuse it with the port of OpenCode's own server.
 
-`--approvals` makes Finn ask before a call that no rule allows; without it the model runs commands without asking. On its own it asks for every command and edit: give it [a few rules](security.md#ask-only-for-the-risky-calls) so that it asks only for the risky ones.
+`--approvals` makes Finn ask before a risky call; without it the model runs commands without asking. Commands such as `ls` and edits in the session folder run, and `rm`, `sudo`, `git push`, a path outside the folder, a web fetch and an MCP tool ask: see [What asks](security.md#what-asks), and [Ask for more](security.md#ask-for-more) to be asked for every command and edit.
 
 ## HTTPS for another device
 

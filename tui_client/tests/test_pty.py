@@ -108,12 +108,18 @@ def screen_rows(output: bytes, rows: int = ROWS, cols: int = COLS) -> list[str]:
 
 # FINN_TEST_RUN marks the servers of this test run, which `make leftovers` looks for after it.
 KEPT_ENV = ("PATH", "LANG", "TMPDIR", "AGENTICA", "FINN_TEST_RUN")
+ASK_ALL = ["ask bash(*)", "ask write_file", "ask edit_file", "ask apply_patch"]
 
 
 def env_for(base: Path, model: "FakeModel") -> dict[str, str]:
     """Only what the programs need from the host, so that no FINN_*, ANTHROPIC_* or other variable of the developer
     reaches them: a test never calls a real API or reads a real config."""
     kept = {key: value for key, value in os.environ.items() if key in KEPT_ENV or key.startswith("LC_")}
+    # The defaults let a command and an edit run: the panels under test need every call to ask.
+    config = base / "home" / ".config" / "finn"
+    config.mkdir(parents=True, exist_ok=True)
+    if not (config / "config.json").exists():
+        (config / "config.json").write_text(json.dumps({"permission": ASK_ALL}))
     return dict(
         kept,
         TERM="xterm",
@@ -510,7 +516,7 @@ class PtyTest(unittest.TestCase):
         base = self.folder()
         model = self.model([Reply("text.sse")])
         config = base / "home" / ".config" / "finn"
-        config.mkdir(parents=True)
+        config.mkdir(parents=True, exist_ok=True)
         box = {"name": "box", "base_url": model.url, "key_env": "BOX_API_KEY", "models": ["test-model"]}
         (config / "config.json").write_text(json.dumps({"providers": [box]}))
         self.addCleanup(stop_server, base / "state")
@@ -601,7 +607,7 @@ class PtyTest(unittest.TestCase):
         base = self.folder()
         model = self.model([])
         config = base / "home" / ".config" / "finn"
-        config.mkdir(parents=True)
+        config.mkdir(parents=True, exist_ok=True)
         box = {"name": "box", "base_url": model.url, "key_env": "BOX_API_KEY", "models": ["m1", "m2"]}
         (config / "config.json").write_text(json.dumps({"providers": [box]}))
         self.addCleanup(stop_server, base / "state")

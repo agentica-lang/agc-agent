@@ -24,7 +24,7 @@ Finn reads environment variables when the server starts, and a few JSON files. A
 
 | Key | What it does |
 |---|---|
-| `approvals` | `true` makes a call of a [tool that asks](security.md#what-asks) wait for your answer, unless a rule allows it |
+| `approvals` | `true` makes a [risky call](security.md#what-asks) wait for your answer, unless a rule allows it |
 | `host` | the address `finn serve` binds, over `FINN_HOST` (default `127.0.0.1`); a non-loopback bind is an explicit operator choice ([The web UI](server.md#the-web-ui)) |
 | `permission` | the rules, in order: the last one that matches a call allows it, asks or denies it; a file rule covers the file tools, and a `read_file` rule also, best effort, the files that `cat`, `grep` and the like name in `bash` ([how they check bash](security.md#how-rules-check-bash)) |
 | `providers` | OpenAI-compatible APIs of your own ([Providers](providers.md#your-own-provider)) |
@@ -64,7 +64,7 @@ The web users for the web UI login live beside this file, in `webui-users.json` 
 
 ## The project file
 
-`.finn/config.json` in the folder of a session holds `permission` rules for that project. Its `deny` rules always count, after yours, so they can only refuse more. Its `allow` and `ask` rules count only when the folder is trusted (by default every folder is: [Trusted folders](#trusted-folders)), and they come before the defaults (such as the ask for `.env` files), Finn's denies of its own key files and your rules, so they never win over them, nor over its own `deny` rules. A project file that does not read is ignored, all of it, with a warning in the server log (and the banner of `finn`) when a session opens there, and in the report of `/reload`. A file with the old `allow` and `deny` keys is ignored there with a warning that names the rules to write. A project file cannot turn the approvals on or off.
+`.finn/config.json` in the folder of a session holds `permission` rules for that project. Its `deny` rules always count, after yours, so they can only refuse more. Its `allow` and `ask` rules count only when the folder is trusted (by default every folder is: [Trusted folders](#trusted-folders)), and they come after the defaults that allow `bash` and the file tools (so a project's `ask bash(npm publish *)` asks), and before the other defaults (such as the ask for `.env` files and for `rm`), Finn's denies of its own key files and your rules, so they never win over them, nor over its own `deny` rules. A project file that does not read is ignored, all of it, with a warning in the server log (and the banner of `finn`) when a session opens there, and in the report of `/reload`. A file with the old `allow` and `deny` keys is ignored there with a warning that names the rules to write. A project file cannot turn the approvals on or off.
 
 ## Trusted folders
 

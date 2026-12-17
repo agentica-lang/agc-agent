@@ -25,10 +25,22 @@ import Spec from "../tools/spec"
 import Tools from "../tools/tools"
 import WebFetch from "../tools/web_fetch"
 
-## OpenCode's defaults for reads, before the rules of the config: a `.env` file asks, `.env.example` does not. The files
-## of Finn's own folders that hold keys, tokens and the server's address are denied to every tool by `finn_denies`
-## (an `allow` rule of the config comes after and wins).
-DEFAULTS = ["ask read_file(*.env)", "ask read_file(*.env.*)", "allow read_file(*.env.example)"]
+## The defaults before the rules of the config: a `.env` file asks (`.env.example` does not), and so do the folders
+## outside the session and the commands `rm`, `sudo` and `git push`. The files of Finn's own folders that hold keys,
+## tokens and the server's address are denied to every tool by `finn_denies` (an `allow` rule of the config comes after
+## and wins).
+DEFAULTS = [
+  "ask read_file(*.env)",
+  "ask read_file(*.env.*)",
+  "allow read_file(*.env.example)",
+  "ask external_directory(*)",
+  "ask bash(rm *)",
+  "ask bash(sudo *)",
+  "ask bash(git push *)",
+]
+## What runs without asking, before even the project's rules, so that its `ask` rules win over it. The `DEFAULTS`
+## asks, `.git/` and `.finn/` and the paths outside the session folder still ask.
+BROAD = ["allow bash(*)", "allow write_file", "allow edit_file", "allow apply_patch"]
 ## The files of Finn's own folders that no tool reads or writes by default, by their name in the folder.
 SECRET_FILES = ["auth.json", "server.json", "config.json", "chatgpt.json"]
 ## The longest glob of a rule: a match costs up to the length of the pattern times that of the target.

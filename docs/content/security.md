@@ -16,7 +16,7 @@ So run Finn where a mistake costs little:
 
 - in a container or a VM with only the project mounted;
 - as a user that owns only the project;
-- with the approvals on, and read each call before you allow it.
+- with the approvals on, and read each call that asks before you allow it.
 
 Every folder is trusted by default as well: a session loads its repository's own rules, skills, commands, profiles and MCP servers, which start programs. Its `allow` rules let calls run without asking (they never lift your deny rules), and its profiles may replace `plan` and `build`. Set `require_trust` to load them only from the folders you list ([Trusted folders](config.md#trusted-folders)).
 
@@ -29,41 +29,46 @@ Any of these:
 
 `FINN_APPROVALS=0` keeps them off over the file. A project's `.finn/config.json` cannot change them.
 
+With no rules of yours, they ask only for the risky calls ([What asks](#what-asks)). To be asked for every command and edit, see [Ask for more](#ask-for-more).
+
 ## What asks
 
-With the approvals on, a call of these tools waits for your answer unless a rule or an earlier answer allows it: `write_file`, `edit_file`, `apply_patch`, `bash`, `web_fetch`, the MCP tools, and the tools of an [extension](extensions.md) that has `asks: true`.
+With the approvals on and no rules of yours, a call waits for your answer when it is one of these, unless a rule or an earlier answer allows it:
 
-`read_file`, `glob`, `grep`, `todo_write`, `activate_skill` and `run_script` never ask, except for a path outside the session folder: a file tool that reaches there asks like `bash` does, with the approvals on and no rule for the folder (unlike a `bash` command, which runs): an allow rule of `external_directory(FOLDER/*)` covers the folder, and a deny rule refuses it. The folders of the skills the session can load are read without asking, and never written. The calls that a `run_script` script makes are checked one by one, as direct calls.
+- `web_fetch`, the MCP tools, and the tools of an [extension](extensions.md) that has `asks: true`;
+- a `bash` command `rm`, `sudo` or `git push`, in any command of the line (`ls; rm x`), and a `bash` line that tree-sitter-bash cannot read clearly;
+- a path outside the session folder, for `bash` (see [How rules check bash](#how-rules-check-bash)) and for the file tools;
+- a read of a `.env` file, and a change under `.git/` or `.finn/`.
 
-Every `bash` call asks unless an allow rule or an earlier answer allows each of its commands, even one that only reads. A read of a `.env` or `.env.*` file asks too, but `.env.example`, with the `read_file` tool or, best effort, with `cat .env` and the like; an `allow read_file(*)` rule turns that off.
+The other calls of `write_file`, `edit_file`, `apply_patch` and `bash` run without asking: `ls`, `git status`, `npm test`, `echo hi > f` and an edit in the folder. These are the defaults, the rules of [Ask for more](#ask-for-more) turned around: `allow bash(*)`, `allow write_file`, `allow edit_file` and `allow apply_patch`, then `ask external_directory(*)`, `ask bash(rm *)`, `ask bash(sudo *)` and `ask bash(git push *)`. They are a convenience, not a wall: a command can do the same thing written another way ([What rules cannot do](#what-rules-cannot-do)).
 
-When no client is attached for 90 seconds, a call that waits is denied. `finn -p` denies such calls unless you add `--yolo`, which allows the calls of its own turns.
+`read_file`, `glob`, `grep`, `todo_write`, `activate_skill` and `run_script` never ask, except for a path outside the session folder: a file tool that reaches there asks like `bash` does, with the approvals on and no rule for the folder: an allow rule of `external_directory(FOLDER/*)` covers the folder, and a deny rule refuses it. The folders of the skills the session can load are read without asking, and never written. The calls that a `run_script` script makes are checked one by one, as direct calls.
+
+A read of a `.env` or `.env.*` file asks, but not `.env.example`, with the `read_file` tool or, best effort, with `cat .env` and the like; an `allow read_file(*)` rule turns that off.
+
+When no client is attached for 90 seconds, a call that waits is denied. `finn -p` denies such calls unless you add `--yolo`, which allows the calls of its own turns: with the defaults it runs `ls` and edits files, and denies `rm` and a path outside the folder, as the rules say.
 
 `web_fetch` can send data out: its URL, headers and body go to any public host the model names, and what it fetches is untrusted text that may hold instructions aimed at the model (prompt injection); the compact form of a page is that text too, and it hides only what minibot's `html_compact` drops (`hidden`, `aria-hidden`, `display:none`, `visibility:hidden`), so text hidden in another way reaches the model. Only an approval or an operating system sandbox (planned, [#213](https://github.com/agentica-lang/agc-agent/issues/213)) keeps your data in: with the approvals off it runs without asking. With them on, the prompt shows the method, the URL, the headers and the body, an answer for the session covers that call only (the same method, URL, headers and body, so allowing a GET never allows a later POST), and a rule matches the URL whatever the method: `deny web_fetch(https://evil.example/*)` also denies a POST, and `allow web_fetch(https://docs.example.com/*)` allows every kind of call to that host. A rule sees the URL with the scheme and host in lower case, no trailing dot and no default port.
 
 `web_fetch` reaches public addresses only, whatever the approvals say: it refuses a private, loopback, link-local or reserved address (a metadata endpoint such as 169.254.169.254 included), an IP written in any short or numeric form, `localhost`, user info and control characters in the URL, and it connects to the address it checked, so a DNS answer that changes cannot lead elsewhere ([how](tools.md#web_fetch)). When a name resolves to public and private addresses at once, Finn connects to the public ones only and never dials the private one. There is no setting that allows a private address.
 
-## Ask only for the risky calls
+## Ask for more
 
-With the approvals on and no rules, every command and every edit asks. To let the usual work run and be asked only for the rest, put this in `~/.config/finn/config.json` and restart the server:
+The defaults let the usual work run. To be asked for a call that they allow, add an `ask` rule to `~/.config/finn/config.json` and restart the server: your rules come after the defaults, so they win. This brings back the behaviour of the earlier versions, where every command and every edit asked:
 
 ```json
 {
   "approvals": true,
   "permission": [
-    "allow bash(*)",
-    "allow write_file",
-    "allow edit_file",
-    "allow apply_patch",
-    "ask external_directory(*)",
-    "ask bash(rm *)",
-    "ask bash(sudo *)",
-    "ask bash(git push *)"
+    "ask bash(*)",
+    "ask write_file",
+    "ask edit_file",
+    "ask apply_patch"
   ]
 }
 ```
 
-It still asks for a web fetch, an MCP tool, a `.env` file, a change under `.git/` or `.finn/`, and the paths outside the session folder that Finn sees. Add an `ask` line for each command you want to see first. It is a convenience, not a wall: a command can do the same thing written another way ([What rules cannot do](#what-rules-cannot-do)).
+Or ask only for some commands: `"ask bash(npm publish *)"`, `"ask bash(git commit *)"`. A rule that comes after an `ask` can allow a part of it again (`"ask bash(*)", "allow bash(git status *)"`). The defaults are a convenience, not a wall: a command can do the same thing written another way ([What rules cannot do](#what-rules-cannot-do)).
 
 ## Answer
 
@@ -104,11 +109,11 @@ An [extension](extensions.md#prompts-and-events) that changes a call (`Core.Even
 }
 ```
 
-- Before your rules come the defaults: `ask read_file(*.env)`, `ask read_file(*.env.*)` and `allow read_file(*.env.example)`.
-- When no rule matches, the tool's default holds: with the approvals on, the tools of [What asks](#what-asks) ask and the others run.
+- Before your rules come the defaults of [What asks](#what-asks), and the project's rules come before those (below). The defaults, in order: `allow bash(*)`, `allow write_file`, `allow edit_file` and `allow apply_patch`, before the project's rules; then `ask read_file(*.env)`, `ask read_file(*.env.*)`, `allow read_file(*.env.example)`, `ask external_directory(*)`, `ask bash(rm *)`, `ask bash(sudo *)` and `ask bash(git push *)`.
+- When no rule matches, the tool's default holds: with the approvals on, `web_fetch`, the MCP tools and the tools of an extension with `asks: true` ask, and the others run.
 - **Deny rules count with the approvals on or off**, and no answer or mode allows what a rule denies. `ask` and `allow` rules count with the approvals on.
 - With the approvals off, a call that would ask runs, an unclear `bash` line too: only the deny rules count.
-- The rules come from your config file and from the project's `.finn/config.json` ([Configuration](config.md)). The project's `deny` rules always count, after yours; its `allow` and `ask` rules count only under a [trusted folder](config.md#trusted-folders) (by default every folder), before the defaults, Finn's denies of its key files and your rules, so they never win over them.
+- The rules come from your config file and from the project's `.finn/config.json` ([Configuration](config.md)). The project's `deny` rules always count, after yours; its `allow` and `ask` rules count only under a [trusted folder](config.md#trusted-folders) (by default every folder), after the defaults that allow `bash` and the file tools, so its `ask bash(npm publish *)` asks, and before the other defaults, Finn's denies of its key files and your rules, so its `allow bash(rm *)` never wins over the default `ask`.
 - A deny rule of `read_file` also denies `edit_file`, and hides the file from `glob`, `grep` and the `@` completion of `finn`. The rules of `read_file` also check, best effort, the files that `cat`, `head`, `tail`, `grep`, `wc`, `diff` and `cp` name in a `bash` command ([how](#how-rules-check-bash)). The rules of `edit_file` and `write_file` cover the file tools only.
 - An old config with `"allow"` or `"deny"` stops the start, and the message lists its rules as `"allow X"` and `"deny X"` for `permission`.
 - A rule with a space in its tool (`allow bash (git *)`) or a pattern over 256 characters is refused.
@@ -117,7 +122,7 @@ An [extension](extensions.md#prompts-and-events) that changes a call (`Core.Even
 
 Finn reads a `bash` command with [tree-sitter-bash](https://github.com/tree-sitter/tree-sitter-bash) and checks each command of the line by its text: the parts of `;`, `&&`, `||`, `|`, a line end, `( )` and `$( )`. `deny bash(rm *)` refuses `ls && rm x` and `echo $(rm x)`. If any command is denied the call is denied, else if any asks the call asks. A rule matches the command's text as written, so `deny bash(rm *)` does not match `FOO=1 rm x` or `>log rm x`.
 
-A command of `cd`, `rm`, `cp`, `mv`, `mkdir`, `touch`, `chmod`, `chown`, `cat`, `head`, `tail`, `grep`, `wc`, `diff` or `du` with a path outside the session folder also checks `external_directory(FOLDER/*)`, which runs unless a rule says otherwise: `"ask external_directory(*)"` asks for each such folder. A `cd` is checked only by its folder. OpenCode asks for such folders by default; Finn runs them. The `external_directory` rules govern the file tools too (see [What asks](#what-asks)). A path with `$` or a backtick is not followed, and a `cd` does not move the paths of the commands after it.
+A command of `cd`, `rm`, `cp`, `mv`, `mkdir`, `touch`, `chmod`, `chown`, `cat`, `head`, `tail`, `grep`, `wc`, `diff` or `du` with a path outside the session folder also checks `external_directory(FOLDER/*)`, which asks by default (the default `ask external_directory(*)`): an allow rule of `external_directory(FOLDER/*)` covers a folder. A `cd` is checked only by its folder. As in OpenCode, such folders ask by default; with the approvals off they run. The `external_directory` rules govern the file tools too (see [What asks](#what-asks)). A path with `$` or a backtick is not followed, and a `cd` does not move the paths of the commands after it.
 
 The files that `cat`, `head`, `tail`, `grep`, `wc`, `diff` and `cp` read also check `read_file(FILE)`: `cat .env` asks like the `read_file` tool, and `deny read_file(*.env)` denies it. Options and numbers are not files, nor the first word of `grep` (its pattern) unless `-e`, `-f` or `--` is there, nor the last argument of `cp` unless `-t` is there. This is best effort: a glob (`cat .en*`), `$`, `--opt=FILE`, a link, a folder read whole (`grep -r x .`) and other programs (`sed`, `awk`) are not seen. Under `ask *` a read such as `cat README.md` asks, since `read_file(*)` asks. "Always" on these programs allows the same command only.
 
@@ -131,4 +136,4 @@ Keys are stored in `auth.json` and the ChatGPT tokens in `chatgpt.json` in the s
 
 ## What rules cannot do
 
-Rules are a convenience, not a sandbox, and under `allow bash(*)` nothing stops a command from reading or writing any file you can. A subagent's [worktree](tools.md#sub-agents) is no sandbox either: it isolates the Git changes, while the child's commands run as your user and reach what you reach. A worktree starts only in a repository your [trusted folders](config.md#trusted-folders) cover (by default every folder), its Git calls shut out the ambient configuration (global and system files ignored, hooks and the filesystem monitor disabled) and run with no shell, and a repository that defines an externally executing checkout filter allocates nothing, as does one whose Git configuration cannot be inspected; a checkout still trusts the repository's content beyond that. The file rules see only the files that a few `bash` programs name: `read_file(.env)` stops `cat .env` but not `sed -n p .env` or `cat .en*`. A `bash` deny rule matches the text, so it does not see a command written another way (`sudo rm x`, `/bin/rm x`, `"rm" x`, `sh -c 'rm x'`), and `bash(git *)` allows `git -c core.fsmonitor=./x.sh status`, which runs `x.sh`. Until the OS sandbox ([#213](https://github.com/agentica-lang/agc-agent/issues/213)) lands, run Finn in a sandbox or a container to keep the model in.
+Rules are a convenience, not a sandbox, and under the default `allow bash(*)` nothing stops a command from reading or writing any file you can. A subagent's [worktree](tools.md#sub-agents) is no sandbox either: it isolates the Git changes, while the child's commands run as your user and reach what you reach. A worktree starts only in a repository your [trusted folders](config.md#trusted-folders) cover (by default every folder), its Git calls shut out the ambient configuration (global and system files ignored, hooks and the filesystem monitor disabled) and run with no shell, and a repository that defines an externally executing checkout filter allocates nothing, as does one whose Git configuration cannot be inspected; a checkout still trusts the repository's content beyond that. The file rules see only the files that a few `bash` programs name: `read_file(.env)` stops `cat .env` but not `sed -n p .env` or `cat .en*`. A `bash` deny rule matches the text, so it does not see a command written another way (`sudo rm x`, `/bin/rm x`, `"rm" x`, `sh -c 'rm x'`), and `bash(git *)` allows `git -c core.fsmonitor=./x.sh status`, which runs `x.sh`. Until the OS sandbox ([#213](https://github.com/agentica-lang/agc-agent/issues/213)) lands, run Finn in a sandbox or a container to keep the model in.
