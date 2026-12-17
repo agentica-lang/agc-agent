@@ -730,3 +730,32 @@ def test_a_failed_summary_answers_500_leaves_the_history_and_retries() -> Result
     Test.eq(int_of(try usage_of(h, "ses_fail1"), "compactionCount"), 1)
   end
 end
+
+# A compaction id claimed by a session that was deleted through `/v1` (which does not clear this listener's claims)
+# and made again under the same id is no replay of the new session: the repeat folds the new one.
+def test_a_compact_replay_after_recreating_the_session_folds_the_new_one() -> Result[Void]
+  replies = ["text.sse", "text.sse", "summary.sse", "text.sse", "text.sse", "summary.sse"]
+  H.using(H.Setup(replies: replies, compat_password: "secret", approvals: false)) do |h|
+    _ = try made(h, "ses_reinc1")
+    _ = try prompt(h, "ses_reinc1", "msg_reinc01", "One.")
+    _ = try finished(h, "ses_reinc1")
+    _ = try prompt(h, "ses_reinc1", "msg_reinc02", "Two.")
+    _ = try finished(h, "ses_reinc1")
+    folded = try compact(h, "ses_reinc1", "{\"id\":\"msg_compact003\"}")
+    try Test.eq(folded.status, 200)
+    try Test.eq(int_of(try usage_of(h, "ses_reinc1"), "compactionCount"), 1)
+
+    try Test.eq((try H.call(h, "DELETE", Protocol.session_path("ses_reinc1"), "", H.auth(h))).status, 200)
+    _ = try made(h, "ses_reinc1")
+    _ = try prompt(h, "ses_reinc1", "msg_reinc03", "One.")
+    _ = try finished(h, "ses_reinc1")
+    _ = try prompt(h, "ses_reinc1", "msg_reinc04", "Two.")
+    _ = try finished(h, "ses_reinc1")
+
+    repeated = try compact(h, "ses_reinc1", "{\"id\":\"msg_compact003\"}")
+    try Test.eq(repeated.status, 200)
+    item = field(try JSON.parse(repeated.text), "data")
+    try Test.eq(text_of(item, "id"), "msg_compact003")
+    Test.eq(int_of(try usage_of(h, "ses_reinc1"), "compactionCount"), 1)
+  end
+end

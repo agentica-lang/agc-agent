@@ -186,11 +186,14 @@ end
 ## Folds the history now, as `/v1` compacting does, and gives the item to answer: the id the app sent (a `msg_`, as a
 ## prompt's) or one made as a prompt's accepted ids are, and the delivery it asked for (`steer` by default). The id
 ## is claimed as a prompt's is: another session's is a conflict, its own repeat answers the item without folding
-## again, and a fold that fails lets the id go for a retry. That nothing folded (the history is short) still answers
-## the item: the app waits for one either way.
+## again, and a fold that fails lets the id go for a retry. The claim carries the incarnation it was taken under
+## (the session's `created_ms` in `incarnations`): a repeat answers only for that same session, so one made again
+## under the same id folds instead. That nothing folded (the history is short) still answers the item: the app
+## waits for one either way.
 def compact(
   sessions: Sessions.Sessions,
   claims: ATS[String, String],
+  incarnations: ATS[String, Int],
   id: String,
   body_text: String,
 ) -> Result[Compaction]
@@ -214,12 +217,24 @@ def compact(
   claimed = try claim(sessions, claims, given, id)
   if given.some? and not claimed
     _ = try Sessions.folder_of(sessions, id)
-    return ok(Compaction(id: given.unwrap!, delivery: delivery))
+    if ATS.get(incarnations, given.unwrap!) == ok(Sessions.created_ms(sessions, id))
+      return ok(Compaction(id: given.unwrap!, delivery: delivery))
+    end
+
+    # This session's claim is stale (the session was made again under this id, or the claim carries no mark, as a
+    # prompt's does): take it again for the session there is now and fold.
+    claimed = true
+  end
+
+  for message_id in option_list(given)
+    if claimed
+      ATS.put(incarnations, message_id, Sessions.created_ms(sessions, id))
+    end
   end
 
   folded = Sessions.compact(sessions, id)
   if not folded.ok?
-    unclaim(claims, given, claimed)
+    unclaim(claims, given, claimed, some(incarnations))
   end
 
   _ = try folded
@@ -508,10 +523,18 @@ def model_choice(sessions: Sessions.Sessions, reference: JSON.Value) -> Result[C
   end
 end
 
-def unclaim(claims: ATS[String, String], given: Optional[String], claimed: Bool) -> Void
+def unclaim(
+  claims: ATS[String, String],
+  given: Optional[String],
+  claimed: Bool,
+  incarnations: Optional[ATS[String, Int]] = none,
+) -> Void
   for message_id in option_list(given)
     if claimed
       ATS.delete(claims, message_id)
+      for marks in option_list(incarnations)
+        ATS.delete(marks, message_id)
+      end
     end
   end
 end
