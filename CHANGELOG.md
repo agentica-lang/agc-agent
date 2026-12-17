@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- `finn --help` and `finn serve --help` are short and in sections, within 80 columns; `finn user --help` has its own text. The details that they had are in the guide (`finn docs config`).
 - On the compat listener, an image that the OpenCode app attaches to a message (`files` with a `data:` URL) goes to the model, in order and with its name, under the limits of images in messages; a model known to take images says `image` in its `capabilities.input` (new `images` in each provider of `GET /v1/providers`, which a client that does not know it ignores); a `file:` attachment is dropped, as the text names it, and any other file is a `400`; an image that the core refuses is a `400` that says why. The app shows the sent image as a line `[Image: name]` in the message.
 
 ## [finn-20261217105302] - 2026-12-17

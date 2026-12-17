@@ -407,7 +407,7 @@ def run_at(
       password = try asked_twice(input, "New password: ", "Repeat new password: ", read_line, ask)
       try passwd(path, checked, password)
       ok("changed the password of user #{checked}")
-    Cli.Command.Serve, Cli.Command.Version, Cli.Command.Help -> error("not a user command")
+    Cli.Command.Serve, Cli.Command.Version, Cli.Command.Help, Cli.Command.UserHelp -> error("not a user command")
   end
 end
 
