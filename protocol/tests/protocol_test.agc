@@ -358,6 +358,15 @@ def test_replies_round_trip() -> Result[Void]
   try Test.eq(Protocol.decode_session_list(Protocol.encode_session_list(list)), ok(list))
   providers = try decode_fixture("provider_list", &Protocol.decode_provider_list, &Protocol.encode_provider_list)
   try Test.eq(providers.providers.map { |p| p.name }, ["local", "fireworks"])
+  try Test.eq(providers.providers.map { |p| p.images }, [["qwen2.5-0.5b"], []])
+  old = Protocol.decode_provider_list(
+    "{\"provider\":\"p\",\"providers\":[{\"name\":\"p\",\"api\":\"a\",\"models\":[]}]}",
+  )
+
+  try Test.eq(
+    old,
+    ok(Protocol.ProviderList(provider: "p", providers: [Protocol.ProviderInfo(name: "p", api: "a", models: [])])),
+  )
 
   failure = try decode_fixture("failure", &Protocol.decode_failure, &Protocol.encode_failure)
   try Test.eq(failure.kind, Protocol.KIND_APPROVAL_RESOLVED)

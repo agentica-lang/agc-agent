@@ -184,11 +184,13 @@ struct AgentList
   agents: List[AgentSummary]
 end
 
-## A provider a session may use: its own model API, and the models it offers (`/model` lists them).
+## A provider a session may use: its own model API, and the models it offers (`/model` lists them), among which
+## `images` are those known to take images.
 struct ProviderInfo
   name: String
   api: String
   models: List[String]
+  images: List[String] = []
 end
 
 ## The answer of `GET /v1/providers`: what the server offers now, and the provider of a session that names none.

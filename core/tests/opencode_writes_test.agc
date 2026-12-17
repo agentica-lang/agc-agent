@@ -259,10 +259,6 @@ def test_the_writes_refuse_what_they_must_and_start_nothing() -> Result[Void]
       ["/api/session", "{\"title\":5}", "Expected a string"],
       ["/api/session", "{\"location\":{\"directory\":\"relative/dir\"}}", "must be an absolute path"],
       ["/api/session/ses_safe1/prompt", "{\"text\":\"  \\n \"}", "text is empty"],
-      [
-        "/api/session/ses_safe1/prompt", "{\"text\":\"x\",\"files\":[{\"uri\":\"file:///x\"}]}",
-        "files is not supported",
-      ],
       ["/api/session/ses_safe1/prompt", "{\"text\":\"x\",\"agents\":[{\"name\":\"a\"}]}", "agents is not supported"],
       ["/api/session/ses_safe1/prompt", "{\"text\":\"x\",\"skills\":[{\"name\":\"a\"}]}", "skills is not supported"],
       ["/api/session/ses_safe1/prompt", "{\"text\":\"x\",\"resume\":false}", "resume: false is not supported"],

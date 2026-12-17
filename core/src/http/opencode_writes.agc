@@ -1,7 +1,8 @@
 ## The writes of the OpenCode compat app that chatting from the app needs: create a session, send a prompt, interrupt,
 ## rename, delete, and switch the agent and model. Thin over `Sessions`: each reads its body as OpenCode's schema does
 ## and builds the request `/v1` takes, so both APIs check ids, titles and folders alike. What Finn cannot honour
-## (files, agents, skills, a parent, `resume: false`, an unknown model) is an error that says so, never a silent drop.
+## (a file that is no image, agents, skills, a parent, `resume: false`, an unknown model) is an error that says so,
+## never a silent drop.
 ## Pure of Bond: a body text and a session in, a result out.
 
 import Protocol from "pkg/protocol/protocol"
@@ -97,7 +98,8 @@ end
 ## has claimed is a conflict; the same id for the same session starts no second turn.
 def prompt(sessions: Sessions.Sessions, claims: ATS[String, String], id: String, body_text: String) -> Result[Prompted]
   body = try object_of(body_text)
-  try unsupported(body, ["agents", "skills", "files"], true)
+  try unsupported(body, ["agents", "skills"], true)
+  images = try images_of(body)
   for resume in option_list(present(body, "resume"))
     return error("resume: false is not supported", kind: Protocol.KIND_INVALID) if JSON.bool(resume) == ok(false)
   end
@@ -109,7 +111,7 @@ def prompt(sessions: Sessions.Sessions, claims: ATS[String, String], id: String,
   end
 
   words = try required_text(body, "text")
-  return error("text is empty\n  at [\"text\"]", kind: Protocol.KIND_INVALID) if words.strip.empty?
+  return error("text is empty\n  at [\"text\"]", kind: Protocol.KIND_INVALID) if words.strip.empty? and images.empty?
 
   given = try text_of(body, "id")
   for named in option_list(given)
@@ -118,9 +120,15 @@ def prompt(sessions: Sessions.Sessions, claims: ATS[String, String], id: String,
     end
   end
 
-  try Protocol.decode_send_message(Protocol.encode_send_message(Protocol.SendMessage(text: words, id: given)))
+  attached: Optional[List[Protocol.ImageInput]] = none
+  if not images.empty?
+    attached = some(images)
+  end
+
+  checked = Protocol.SendMessage(text: words, id: given, images: attached)
+  try Protocol.decode_send_message(Protocol.encode_send_message(checked))
   claimed = try claim(sessions, claims, given, id)
-  sent = Sessions.send(sessions, id, words, true, given)
+  sent = Sessions.send(sessions, id, words, true, given, images)
   if not sent.ok?
     unclaim(claims, given, claimed)
   end
@@ -133,6 +141,29 @@ def prompt(sessions: Sessions.Sessions, claims: ATS[String, String], id: String,
   end
 
   ok(Prompted(id: message_id, text: shown))
+end
+
+## The images of the prompt's `files`, in order: those in `data:` URLs, which the core checks as it does those of
+## `/v1`. A `file:` URL is dropped: the text of the prompt names the file (`@path`) and the model reads it with its own
+## tools, under Finn's rules. Any other attachment is refused.
+def images_of(body: JSON.Value) -> Result[List[Protocol.ImageInput]]
+  images: List[Protocol.ImageInput] = []
+  for files in option_list(present(body, "files"))
+    listed = JSON.list(files)
+    return error("Expected an array\n  at [\"files\"]", kind: Protocol.KIND_INVALID) if not listed.ok?
+
+    for file in listed.unwrap!
+      given = try text_of(file, "uri")
+      return error("Missing key\n  at [\"files\"][\"uri\"]", kind: Protocol.KIND_INVALID) if given.none?
+
+      uri = given.unwrap!
+      next if uri.start_with?("file://")
+
+      images = images.push(try data_image(uri, try shown_name(file)))
+    end
+  end
+
+  ok(images)
 end
 
 ## Whether a running turn was interrupted. `resume` is the app's `?resume=`: Finn's queued messages go with the
@@ -352,6 +383,52 @@ def unsupported(body: JSON.Value, names: List[String], lists: Bool = false) -> R
   end
 
   ok()
+end
+
+# The app names an image by its path on the desktop: the file name is what to show. A blank name is no name, which the
+# core refuses.
+def shown_name(file: JSON.Value) -> Result[Optional[String]]
+  for name in option_list(try text_of(file, "name"))
+    parts = name.replace("\\", "/").split("/")
+    last = parts[parts.size - 1]
+    return ok(some(last)) if not last.strip.empty?
+  end
+
+  ok(none)
+end
+
+# What the type of the bytes is, the core decides by their first bytes; the type of the URL only keeps out what is no
+# image, so that a PDF or a text is not taken for a broken image.
+def data_image(uri: String, name: Optional[String]) -> Result[Protocol.ImageInput]
+  parts = uri.split(",")
+  head = parts[0]
+  kind = ""
+  if head.start_with?("data:")
+    kind = head.slice(5, head.length - 5).split(";")[0]
+  end
+
+  if kind.empty? and head.start_with?("data:")
+    kind = "text/plain"
+  end
+
+  if not kind.start_with?("image/")
+    what = kind
+    if what.empty?
+      what = head
+    end
+
+    if what.length > 24
+      what = what.slice(0, 24)
+    end
+
+    return error("#{what} is not supported: only images in data: URLs are", kind: Protocol.KIND_INVALID)
+  end
+
+  if parts.size != 2 or not head.end_with?(";base64")
+    return error("the data: URL of an image is not base64", kind: Protocol.KIND_INVALID)
+  end
+
+  ok(Protocol.ImageInput(data: parts[1], name: name))
 end
 
 def agent_of(body: JSON.Value) -> Result[Void]
