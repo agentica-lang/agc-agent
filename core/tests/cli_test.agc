@@ -14,6 +14,11 @@ def test_no_arguments_shows_help() -> Result[Void]
   Test.eq(Cli.parse(["-h"]), ok(Cli.Command.Help))
 end
 
+def test_the_help_fits_a_terminal_of_80_columns() -> Result[Void]
+  lines = Cli.output(Cli.Command.Help).split("\n") + Cli.output(Cli.Command.UserHelp).split("\n")
+  Test.eq(lines.select { |line| line.length > 80 }, [])
+end
+
 def test_unknown_arguments_fail() -> Result[Void] = Test.error?(Cli.parse(["--nope"]))
 
 def test_the_user_commands_parse() -> Result[Void]
@@ -25,7 +30,7 @@ def test_the_user_commands_parse() -> Result[Void]
   try Test.eq(Cli.parse(["user", "passwd", "ana", "--password-stdin"]), ok(Cli.Command.UserPasswd("ana", stdin)))
   try Test.eq(Cli.parse(["user", "list"]), ok(Cli.Command.UserList))
   try Test.eq(Cli.parse(["user", "remove", "ana"]), ok(Cli.Command.UserRemove("ana")))
-  Test.eq(Cli.parse(["user", "--help"]), ok(Cli.Command.Help))
+  Test.eq(Cli.parse(["user", "--help"]), ok(Cli.Command.UserHelp))
 end
 
 def test_the_bind_host_comes_from_the_environment_or_the_config_file() -> Result[Void]

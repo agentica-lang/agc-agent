@@ -7,6 +7,7 @@ def main() -> Void
     ok(Cli.Command.Serve) -> Core.serve(Core.registry())
     ok(Cli.Command.Version) -> puts(Cli.output(Cli.Command.Version))
     ok(Cli.Command.Help) -> puts(Cli.output(Cli.Command.Help))
+    ok(Cli.Command.UserHelp) -> puts(Cli.output(Cli.Command.UserHelp))
     ok(command) ->
       case Users.run(command, ->(name) { System.env(name) }, Users.stdin_reader(command), &Users.ask_hidden)
         ok(text) ->
@@ -21,7 +22,7 @@ def main() -> Void
 
     error(e) ->
       IO.warn(e.message)
-      IO.warn(Cli.USAGE)
+      IO.warn(Cli.usage(System.args()))
       System.exit(2)
   end
 end
