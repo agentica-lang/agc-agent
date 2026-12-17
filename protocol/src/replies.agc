@@ -1,5 +1,6 @@
 ## The bodies the server answers with.
 
+import Errors from "errors"
 import Events from "events"
 import Images from "images"
 import Kinds from "kinds"
@@ -312,6 +313,8 @@ struct Message
   tool: Optional[Events.ToolStarted] = none
   done: Optional[Events.ToolFinished] = none
   stop: Optional[Events.TurnFinished] = none
+  ## With `stop`, the error that the turn met before it ended as `error`.
+  failure: Optional[Errors.Failure] = none
   ## On the first tool call of a round that said something before it: the text of that round. The turn's answer, which
   ## comes after its tool calls, still holds that text; a client that draws the history in its place shows it here and
   ## drops it from the answer.
@@ -689,6 +692,7 @@ struct MessageWire
   stop: JSON.Field[String]
   turn_id: JSON.Field[String]
   max_tokens: JSON.Field[Int]
+  failure: JSON.Field[Errors.Failure]
   lead: JSON.Field[String]
   images: JSON.Field[List[Images.ImageInfo]]
 end
@@ -756,6 +760,7 @@ def message_wire(m: Message) -> MessageWire
     stop: Wire.field(m.stop.map { |f| Events.stop_reason_name(f.stop_reason) }),
     turn_id: Wire.field(m.stop.map { |f| f.turn_id }),
     max_tokens: Wire.field(m.stop.map { |f| f.max_tokens }.unwrap_or(none)),
+    failure: Wire.field(m.failure),
     lead: Wire.field(m.lead),
     images: Images.listed(m.images),
   )
@@ -782,6 +787,7 @@ def message_of_wire(wire: MessageWire) -> Result[Message]
           max_tokens: Wire.optional(wire.max_tokens),
         )
       },
+      failure: Wire.optional(wire.failure),
       lead: Wire.optional(wire.lead),
       images: Wire.optional(wire.images).unwrap_or([]),
     ),
