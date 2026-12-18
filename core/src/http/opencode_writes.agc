@@ -1,8 +1,8 @@
 ## The writes of the OpenCode compat app that chatting from the app needs: create a session, send a prompt, interrupt,
 ## rename, archive, delete, and switch the agent and model. Thin over `Sessions`: each reads its body as OpenCode's
 ## schema does and builds the request `/v1` takes, so both APIs check ids, titles and folders alike. What Finn cannot
-## honour (a file that is no image, agents, skills, a parent, `resume: false`, an unknown model) is an error that says so,
-## never a silent drop.
+## honour (a file that is no image, agents, skills, a parent, `resume: false`, an unknown model) is an error that says
+## so, never a silent drop.
 ## Pure of Bond: a body text and a session in, a result out.
 
 import Protocol from "pkg/protocol/protocol"
