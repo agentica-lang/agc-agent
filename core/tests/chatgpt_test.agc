@@ -487,7 +487,43 @@ def test_the_calls_of_a_session_reach_one_prompt_cache() -> Result[Void]
   end
 end
 
-def test_a_subagent_shares_the_prompt_cache_of_its_parent() -> Result[Void]
+# A 401 may bring the login of another account, so the state of the old one does not go with the new token.
+def test_a_renewed_login_drops_the_turn_state() -> Result[Void]
+  replies = ["write_file.sse@state=ts-1", "401:codex_unauthorized.json", "codex_refreshed.json", "text.sse"]
+  with_login(replies) do |h|
+    id = try H.new_session_in(h, h.work, none, some("chatgpt"))
+    a = try H.subscribe(h, id)
+    _ = try H.send(h, id, "Write hello.txt.")
+    a = try H.until(a, Protocol.EventKind.TurnFinished)
+    H.close(a)
+    try Test.eq(H.stop_reason(a), "end_turn")
+    seen = (try requests(h, 4)).select { |call| call.path == "/codex/responses" }
+    Test.eq(
+      seen.map { |call| "#{bearer(call)} #{header(call, "x-codex-turn-state")}" },
+      ["at-secret-1 ", "at-secret-1 ts-1", "at-secret-2 "],
+    )
+  end
+end
+
+def test_a_compaction_names_the_prompt_cache() -> Result[Void]
+  with_login(["text.sse", "text.sse", "summary.sse"]) do |h|
+    id = try H.new_session_in(h, h.work, none, some("chatgpt"))
+    a = try H.subscribe(h, id)
+    for text in ["Say hello.", "Again."]
+      _ = try H.send(h, id, text)
+      a = try H.until(a, Protocol.EventKind.TurnFinished)
+    end
+
+    H.close(a)
+    folded = try H.post(h, Protocol.compact_path(id), "")
+    try Test.eq((try Protocol.decode_compacted(folded.text)).compacted, true)
+    summary = (try requests(h, 3))[2]
+    try Test.eq(cache_ids(summary), [id, id, id])
+    Test.eq(JSON.get(try JSON.parse(summary.body), "prompt_cache_key"), ok(JSON.from(id)))
+  end
+end
+
+def test_a_subagent_uses_the_cache_key_of_its_parent() -> Result[Void]
   with_login(["agent.sse", "text.sse", "text.sse"], &shared_with_subagent, some(1))
 end
 

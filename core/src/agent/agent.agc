@@ -179,6 +179,7 @@ def run(started: Turn) -> Outcome
   tool_rounds = 0
   refused = false
   shown: ATS[String, Bool] = ATS.new()
+  states: ATS[String, String] = ATS.new()
   while tool_rounds < turn.max_rounds
     more = turn.link.take.call(0)
     if not more.empty?
@@ -195,10 +196,11 @@ def run(started: Turn) -> Outcome
 
     current = turn
     shown.put(SHOWN, false)
+    states.put(STATE, turn.turn_state)
     renewal = with_token(
       turn.provider,
       turn.refresh,
-      ->(p: LLM.Provider) { call_model(current.with(provider: p), asked, shown) },
+      ->(p: LLM.Provider) { call_model(current.with(provider: p, turn_state: taken_state(states)), asked, shown) },
     )
 
     turn = renewed(turn, renewal.fresh)
@@ -337,6 +339,7 @@ private
 
 # The key of the flag that tells whether a call streamed text to the client: a refusal after that is not retried.
 SHOWN = "shown"
+STATE = "state"
 LOCAL_HOSTS = ["http://127.0.0.1:", "http://localhost:", "http://[::1]:", "http://0.0.0.0:"]
 
 EMPTY = LLM.Response(
@@ -505,11 +508,18 @@ def past_limit(turn: Turn, context: Int) -> Bool
   true
 end
 
-# The turn and the session go on with a provider of a fresh token.
+# The turn state for the first try of a call only: the try after a 401 may be on another account.
+def taken_state(states: ATS[String, String]) -> String
+  state = states.get(STATE).unwrap_or("")
+  states.put(STATE, "")
+  state
+end
+
+# The turn and the session go on with a provider of a fresh token, without the turn state of the old one.
 def renewed(turn: Turn, fresh: Optional[LLM.Provider]) -> Turn
   for provider in option_list(fresh)
     turn.link.renewed.call(provider)
-    return turn.with(provider: provider)
+    return turn.with(provider: provider, turn_state: "")
   end
 
   turn

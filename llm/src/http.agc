@@ -236,6 +236,12 @@ def start_stream[S](config: Config, wire: Wire[S], request: Types.Request) -> Re
       close_lease(lease)
       error(e)
     ok(http) ->
+      # The first state stays for the later tries too, also when this stream fails.
+      state = state_of(wire, http, extra)
+      if not state.empty?
+        extra = extra.put(wire.state_header, state)
+      end
+
       events: Channel[Types.Event] = Channel.new(EVENTS_CAPACITY)
       current: Channel[Client.Stream] = Channel.new(1)
       _ = current.send(http, 0)
@@ -463,11 +469,16 @@ def read_once[S](job: Job[S], http: Client.Stream) -> Result[Types.Response]
 
   response = try job.wire.finish.call(state)
   try send(job, Types.Event.Stop(response.stop_reason))
-  ok(response.with(turn_state: state_of(job.wire, http)))
+  ok(response.with(turn_state: state_of(job.wire, http, job.extra)))
 end
 
-def state_of[S](wire: Wire[S], http: Client.Stream) -> String
+# The state the request had, else the one of the response.
+def state_of[S](wire: Wire[S], http: Client.Stream, sent: Map[String, String]) -> String
   return "" if wire.state_header.empty?
+
+  for state in option_list(sent.get(wire.state_header))
+    return state
+  end
 
   HTTP.header_values(http.headers, wire.state_header).take(1).join("")
 end

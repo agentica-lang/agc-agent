@@ -119,8 +119,8 @@ struct Response
   usage: Usage
   ## The provider's id of the answer; `""` when it gives none.
   id: String = ""
-  ## Routes the next calls of the turn to the server that has its cache (`Request.turn_state`); `""` when the provider
-  ## gives none.
+  ## The state for the next calls of the turn (`Request.turn_state`), which routes them to the server that has its
+  ## cache: the one the request had, else the one the provider gave; `""` without either.
   turn_state: String = ""
 end
 

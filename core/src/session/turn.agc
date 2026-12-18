@@ -502,6 +502,7 @@ def compaction_of(setup: Session.Setup, window: Int) -> Compaction.Settings
     api_key: setup.api_key,
     extra: setup.extra,
     headers: headers_of(setup),
+    cache_key: cache_key(setup),
     artifacts: artifacts(setup),
   )
 
@@ -1368,7 +1369,7 @@ def not_sent(state: Session.State, count: Int, why: String) -> Session.State
   Stream.emit(state, Protocol.Event.Error(Protocol.Failure(kind: Protocol.KIND_QUEUE_DROPPED, message: message)))
 end
 
-# A subagent shares the prompt cache of its parent.
+# A subagent uses the key of its parent.
 def cache_key(setup: Session.Setup) -> String = setup.parent.unwrap_or(setup.id)
 
 # The headers of the provider's calls, with the id of the session and its cache key where they ask for them.
