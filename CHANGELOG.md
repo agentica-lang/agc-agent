@@ -2,7 +2,10 @@
 
 ## [Unreleased]
 
+## [finn-20261218172310] - 2026-12-18
+
 - The model can look at the images of your disk: `read_file` on a PNG, JPEG, GIF or WebP file gives the image to a model that takes images, within the limits of images in messages; any other model gets an error that says so.
+- A message of text alone is no longer refused because the history is over an image limit.
 - ChatGPT sessions take images: the models of a ChatGPT login were never known to take them, so every image was refused unless `image_models` or `FINN_IMAGE_MODELS` listed the model.
 - OpenCode Go sessions send their requests compressed with gzip, as OpenCode does.
 - A stop of a session's turn no longer stops its subagents' turns: `/stop` (and `POST /v1/sessions/ID/stop`) stops the session only, and a background child's turn ends only by finishing, `agent_stop`, `agent_delete` or its parent going away, or its timeout; a child's wake still parks after such a stop, as today, until the next user message.
@@ -11,6 +14,9 @@
 - A fold of the history is no longer invisible: it logs in `server.log` (with the session and the messages it folded, or why a compact folded nothing), streams a `compaction_finished` event (`manual` for a compact a client sent, `auto` past the limit) that the line and TUI clients note, and on the compat listener becomes the app's `session.compaction.ended`, so Compact shows its result instead of appearing to do nothing.
 - On the compat listener, the OpenCode app's Compact button no longer gets a 404: `POST /api/session/:sessionID/compact` folds the history now, as `/v1` compacting does, and answers the compaction item with the id and delivery asked for (`steer` by default, echoed though the fold runs at once); a session with work running answers `409` `ConflictError` instead of a queued fold, and one with nothing to fold still answers the item. The compaction id is claimed as a prompt's is (another session's id answers the compaction 409, its own repeat answers without refolding), and a fold whose summary fails answers 500 with the fold's reason, leaving the history whole for a retry.
 - On the compat listener, the OpenCode app no longer gets a 404 for its context, list, goal, push, job and shell calls: a session's context and its usage and raw index, the discovered skills, slash commands and MCP servers of a location, its session forms, the usage limits (null), the goal RPC's explicit no-goal answer, push with no devices, and the background jobs and running shells of the sessions.
+
+## [finn-20261217193815] - 2026-12-17
+
 - On the compat listener, the folder picker of the OpenCode app works: `GET /api/fs/list` lists the folders and files of any folder the server can read (names only, links and what a deny rule of `read_file` hides left out, at most 5000 entries) and `GET /api/fs/find` ranks the folders or files under the location by a query, with the bounds of the `@` list of a session; a session can then be started in the folder picked.
 - On the compat listener, the OpenCode app shows why a turn failed when it reads the messages: the assistant message and the idle row of a failed turn carry its `error` (the type and message that the stream tells and the terminal shows, such as a provider's refusal), also after a restart. `GET /v1/sessions/ID` gives the `failure` of such a turn in its `stop` item.
 
