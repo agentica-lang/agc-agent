@@ -1500,6 +1500,7 @@ def summary_now(found: Cached) -> Protocol.SessionSummary
     updated_s: found.modified_s,
     title: cut.split("").map { |c| Folder.printable(c) }.join(""),
     empty: found.listing.empty,
+    archived_ms: found.listing.archived_ms,
   )
 end
 

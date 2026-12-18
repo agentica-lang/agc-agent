@@ -305,6 +305,35 @@ def test_the_title_side_file_is_written_again_from_the_record() -> Result[Void]
   Test.assert(not port.read_text.call(side).ok?, "a delete takes the side file")
 end
 
+# The archive state reads back as it was written, belongs to the whole file and stays out of a copy; a failed record
+# leaves the side file as it was, and a load writes the side file again from the record.
+def test_the_archive_state_round_trips_and_is_not_copied() -> Result[Void]
+  port = Store.memory(["/s"])
+  header = Store.Header(id: "s1", cwd: "/w", model: "m", created_ms: 1)
+  file = try Store.create(port, "/s", header)
+  side = "/s/s1.archived.json"
+  try Test.eq((try Store.load(file)).archived_ms, none)
+  try Store.append_archived(file, some(5))
+  saved = try Store.load(file)
+  try Test.eq([saved.archived_ms, (try Store.listing(file)).archived_ms], [some(5), some(5)])
+  try Test.eq(saved.skipped, 0)
+
+  copy = try Store.copy(file, "/s", header.with(id: "s2"), 1)
+  try Test.eq([(try Store.load(copy)).archived_ms, (try Store.listing(copy)).archived_ms], [none, none])
+
+  broken = Store.Ref(port: port.with(append: ->(_path: String, _text: String) { error("disk full") }), path: file.path)
+  try Test.assert(not Store.append_archived(broken, none).ok?, "a failed record is reported")
+  try Test.eq((try Store.listing(file)).archived_ms, some(5))
+
+  try port.replace.call(side, "{}")
+  _ = try Store.load(file)
+  try Test.eq((try Store.listing(file)).archived_ms, some(5))
+  try Store.append_archived(file, none)
+  try Test.eq([(try Store.load(file)).archived_ms, (try Store.listing(file)).archived_ms], [none, none])
+  try Store.remove(file)
+  Test.assert(not port.read_text.call(side).ok?, "a delete takes the side file")
+end
+
 # The ids of OpenCode sessions: every session id of the server has one, no two have the same, and each gives back
 # its own.
 def test_the_compat_session_ids_are_one_to_one() -> Result[Void]

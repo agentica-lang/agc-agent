@@ -19,6 +19,7 @@ struct SessionInfo
   outcome: Optional[String] = none
   busy_ms: Optional[Int] = none
   idle_ms: Optional[Int] = none
+  archived_ms: Optional[Int] = none
   title: Optional[String] = none
   model_id: Optional[String] = none
   provider_id: Optional[String] = none

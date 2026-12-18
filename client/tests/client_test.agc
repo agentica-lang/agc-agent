@@ -105,19 +105,19 @@ def test_the_hint_to_come_back() -> Result[Void]
   Test.eq([Client.resume_hint("finn", "s12", true), Client.resume_hint("finn chat", "", false)], [none, none])
 end
 
-# The list to resume leaves out the empty sessions and the current one; their numbers go to the others, but an id still
-# picks one.
+# The list to resume leaves out the empty and archived sessions and the current one; their numbers go to the others,
+# but an id still picks one.
 def test_resume_picks_by_number_or_id() -> Result[Void]
   sessions = ["a1", "e0", "b2"].map { |id|
     Protocol.SessionSummary(id: id, cwd: "/w", model: "m", api: "openai", empty: id == "e0")
   }
 
-  list = Protocol.SessionList(sessions: sessions)
+  list = Protocol.SessionList(sessions: [sessions[0].with(id: "z9", archived_ms: some(1))] + sessions)
   try Test.eq(Client.listing(list), ["1. a1  m  /w", "2. b2  m  /w"])
   try Test.eq(Client.pick(list, "2"), ok("b2"))
   try Test.eq(Client.listing(list, "a1"), ["1. b2  m  /w"])
   try Test.eq(Client.pick(list, "1", "a1"), ok("b2"))
-  try Test.eq([Client.pick(list, "a1"), Client.pick(list, "e0")], [ok("a1"), ok("e0")])
+  try Test.eq(["a1", "e0", "z9"].map { |id| Client.pick(list, id) }, [ok("a1"), ok("e0"), ok("z9")])
   Test.error?(Client.pick(list, "3"))
 end
 

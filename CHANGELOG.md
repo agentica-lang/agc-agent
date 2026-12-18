@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Sessions can be archived and restored from the OpenCode app (`PATCH /api/session/ID` with `archived`): an archived session leaves the lists of the app on every device, and those of Finn's own clients and web page, and still opens by its id.
+
 ## [finn-20261218172310] - 2026-12-18
 
 - The model can look at the images of your disk: `read_file` on a PNG, JPEG, GIF or WebP file gives the image to a model that takes images, within the limits of images in messages; any other model gets an error that says so.

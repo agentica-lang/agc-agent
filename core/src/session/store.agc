@@ -26,6 +26,8 @@ SETTINGS_EXTENSION = ".settings.json"
 PROMPT_EXTENSION = ".prompt.json"
 ## Beside a session file: its title, for the same reason.
 TITLE_EXTENSION = ".title.json"
+## Beside a session file: when it was archived, for the same reason.
+ARCHIVED_EXTENSION = ".archived.json"
 ## A listing looks this far into a file for the first user message: the lines, and the bytes.
 TITLE_LINES = 64
 TITLE_BYTES = 262_144
@@ -99,6 +101,8 @@ struct Saved
   profile: Optional[String] = none
   ## The name of the last `title` record of the whole file, none before one.
   title: Optional[String] = none
+  ## When the last `archived` record of the whole file archived the session; none when it is not archived.
+  archived_ms: Optional[Int] = none
   ## The last event id of the whole file, the number of its approval requests and of its turns, and its last `usage`.
   last_id: Int = 0
   approvals: Int = 0
@@ -188,6 +192,7 @@ end
 struct Listing
   ## The title of the file beside the session, none while it has no name of its own.
   named: Optional[String] = none
+  archived_ms: Optional[Int] = none
   model: Optional[String] = none
   provider: Optional[String] = none
   api: Optional[String] = none
@@ -254,6 +259,7 @@ def remove(file: Ref) -> Result[Void]
   _ = file.port.remove.call(settings_file(file.path))
   _ = file.port.remove.call(prompt_file(file.path))
   _ = file.port.remove.call(title_file(file.path))
+  _ = file.port.remove.call(archived_file(file.path))
   empty: List[String] = []
   for id in artifact_ids(file).unwrap_or(empty)
     _ = file.port.remove.call(artifact_path(file, id))
@@ -435,6 +441,19 @@ def write_title(file: Ref, title: String) -> Result[Void]
   file.port.replace.call(title_file(file.path), JSON.encode(JSON.object({"title": JSON.from(title)})))
 end
 
+## Archives the session at `at` or, with none, restores it; the state is the whole file's, as the title is. The side
+## file goes first: a list reads it again when the session file grows, so the record makes the new state seen.
+def append_archived(file: Ref, at: Optional[Int]) -> Result[Void]
+  before = side_archived(file)
+  try write_archived(file, at)
+  written = append(file, {"type": JSON.from("archived"), "at_ms": JSON.from(at)})
+  if not written.ok?
+    _ = write_archived(file, before)
+  end
+
+  written
+end
+
 def save_prompt(file: Ref, prompt: Prompt) -> Result[Void]
   text = JSON.encode(JSON.from(prompt))
   return error("a prompt of #{text.bytesize} bytes is over #{MAX_LINE_BYTES}") if text.bytesize > MAX_LINE_BYTES
@@ -506,17 +525,15 @@ end
 
 ## A new session file of `header` (0600) with the records of the branch that ends at `leaf`. Waiting wakes stay
 ## with the original session: `parked`, `parked_set` and `pending` records are left out, so the copy starts with
-## none, and a job `source` on a kept `user`/`queued` record (or in its wake lists) is dropped with them: job
-## ids are per session, so a receipt rebuilt from it would swallow the copy's own first job note. A copy that
-## fails is removed.
+## none (nor is it archived), and a job `source` on a kept `user`/`queued` record (or in its wake lists) is dropped
+## with them: job ids are per session, so a receipt rebuilt from it would swallow the copy's own first job note. A copy
+## that fails is removed.
 def copy(file: Ref, dir: String, header: Header, leaf: Int) -> Result[Ref]
   entries = try read_entries(file)
   return error("no entry #{leaf}", kind: Protocol.KIND_INVALID) if not entry?(entries, leaf)
 
   created = try create(file.port, dir, header)
-  kept = branch(entries, leaf).select do |record|
-    record.kind != "parked" and record.kind != "parked_set" and record.kind != "pending"
-  end
+  kept = branch(entries, leaf).select { |record| not NOT_COPIED.include?(record.kind) }
 
   text = kept.map { |record| "#{copied_line(record)}\n" }.join("")
   written = copied_content(file, created, text)
@@ -548,6 +565,7 @@ def listing(file: Ref) -> Result[Listing]
         JSON.parse(file.port.read_text.call(title_file(file.path)).unwrap_or("")).unwrap_or(JSON.object({})),
         "title",
       ),
+      archived_ms: side_archived(file),
       model: side_field(side, "model"),
       provider: side_field(side, "provider"),
       api: side_field(side, "api"),
@@ -731,6 +749,10 @@ def load(file: Ref, leaf: Optional[Int] = none) -> Result[Saved]
     end
   end
 
+  if side_archived(file) != whole.archived_ms
+    _ = write_archived(file, whole.archived_ms)
+  end
+
   ok(whole)
 end
 
@@ -794,6 +816,7 @@ ARTIFACT_BYTES = 1_048_576
 ARTIFACT_COUNT = 256
 ## The job receipts a load remembers, oldest dropped past this many (as `receipt_of` of `turn.agc` keeps live).
 JOB_RECEIPTS_MAX = 1024
+NOT_COPIED = ["parked", "parked_set", "pending", "archived"]
 
 struct Settings
   model: Optional[String] = none
@@ -1000,6 +1023,7 @@ def totals(saved: Saved, entries: Entries) -> Saved
   usage: Optional[JSON.Value] = none
   settings = Settings()
   title: Optional[String] = none
+  archived_ms: Optional[Int] = none
   for at in entries.order
     record = entries.records[at]
     case record.kind
@@ -1030,12 +1054,14 @@ def totals(saved: Saved, entries: Entries) -> Saved
       "ids" -> reserved = JSON.int(JSON.get(json_of(record), "until").unwrap_or(JSON.null())).unwrap_or(reserved)
       "settings" -> settings = settings_of(json_of(record)).unwrap_or(settings)
       "title" -> title = optional_string(json_of(record), "title").map { |named| some(named) }.unwrap_or(title)
+      "archived" -> archived_ms = optional_int(json_of(record), "at_ms")
       _ -> nil
     end
   end
 
   saved.with(
     title: title,
+    archived_ms: archived_ms,
     last_id: last_id,
     reserved: reserved,
     approvals: approvals,
@@ -1427,6 +1453,7 @@ def added(saved: Saved, json: JSON.Value) -> Result[Saved]
 
       ok(saved.with(history: history, folded: folded, stripped: false))
     "title" -> ok(saved)
+    "archived" -> ok(saved)
     "stripped" -> ok(saved.with(stripped: true))
     "ids" -> ok(saved.with(reserved: try JSON.int(try JSON.get(json, "until"))))
     "settings" ->
@@ -1790,6 +1817,13 @@ def optional_string(json: JSON.Value, key: String) -> Optional[String]
   end
 end
 
+def optional_int(json: JSON.Value, key: String) -> Optional[Int]
+  case JSON.int(JSON.get(json, key).unwrap_or(JSON.null()))
+    ok(number) -> some(number)
+    error(_) -> none
+  end
+end
+
 def optional(json: JSON.Value, key: String) -> Optional[JSON.Value]
   case JSON.get(json, key)
     ok(value) -> some(value)
@@ -1814,6 +1848,14 @@ end
 def settings_file(path: String) -> String = "#{path.slice(0, path.length - EXTENSION.length)}#{SETTINGS_EXTENSION}"
 
 def title_file(path: String) -> String = "#{path.slice(0, path.length - EXTENSION.length)}#{TITLE_EXTENSION}"
+
+def archived_file(path: String) -> String = "#{path.slice(0, path.length - EXTENSION.length)}#{ARCHIVED_EXTENSION}"
+
+def side_archived(file: Ref) -> Optional[Int] = optional_int(side_json(file, archived_file(file.path)), "archived_ms")
+
+def write_archived(file: Ref, at: Optional[Int]) -> Result[Void]
+  file.port.replace.call(archived_file(file.path), JSON.encode(JSON.object({"archived_ms": JSON.from(at)})))
+end
 
 def prompt_file(path: String) -> String = "#{path.slice(0, path.length - EXTENSION.length)}#{PROMPT_EXTENSION}"
 

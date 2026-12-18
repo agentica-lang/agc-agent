@@ -355,7 +355,10 @@ def test_replies_round_trip() -> Result[Void]
 
   list = try decode_fixture("session_list", &Protocol.decode_session_list, &Protocol.encode_session_list)
   try Test.eq(list.sessions.map { |s| s.empty }, [false, true])
+  try Test.eq(list.sessions.map { |s| s.archived_ms }, [none, some(1_790_000_100_000)])
   try Test.eq(Protocol.decode_session_list(Protocol.encode_session_list(list)), ok(list))
+  older = Protocol.encode_session_list(list).replace(",\"archived_ms\":null", "")
+  try Test.eq(Protocol.decode_session_list(older), ok(list))
   providers = try decode_fixture("provider_list", &Protocol.decode_provider_list, &Protocol.encode_provider_list)
   try Test.eq(providers.providers.map { |p| p.name }, ["local", "fireworks"])
   try Test.eq(providers.providers.map { |p| p.images }, [["qwen2.5-0.5b"], []])
@@ -808,7 +811,7 @@ def test_session_settings_round_trip_and_refuse_unknown_levels() -> Result[Void]
   try Test.eq(Protocol.decode_update_session(Protocol.encode_update_session(both)), ok(both))
   try Test.eq(Protocol.decode_update_session("{\"effort\": \"low\"}"), ok(Protocol.UpdateSession(effort: some("low"))))
   try Test.eq(Protocol.decode_update_session("{}"), ok(Protocol.UpdateSession()))
-  edits = Protocol.UpdateSession(accept_edits: some(true))
+  edits = Protocol.UpdateSession(accept_edits: some(true), archived: some(false))
   try Test.eq(Protocol.decode_update_session(Protocol.encode_update_session(edits)), ok(edits))
   try Test.eq(error_kind(Protocol.decode_update_session("{\"effort\": \"max\"}")), "protocol.unknown")
   try Test.eq(error_kind(Protocol.decode_update_session("{\"model\": \"\"}")), "protocol.invalid")
@@ -817,7 +820,7 @@ def test_session_settings_round_trip_and_refuse_unknown_levels() -> Result[Void]
   try Test.eq(Protocol.decode_compacted(Protocol.encode_compacted(compacted)), ok(compacted))
   idle = try decode_fixture("session", &Protocol.decode_session, &Protocol.encode_session)
   try Test.eq(idle.effort, none)
-  thinking = idle.with(effort: some("medium"))
+  thinking = idle.with(effort: some("medium"), archived_ms: some(5))
   Test.eq(Protocol.decode_session(Protocol.encode_session(thinking)), ok(thinking))
 end
 

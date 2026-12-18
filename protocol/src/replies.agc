@@ -142,6 +142,8 @@ struct SessionSummary
   title: String = ""
   ## No message, compaction or output of a tool or command yet: a client's list of sessions to resume leaves it out.
   empty: Bool = false
+  ## When the session was archived (Unix milliseconds), none when it is not: a client's list of sessions leaves it out.
+  archived_ms: Optional[Int] = none
 end
 
 ## The answer of `GET /v1/sessions`.
@@ -361,6 +363,8 @@ struct Session
   profile: Optional[Profile] = none
   ## The name the session was given (`PATCH` with `title`); none until it has one.
   title: Optional[String] = none
+  ## When the session was archived (Unix milliseconds); none when it is not.
+  archived_ms: Optional[Int] = none
 end
 
 ## A user message of `SessionTree`. `id` is its entry: a branch from it goes back before the message. `last` is the
@@ -581,6 +585,7 @@ def encode_session(reply: Session) -> String
       todos: some(reply.todos),
       profile: Wire.field(reply.profile),
       title: reply.title,
+      archived_ms: reply.archived_ms,
     ),
   )
 end
@@ -622,6 +627,7 @@ def decode_session(text: String) -> Result[Session]
       todos: wire.todos.unwrap_or([]),
       profile: Wire.optional(wire.profile),
       title: wire.title,
+      archived_ms: wire.archived_ms,
     ),
   )
 end
@@ -716,6 +722,7 @@ struct SessionWire
   usage: JSON.Field[Events.UsageWire]
   todos: Optional[List[Events.Todo]] = none
   profile: JSON.Field[Profile]
+  archived_ms: Optional[Int] = none
   title: Optional[String] = none
 end
 

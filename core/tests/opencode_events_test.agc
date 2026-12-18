@@ -263,6 +263,83 @@ def test_the_stream_tells_what_happens_to_sessions() -> Result[Void]
   end
 end
 
+def listed_ids(h: H.Harness, query: String) -> Result[List[String]]
+  answer = try api(h, "GET", "/api/session?#{query}", "")
+  ok(items_of(field(try JSON.parse(try String.from_bytes(answer.body)), "data")).map { |s| text_of(s, "id") }.sort)
+end
+
+def archived_time(h: H.Harness, sid: String) -> Result[Optional[Int]]
+  answer = try api(h, "GET", "/api/session/#{sid}", "")
+  time = field(field(try JSON.parse(try String.from_bytes(answer.body)), "data"), "time")
+  case JSON.int(field(time, "archived"))
+    ok(at) -> ok(some(at))
+    error(_) -> ok(none)
+  end
+end
+
+# An archive during a turn leaves the turn running, is told once to the other clients, moves the session between the
+# filters of the list (page by page too), stays after a restart and not in a fork, and is undone by a restore. A
+# refused body changes nothing.
+def test_a_session_is_archived_and_restored() -> Result[Void]
+  setup = H.Setup(replies: ["text.sse@part"], compat_password: "secret")
+  H.using(setup) do |h|
+    feed = try opened(h, "/api/event?types=session.renamed&types=session.archived&types=session.unarchived")
+    for sid in ["ses_a", "ses_b", "ses_c"]
+      _ = try made(h, sid)
+    end
+
+    sub = try H.subscribe(h, "ses_a")
+    _ = try prompt(h, "ses_a", "msg_a0000001", "Hi")
+    sub = try H.until(sub, Protocol.EventKind.TextDelta)
+    for refused in ["{\"title\":\"No\",\"archived\":1}", "{\"archived\":true,\"permissions\":[]}"]
+      try Test.eq((try api(h, "PATCH", "/api/session/ses_a", refused)).status, 400)
+    end
+
+    both = "{\"title\":\"Done\",\"archived\":true}"
+    for body in [both, "{\"archived\":true}"]
+      try Test.eq((try api(h, "PATCH", "/api/session/ses_a", body)).status, 204)
+    end
+
+    try Test.eq((try H.session(h, "ses_a")).turn_id.some?, true)
+    H.release(h)
+    sub = try H.until(sub, Protocol.EventKind.TurnFinished)
+    H.close(sub)
+    try Test.assert((try archived_time(h, "ses_a")).some?, "time.archived")
+    try Test.eq(try listed_ids(h, "archived=true"), ["ses_a"])
+    try Test.eq(try listed_ids(h, "archived=false"), ["ses_b", "ses_c"])
+    try Test.eq(try listed_ids(h, ""), ["ses_a", "ses_b", "ses_c"])
+    first = try JSON.parse(try String.from_bytes((try api(h, "GET", "/api/session?archived=false&limit=1", "")).body))
+    cursor = text_of(field(first, "cursor"), "next").replace("%", "%25").replace("|", "%7C")
+    paged = items_of(field(first, "data")).map { |s| text_of(s, "id") }
+    try Test.eq((paged + try listed_ids(h, "limit=1&cursor=#{cursor}")).sort, ["ses_b", "ses_c"])
+
+    fork = try Protocol.decode_branched((try H.post(h, Protocol.fork_path("ses_a"), "{}")).text)
+    native = (try Protocol.decode_session_list((try H.get(h, Protocol.SESSIONS_PATH)).text)).sessions
+    try Test.eq(native.select { |s| s.archived_ms.some? }.map { |s| s.id }, ["ses_a"])
+    try Test.eq((try H.session(h, fork.id)).archived_ms, none)
+
+    H.restarted(h, setup, "") do |r|
+      try Test.eq(try listed_ids(r, "archived=true"), ["ses_a"])
+      again = try opened(r, "/api/event?types=session.archived&types=session.unarchived")
+      for _try in 1..2
+        try Test.eq((try api(r, "PATCH", "/api/session/ses_a", "{\"archived\":false}")).status, 204)
+      end
+
+      try Test.eq(try listed_ids(r, "archived=true"), [])
+      try Test.eq(try archived_time(r, "ses_a"), none)
+      _ = try api(r, "PATCH", "/api/session/ses_b", "{\"archived\":true}")
+      told = try read_until(again, "session.archived")
+      left(told.feed)
+      try Test.eq(types_of(told), ["server.connected", "session.unarchived", "session.archived"])
+      read = try read_until(feed, "session.archived")
+      left(read.feed)
+      try Test.eq(types_of(read), ["server.connected", "session.renamed", "session.archived"])
+      data = field(read.events.last, "data")
+      Test.eq([keys_of(data), [text_of(data, "sessionID")]], [["sessionID"], ["ses_a"]])
+    end
+  end
+end
+
 # A turn that is stopped and one that fails end their executions as interrupted (by the user) and failed (with what the
 # model's server said), each with the event id that names its idle row; a stream that asked for those types gets them
 # and nothing else, the first frame apart.

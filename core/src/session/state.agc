@@ -385,6 +385,8 @@ struct State
   todos: List[Protocol.Todo] = []
   ## The name a client gave the session; none while it has none.
   title: Optional[String] = none
+  ## When a client archived the session; none while it is not archived.
+  archived_ms: Optional[Int] = none
 end
 
 ## The end of a turn that a failed write stopped: the clients got `frames` without an id after event `to`, and a

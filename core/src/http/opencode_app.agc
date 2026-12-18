@@ -232,9 +232,7 @@ def list_sessions(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.C
     return ok(invalid_request(conn, "order must be asc or desc", "order"))
   end
 
-  return ok(json(conn, 200, Wire.encode_session_list([], none, none))) if state.archived == "true"
-
-  if state.archived != "" and state.archived != "false"
+  if not ["", "true", "false"].include?(state.archived)
     return ok(invalid_request(conn, "archived must be true or false", "archived"))
   end
 
@@ -285,9 +283,10 @@ def filter_summaries(
   search = state.search.downcase
   filtered: List[Protocol.SessionSummary] = []
   for summary in summaries
-    if directory_matches(summary, state.directory, state.project) and search_matches(summary, search)
-      filtered = filtered.push(summary)
-    end
+    next if not directory_matches(summary, state.directory, state.project)
+    next if not search_matches(summary, search) or not archive_matches(summary, state.archived)
+
+    filtered = filtered.push(summary)
   end
 
   filtered
@@ -301,6 +300,10 @@ end
 
 def search_matches(summary: Protocol.SessionSummary, search: String) -> Bool
   search.empty? or summary.title.downcase.include?(search)
+end
+
+def archive_matches(summary: Protocol.SessionSummary, archived: String) -> Bool
+  archived.empty? or summary.archived_ms.some? == (archived == "true")
 end
 
 def active_sessions(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.Conn]

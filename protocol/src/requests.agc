@@ -95,6 +95,8 @@ struct UpdateSession
   ## The profile from the next turn on, with its model and thinking level when it sets them (`model` and `effort`
   ## given too win).
   profile: Optional[String] = none
+  ## Archives the session or restores it, at once, also while a turn runs; the state it has already changes nothing.
+  archived: Optional[Bool] = none
 end
 
 ## `POST /v1/sessions/ID/compact`: the answer says whether there was history to fold.

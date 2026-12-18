@@ -17,7 +17,7 @@ finn --session ID
 finn chat --session ID
 ```
 
-In a session, `/resume` lists the other sessions, the last changed first, without those that hold no message yet (their files stay), and `/resume N` or `/resume ID` switches to one; it shows the session's turns as they were drawn: the thinking, the tool calls and how a turn ended. A session goes on when every client closes: the server keeps running its turn, and a client that attaches later sees what it missed.
+In a session, `/resume` lists the other sessions, the last changed first, without the [archived](#archived-sessions) ones and those that hold no message yet (their files stay), and `/resume N` or `/resume ID` switches to one; it shows the session's turns as they were drawn: the thinking, the tool calls and how a turn ended. A session goes on when every client closes: the server keeps running its turn, and a client that attaches later sees what it missed.
 
 `finn --delete ID` deletes a session and its file.
 
@@ -54,6 +54,10 @@ The file is `ID.md` in the folder the client runs in unless you give a path. Wit
 ## Name a session
 
 `/rename TITLE` names the session: the lists of `finn`, `finn chat` and the web page show the title in place of the first message. The title is kept in the session file, up to 200 characters with something to show, and no control character, bidi control, line break or zero-width space, and it survives a restart, a fork and a compaction. `PATCH /v1/sessions/ID` takes it as `{"title": "..."}`, also while a turn runs.
+
+## Archived sessions
+
+An archived session is left out of the lists of `finn`, `finn chat` and the web page, and opens by its id (`--session ID` or `/resume ID`). The [OpenCode app](opencode-app.md#archive-a-session) archives and restores sessions, and so does `PATCH /v1/sessions/ID` with `{"archived": true}` or `false`; Finn's own clients have no command for it. The state is kept with the session and survives a restart; a fork of an archived session is not archived. Archiving or restoring counts as a change of the session, so it moves to the top of a list ordered by the last change, as in OpenCode.
 
 ## Send while a turn runs
 
