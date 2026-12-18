@@ -380,7 +380,16 @@ def handle(state: Session.State, msg: Session.Msg) -> Actor.Step[Session.State]
       Actor.reply(reply, true)
       watchers = state.watchers
       if not watchers.any? { |watcher| watcher.names == names }
-        watchers = watchers.push(Extensions.watcher(names, handler))
+        watcher = Extensions.watcher(names, handler)
+        watchers = watchers.push(watcher)
+        # A turn that already runs when this watches `turn_started` gets that event now, to this watcher
+        # alone: its real start went by before the watch, and per-turn work armed from it (the subagent
+        # timeout) would otherwise never arm for this turn.
+        if names.include?("turn_started")
+          for running in option_list(state.turn)
+            Extensions.publish([watcher], started_seen(state, running))
+          end
+        end
       end
 
       Actor.continue(state.with(watchers: watchers))
@@ -473,6 +482,22 @@ def handle(state: Session.State, msg: Session.Msg) -> Actor.Step[Session.State]
     Session.Msg.ShellDone(id, output, duration_ms) -> Actor.continue(shell_done(state, id, output, duration_ms))
     Session.Msg.ShellDown(id, down) -> Actor.continue(shell_down(state, id, down))
   end
+end
+
+# The `turn_started` a watcher that registers while a turn already runs is given at once: the real one went
+# by before it watched, and a handler that arms per-turn work (the subagent timeout) must not miss the turn
+# for that. It carries the turn's id, model and provider; what the turn started from is gone.
+def started_seen(state: Session.State, running: Session.Running) -> Extensions.Seen
+  setup = running.setup.unwrap_or(state.setup)
+  begun = Protocol.TurnStarted(turn_id: running.id, model: some(setup.model), provider: some(Turn.provider_of(setup)))
+  data = JSON.parse(Protocol.encode_event(Protocol.Event.TurnStarted(begun))).unwrap_or(JSON.object({}))
+  Extensions.Seen(
+    session: state.setup.id,
+    root: state.setup.ctx.root,
+    name: "turn_started",
+    data: data,
+    parent: state.setup.parent,
+  )
 end
 
 def terminate(state: Session.State) -> Void

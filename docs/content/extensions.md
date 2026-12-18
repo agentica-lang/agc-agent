@@ -130,7 +130,7 @@ A tool's `Core.Call` carries its `session` and `host`, a `Core.Host` that reache
 
 - `host.create.call(Core.NewChild(provider: some("other"), model: some("m1"), profile: none))` starts a child in the same folder and gives its id. A child may use any configured provider; with none it takes the parent's provider and model. With no profile it takes the parent's, and its tools are those both profiles show, so a child is never wider than its parent.
 - `host.send.call(id, text)` sends a message to a child: it starts a turn, or joins the running one, as a user's message does. Sent to the session itself, it wakes it, with `child:ID` when its host is a child's and `extension` otherwise; a child wakes its parent the same way, with its own id, and only that: any other read or control of the parent stays `session.not_found`.
-- `host.watch.call(id, ["turn_finished"], fn)` gives `fn` the events of the session or a child, as an observer. Watching the same names again keeps the first handler.
+- `host.watch.call(id, ["turn_finished"], fn)` gives `fn` the events of the session or a child, as an observer. Watching the same names again keeps the first handler. A watch for `turn_started` on a turn that already runs is given that turn's start at once, to that watcher alone.
 - `host.snapshot.call(id)` reads the session or a child: its history, usage and settings.
 - `host.stop.call(id)` stops only a child's turn, and `host.delete.call(id)` deletes only a child; both refuse the session itself with `session.not_found`.
 

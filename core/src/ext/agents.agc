@@ -196,6 +196,8 @@ DELETE = "agent_delete"
 MAX_ANSWER_CHARS = 8000
 ## Lock key serializing slot checks and reservations in `locks` (never matches a session id).
 CAP_LOCK = "$cap"
+## The largest Int (64-bit): a deadline computed from it saturates here instead of overflowing.
+INT_MAX = 9223372036854775807
 
 struct AgentTask
   agent: Optional[String] = none
@@ -860,6 +862,8 @@ end
 # queued into the running turn keeps that turn's deadline, a later turn has its own, and a turn that ends first
 # ends its timer (`end_timer`). The timer runs as a task of the watcher that dispatched the start, so neither
 # the end of the parent turn that sent the child nor a stop of it ends the timer: the deadline is the child's.
+# A turn first tracked only after that deadline (taken over by a steer, or a slow reconcile) gets a fresh one
+# from when it is tracked: the timeout counts from the adoption, as the docs promise for taken-over turns.
 def time_turn(
   host: Spec.Host,
   child: String,
@@ -873,14 +877,17 @@ def time_turn(
 ) -> Void
   return if limits.timeout_ms <= 0 or turn.empty?
 
-  deadline = Time.monotonic_ms() + limits.timeout_ms
+  deadline = saturating_after(Time.monotonic_ms(), limits.timeout_ms)
   _ = Task.spawn do timer(host, child, turn, deadline, limits, turns, wakes, names, locks, saving) end
 end
 
 # Waits out `turn`'s timeout unless its end comes first. A turn that already has a timer keeps it. The send
 # that started this turn records it as tracked when it reconciles, which can land after the watcher armed this
-# timer from the started event: wait in slices for that record, while a different tracked turn ends this timer
-# at once, as does its end signal.
+# timer from the started event, and a turn nobody sent it with is tracked only when a steer adopts it: until
+# then, wait in slices for that record, even past the deadline, so an adopted turn never loses its timeout
+# silently (its end still ends this timer through `end_timer`). A different tracked turn ends this timer at
+# once, as does its end signal. Tracked after the deadline, the deadline resets from the tracking moment;
+# tracked before it, the armed deadline stands.
 def timer(
   host: Spec.Host,
   child: String,
@@ -907,16 +914,28 @@ def timer(
     end
 
     return if ended.recv(5).ok?
-
-    break if Time.monotonic_ms() >= deadline
   end
 
-  left_ms = deadline - Time.monotonic_ms()
+  observed = Time.monotonic_ms()
+  due_at = deadline
+  if observed >= deadline
+    due_at = saturating_after(observed, limits.timeout_ms)
+  end
+
+  left_ms = due_at - observed
   due = left_ms <= 0 or not ended.recv(left_ms).ok?
   saving.timers.delete(key)
   if due
     timed_out(host, child, turn, limits, turns, wakes, names, locks, saving)
   end
+end
+
+# `now + ms` at the largest Int, for a positive `ms`: Int addition past the 64-bit range is a runtime error,
+# and a configured timeout can be as large as the range allows.
+def saturating_after(now: Int, ms: Int) -> Int
+  return INT_MAX if now > INT_MAX - ms
+
+  now + ms
 end
 
 def timer_key(child: String, turn: String) -> String = "#{child}\n#{turn}"
@@ -1349,8 +1368,11 @@ def dispatch(
       return
     ok(_) -> nil
     # No expected turn yet: the send has not recorded it. Nothing is delivered: an owed wake stays owed for its
-    # send to reconcile, so a late or duplicate turn can neither wake nor hide the live turn.
-    error(_) -> return
+    # send to reconcile, so a late or duplicate turn can neither wake nor hide the live turn. The turn is over
+    # either way, so its timer goes too, tracked or never tracked.
+    error(_) ->
+      end_timer(saving, child, turn)
+      return
   end
 
   # The turn's wake: of this arm and the reconciling send racing the same finish, exactly one claims the still-owed
