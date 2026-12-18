@@ -241,7 +241,8 @@ def compact(
   ok(Compaction(id: given.unwrap_or(new_message_id()), delivery: delivery))
 end
 
-## The name of the session and whether it is archived: both or none. A body with neither changes nothing.
+## The name of the session and whether it is archived: both are checked before either is written. A body with neither
+## changes nothing.
 def update(sessions: Sessions.Sessions, id: String, body_text: String) -> Result[Void]
   body = try object_of(body_text)
   try unsupported(body, ["permissions"])

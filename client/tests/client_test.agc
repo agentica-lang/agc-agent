@@ -106,8 +106,7 @@ def test_the_hint_to_come_back() -> Result[Void]
 end
 
 # The list to resume leaves out the empty and archived sessions and the current one; their numbers go to the others,
-# but an id still
-# picks one.
+# but an id still picks one.
 def test_resume_picks_by_number_or_id() -> Result[Void]
   sessions = ["a1", "e0", "b2"].map { |id|
     Protocol.SessionSummary(id: id, cwd: "/w", model: "m", api: "openai", empty: id == "e0")
