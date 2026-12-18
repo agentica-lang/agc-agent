@@ -1559,6 +1559,8 @@ def open_session(
   timers: ATS[String, Address[Bool]] = ATS.new()
   steered: ATS[String, String] = ATS.new()
   claimed: ATS[String, String] = ATS.new()
+  tracked_at: ATS[String, Int] = ATS.new()
+  ended_turns: ATS[String, Bool] = ATS.new()
 
   header = Store.Header(
     id: request.id.unwrap_or(unused_id(registry.sessions.map { |entry| entry.summary.id }, &new_id)),
@@ -1590,7 +1592,16 @@ def open_session(
 
   file = try made
 
-  saving = Agents.Saving(port: none, wanted: wanted, timers: timers, steered: some(steered), claimed: some(claimed))
+  saving = Agents.Saving(
+    port: none,
+    wanted: wanted,
+    timers: timers,
+    steered: some(steered),
+    claimed: some(claimed),
+    tracked_at: some(tracked_at),
+    ended_turns: some(ended_turns),
+  )
+
   if parent.none?
     saving = Agents.Saving(
       port: some(Store.artifacts(file)),
@@ -1598,6 +1609,8 @@ def open_session(
       timers: timers,
       steered: some(steered),
       claimed: some(claimed),
+      tracked_at: some(tracked_at),
+      ended_turns: some(ended_turns),
     )
   end
 
@@ -1692,7 +1705,18 @@ def read(options: Config.Options, listed: Entry, at: Address[Msg]) -> Result[Loa
   timers: ATS[String, Address[Bool]] = ATS.new()
   steered: ATS[String, String] = ATS.new()
   claimed: ATS[String, String] = ATS.new()
-  saving = Agents.Saving(port: none, wanted: wanted, timers: timers, steered: some(steered), claimed: some(claimed))
+  tracked_at: ATS[String, Int] = ATS.new()
+  ended_turns: ATS[String, Bool] = ATS.new()
+  saving = Agents.Saving(
+    port: none,
+    wanted: wanted,
+    timers: timers,
+    steered: some(steered),
+    claimed: some(claimed),
+    tracked_at: some(tracked_at),
+    ended_turns: some(ended_turns),
+  )
+
   if saved.header.parent.none?
     saving = Agents.Saving(
       port: some(Store.artifacts(listed.file)),
@@ -1700,6 +1724,8 @@ def read(options: Config.Options, listed: Entry, at: Address[Msg]) -> Result[Loa
       timers: timers,
       steered: some(steered),
       claimed: some(claimed),
+      tracked_at: some(tracked_at),
+      ended_turns: some(ended_turns),
     )
   end
 

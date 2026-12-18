@@ -532,7 +532,14 @@ def rigged_limits(
   wakes: ATS[String, String] = ATS.new()
   names: ATS[String, String] = ATS.new()
   locks: ATS[String, Bool] = ATS.new()
-  saving = Agents.Saving(port: some(counting), wanted: ATS.new(), timers: ATS.new())
+  saving = Agents.Saving(
+    port: some(counting),
+    wanted: ATS.new(),
+    timers: ATS.new(),
+    tracked_at: some(ATS.new()),
+    ended_turns: some(ATS.new()),
+  )
+
   tools = Agents.tools(-> { [] }, limits, turns, wakes, names, locks, saving)
   ctx = Spec.Context(
     root: "/tmp",
