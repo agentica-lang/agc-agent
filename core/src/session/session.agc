@@ -775,12 +775,29 @@ end
 ## `files` hides it for a session there. The rule is asked on the path as spelled and on its real path too (against
 ## the real root), and on every folder above it: a rule that names a folder (`secrets`) hides what is under it, not
 ## only the folder. The caller supplies both spellings (the path as listed and its real path, computed once for the
-## folder it lists), so a link does not unhide what it names. Its only caller today is the compat folder list, which
-## also asks about the folder the client named itself; the location itself is never hidden by this check.
+## folder it lists), so a link does not unhide what it names. The compat folder list also asks about the folder the
+## client named itself; the location itself is never hidden by this check.
 def hiding(sessions: Sessions, root: String) -> Result[Fn[String, Bool]]
   rule = try hidden_rule(sessions, root)
   real_root = Path.real(root).unwrap_or(root)
   ok(->(path: String) { rule.map { |hidden| hidden_at(hidden, root, real_root, path) }.unwrap_or(false) })
+end
+
+## Whether a deny rule of `read_file` hides a file, given as spelled and by its real path, from a client that names it
+## from `location`: the rules of that folder and those of every session folder that holds the file, since the OpenCode
+## app names an absolute path from the folder it is in, where the rules of the project do not reach.
+def denied?(sessions: Sessions, location: String, path: String, real: String) -> Result[Bool]
+  folders = (try entries(sessions))
+    .map { |entry| entry.summary.cwd }
+    .uniq
+    .select { |folder| Sandbox.inside?(folder, path) or Sandbox.inside?(Path.real(folder).unwrap_or(folder), real) }
+
+  for folder in [location] + folders
+    hidden = try hiding(sessions, folder)
+    return ok(true) if hidden.call(path) or hidden.call(real)
+  end
+
+  ok(false)
 end
 
 ## Whether `hidden` denies `path` or a folder above it, under `root` or under the real root. The root itself is

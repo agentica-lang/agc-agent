@@ -271,15 +271,17 @@ def test_the_find_honors_deny_rules_and_rejects_a_bad_limit() -> Result[Void]
   end
 end
 
-# `fs/read`, which the app calls to show an image where a message names its path: the bytes of an image of
-# the location,
-# one in a folder below it with a name that needs escapes, and one outside it, as the app asks for an absolute
-# path (its
-# folder is the location). A file that is no image, whatever its name, a missing one and one that a deny rule hides, by
-# its path or through a link, are not given; the password is needed.
+# `fs/read`, which the app calls for a Markdown image: the bytes of an image of the location, one in a folder below it
+# with a name that needs escapes, and one outside it, as the app asks for an absolute path (its folder is the
+# location). What is no image, whatever its name, not a regular file, missing or hidden by a deny rule, by its path,
+# through a link or with its own folder as the location, is not given; the password is needed.
 def test_the_read_gives_images_only() -> Result[Void]
   H.using(H.Setup(replies: [], compat_password: "secret", deny: ["read_file(private/**)"])) do |h|
-    png = Bytes.concat([Bytes.from_list([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).unwrap!, "pixels".bytes])
+    png = Bytes.concat([
+      Bytes.from_list([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).unwrap!,
+      Bytes.from_list((1..200_000).map { |i| i % 256 }).unwrap!,
+    ])
+
     try Dir.mkdir("#{h.work}/docs")
     try Dir.mkdir("#{h.work}/private")
     try Dir.mkdir("#{h.base}/outside")
@@ -304,6 +306,9 @@ def test_the_read_gives_images_only() -> Result[Void]
       try Test.assert((try String.from_bytes(refused.body)).include?("FileNotFoundError"), name)
     end
 
+    _ = try H.new_session(h)
+    try Test.eq((try read(h, "#{h.work}/private", "p.png", [AUTH])).status, 404)
+    try Test.eq((try read(h, "/dev", "ptmx", [AUTH])).status, 404)
     Test.eq((try read(h, h.work, "a.png", [])).status, 401)
   end
 end
