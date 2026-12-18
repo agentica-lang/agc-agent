@@ -62,7 +62,7 @@ The app lists only the sessions whose folder exists: one whose folder was delete
 
 ## Open a project
 
-The app's folder picker works: it lists the folders of the machine, from the home folder to `/`, finds a folder by name under the project, and a session started in any of them is a Finn session there. Whoever has the password sees the names of the folders and files of the machine (never their contents), except those that a [deny rule](security.md#rules) of `read_file` hides; links are not shown, and what the picker finds by name under a folder leaves out hidden names and folders of dependencies and build output.
+The app's folder picker works: it lists the folders of the machine, from the home folder to `/`, finds a folder by name under the project, and a session started in any of them is a Finn session there. Whoever has the password sees the names of the folders and files of the machine (never their contents, except [images](#see-an-image)), except those that a [deny rule](security.md#rules) of `read_file` hides; links are not shown, and what the picker finds by name under a folder leaves out hidden names and folders of dependencies and build output.
 
 ## Answer an approval
 
@@ -73,6 +73,10 @@ When Finn asks, the app shows the whole command, or the file and the change, wit
 - **Reject**: the call does not run.
 
 An answer from the terminal, a timeout or a stop also removes the request from the app. The app's own auto-approve setting answers every request for you: leave it off.
+
+## See an image
+
+Ask for an image and the app shows it: when an answer names the path of a PNG, JPEG, GIF or WebP file, such as `docs/shot.png`, the app reads it from the machine, up to 20 MB. Whoever has the password can read the images of the machine this way, except those that a [deny rule](security.md#rules) of `read_file` hides.
 
 ## Archive a session
 

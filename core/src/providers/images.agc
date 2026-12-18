@@ -33,6 +33,11 @@ struct Models
   wait_ms: Int = 1500
 end
 
+struct Loaded
+  media_type: String
+  bytes: Bytes
+end
+
 ## The images of `inputs`, checked as one message: each is base64 of a PNG, JPEG, GIF or WebP (by its first bytes,
 ## whatever a client says) within the limits. Errors: `image.invalid`, `image.too_large`.
 def read(limits: Limits, inputs: List[Protocol.ImageInput]) -> Result[List[Attached]]
@@ -74,6 +79,14 @@ end
 
 ## Whether the first bytes of the file at `path` are those of an image.
 def file?(path: String) -> Result[Bool] = ok(media_type(try first_bytes(path, HEAD_BYTES)).some?)
+
+## The type and bytes of the image file at `path`, none when its first bytes are not of one or it is over `limit` bytes.
+def load(path: String, limit: Int) -> Result[Optional[Loaded]]
+  kind = media_type(try first_bytes(path, HEAD_BYTES))
+  return ok(none) if kind.none? or (try File.stat(path)).size_bytes > limit
+
+  ok(some(Loaded(media_type: kind.unwrap!, bytes: try first_bytes(path, limit))))
+end
 
 ## The text of a tool result that carries `image`.
 def note(image: LLM.ImagePart) -> String = "[image: #{image.media_type}, #{decoded_size(image.data)} bytes]"

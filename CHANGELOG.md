@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- The OpenCode app shows the images that an answer names by their path: the compat listener serves `GET /api/fs/read/PATH` for PNG, JPEG, GIF and WebP files up to 20 MB, except those that a deny rule of `read_file` hides.
 - Sessions can be archived and restored from the OpenCode app (`PATCH /api/session/ID` with `archived`): an archived session leaves the lists of the app on every device, and those of Finn's own clients and web page, and still opens by its id.
 
 ## [finn-20261218172310] - 2026-12-18

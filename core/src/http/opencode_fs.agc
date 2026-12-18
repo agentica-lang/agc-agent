@@ -1,6 +1,6 @@
 ## The folder routes of the OpenCode compat app: `GET /api/fs/list` (the children of a folder, anywhere the server can
-## read) and `GET /api/fs/find` (the folders or files under the location that a query names). Names only, never the
-## contents of a file. The paths of the answers are relative to the location, so a folder outside it starts with `..`,
+## read) and `GET /api/fs/find` (the folders or files under the location that a query names), which give names only, and
+## `GET /api/fs/read/PATH`, which gives the contents of an image and of no other file. The paths of the answers are relative to the location, so a folder outside it starts with `..`,
 ## and a folder ends with `/`, as OpenCode writes them. What a deny rule of `read_file` hides is hidden here too, by
 ## the path as listed and by its real path: the children of a folder are judged both ways, and the folder asked for
 ## itself, hidden by its spelling, its real path or a folder above it, is answered as missing (the location itself
@@ -8,6 +8,7 @@
 ## folder is followed when no deny rule hides it or what is listed through it, and the answers keep the spelling of
 ## the request.
 
+import Images from "../providers/images"
 import Sessions from "../session/session"
 import Wire from "opencode_wire"
 
@@ -18,6 +19,8 @@ LIST_MS = 2000
 ## The longest one read of the disk may take.
 STEP_MS = 500
 DEFAULT_LIMIT = 50
+## The largest image that `read` gives.
+MAX_READ_BYTES = 20_000_000
 
 ## A status and a body, since the refusals are bodies too.
 struct Reply
@@ -109,6 +112,22 @@ def find(
   scored_entries = entries.sort_by { |entry| entry.path }.map { |entry| scored(needle, entry) }
   found = scored_entries.select { |hit| hit.score < NO_MATCH * RANK }
   ok(answer(location, found.sort_by { |hit| hit.score }.take(wanted).map { |hit| hit.entry }))
+end
+
+## The image at `requested` (absolute, or relative to `location`), which the app shows where a message names its path.
+## None for a file that is missing, no image, over `MAX_READ_BYTES` or hidden by a deny rule, by its spelling or its
+## real path.
+def read(sessions: Sessions.Sessions, location: String, requested: String) -> Result[Optional[Images.Loaded]]
+  path = resolved(location, requested)
+  case Path.real(path)
+    ok(real) ->
+      hidden = try Sessions.hiding(sessions, location)
+      return ok(none) if not visible?(hidden, path, real)
+
+      ok(Images.load(real, MAX_READ_BYTES).unwrap_or(none))
+
+    error(_) -> ok(none)
+  end
 end
 
 private

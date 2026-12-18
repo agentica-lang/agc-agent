@@ -23,6 +23,7 @@ import Types from "opencode_types"
 import Wire from "opencode_wire"
 import Writes from "opencode_writes"
 
+FS_READ = "/api/fs/read/"
 CHALLENGE = "Basic realm=\"Secure Area\""
 UNAUTHORIZED_MESSAGE = "Authentication required"
 ## How long a read of a running turn waits for the frames of its view to reach the sockets (see `Hub.flushed`).
@@ -72,7 +73,31 @@ def app(
     none -> nil
   end
 
-  built |> Bond.not_found(->(conn) { ok(no_route(conn)) })
+  built |> Bond.not_found(->(conn) { read_image_or_no_route(sessions, conn) })
+end
+
+## `GET /api/fs/read/PATH`, here because a route of Bond has a fixed number of segments.
+def read_image_or_no_route(sessions: Optional[Sessions.Sessions], conn: Bond.Conn) -> Result[Bond.Conn]
+  case sessions
+    some(real) if conn.method == "GET" and conn.path.start_with?(FS_READ) -> read_image(real, conn)
+    _ -> ok(no_route(conn))
+  end
+end
+
+def read_image(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.Conn]
+  named = conn.path.slice(FS_READ.length, conn.path.length - FS_READ.length)
+  # Bond leaves the escapes of `/`, `%` and `:` in the path.
+  path = URI.decode_uri_component(named).unwrap_or(named)
+  case Fs.read(sessions, directory_or_cwd(conn), path)
+    ok(some(image)) ->
+      answered = Bond.header(Bond.bytes(conn, 200, image.bytes), "content-type", image.media_type)
+      answered = Bond.header(answered, "content-disposition", "attachment")
+      answered = Bond.header(answered, "content-security-policy", "default-src 'none'; sandbox")
+      ok(Bond.header(answered, "x-content-type-options", "nosniff"))
+
+    ok(none) -> ok(json(conn, 404, Wire.encode_file_not_found(path, "File not found: #{path}")))
+    error(_) -> ok(unknown_error(conn))
+  end
 end
 
 ## `GET /api/event`: the stream of the hub, which starts with `server.connected`. The password and the origin were
