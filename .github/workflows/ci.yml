@@ -16,6 +16,8 @@ concurrency:
 env:
   # Each job has a GitHub-hosted runner of its own with 4 vCPUs, so each runs four things at once.
   JOBS: 4
+  # The log of `make unit` tells the time of each test file.
+  TEST_FLAGS: --timing
   AGENTICA_VERSION: 0.45.2
   AGENTICA_SHA256: 555c458f50780e3edbec2b52cd1f12d37e143191dbca2e8f145d75db4d0b322a
 
@@ -49,9 +51,9 @@ jobs:
               - 'Makefile'
               - '.github/workflows/ci.yml'
 
-  # The targets of `make test` in three jobs that run at once, each on its own GitHub-hosted runner (ubuntu-24.04: it has
-  # the C toolchain for bash's native module and the Python 3 of `make pty`). A job installs the pinned Agentica, and
-  # the packages that `make install` fetches are cached by their locks.
+  # The targets of `make test` in jobs that run at once, the tests of core in three parts, each on its own GitHub-hosted
+  # runner (ubuntu-24.04: it has the C toolchain for bash's native module and the Python 3 of `make pty`). A job installs
+  # the pinned Agentica, and the packages that `make install` fetches are cached by their locks.
   test:
     name: ${{ matrix.name }}
     needs: changes
@@ -62,8 +64,14 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: core
-            run: make fmt-check check unit PACKAGES=core
+          - name: core check
+            run: make fmt-check check PACKAGES=core
+          - name: core tests 1
+            run: make install unit PACKAGES=core SHARD=1/3
+          - name: core tests 2
+            run: make install unit PACKAGES=core SHARD=2/3
+          - name: core tests 3
+            run: make install unit PACKAGES=core SHARD=3/3
           - name: packages
             run: make fmt-check check native-check prebuilt-e2e check-library-test unit PACKAGES="sse llm protocol monty bash client cli tui_client"
           - name: pty and smoke

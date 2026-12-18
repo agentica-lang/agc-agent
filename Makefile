@@ -8,6 +8,10 @@ export AGENTICA
 PACKAGES = sse llm protocol monty bash client core cli tui_client examples/extension
 # How many files, packages or checks run at once.
 JOBS ?= 4
+# `make unit SHARD=1/3` runs the first of three parts of the test files of each package.
+SHARD ?=
+# Flags of the test command of `unit`, such as `--timing`.
+TEST_FLAGS ?=
 # Packages that never depend on the server or a client, so they can move to a repo of their own.
 LEAVES = llm sse protocol monty bash
 SERVER_AND_CLIENTS = core|client|cli|tui_client|web_client
@@ -45,6 +49,9 @@ FIREWORKS_MODEL ?= accounts/fireworks/models/deepseek-v4p1-flash-1017
 # that are no longer found never pass in silence.
 tests = out=$$(cd $(1) && $(AGENTICA) test $(4) --jobs $(or $(3),$(JOBS)) $(2)); status=$$?; echo "$$out"; [ $$status -eq 0 ] || exit 1; \
   echo "$$out" | tail -n 1 | grep -Eq '^[1-9][0-9]* passed' || { echo "no test passed in $(1)/$(2)" >&2; exit 1; }
+
+# What `unit` tests of a package, from its folder: with SHARD=K/N every N-th test file, so no new file is left out.
+TEST_FILES = $(if $(SHARD),$$(find tests -name '*_test.agc' | sort | awk -v k=$(word 1,$(subst /, ,$(SHARD))) -v n=$(word 2,$(subst /, ,$(SHARD))) 'NR % n == k % n'),tests)
 
 .PHONY: install check coupling fmt-check native-source native-gen native-header native-check native-lib prebuilt-e2e prebuilt-e2e-run check-library-test unit unit-package leftovers smoke pty peer test smoke-llama smoke-monty live-fireworks smoke-anthropic live-anthropic-core smoke-opencode
 
@@ -172,7 +179,7 @@ unit-package:
 	  $(AGENTICA) compile core/main.agc -o cli/_build/bin/core.agcb >/dev/null; fi; \
 	if [ "$(PACKAGE)" = cli ]; then export CLI_BYTECODE='$(CURDIR)/cli/_build/bin/cli.agcb' \
 	  FAKE_BYTECODE='$(CURDIR)/cli/_build/bin/fake.agcb' CORE_BYTECODE='$(CURDIR)/cli/_build/bin/core.agcb'; fi; \
-	$(call tests,$(PACKAGE),tests)
+	$(call tests,$(PACKAGE),$(TEST_FILES),,$(TEST_FLAGS))
 
 # The entry points run, with their packages read from the workspace; bin/finn also from another folder, through a
 # relative symlink to the bin folder and one to the script (in .tools/, gitignored). Run directly, a program has no
