@@ -282,9 +282,7 @@ def user_items(blocks: List[Types.Block], custom_ids: Set[String]) -> List[JSON.
       Types.Block.ToolResult(result) -> out = out.push(output_item(result, custom_ids))
       Types.Block.Text(part) ->
         content = content.push(JSON.object({"type": JSON.from("input_text"), "text": JSON.from(part.text)}))
-      Types.Block.Image(image) ->
-        url = "data:#{image.media_type};base64,#{image.data}"
-        content = content.push(JSON.object({"type": JSON.from("input_image"), "image_url": JSON.from(url)}))
+      Types.Block.Image(image) -> content = content.push(image_json(image))
       _ -> nil
     end
   end
@@ -306,7 +304,18 @@ def output_item(result: Types.ToolOutput, custom_ids: Set[String]) -> JSON.Value
     kind = "custom_tool_call_output"
   end
 
-  JSON.object({"type": JSON.from(kind), "call_id": JSON.from(result.tool_use_id), "output": JSON.from(content)})
+  output = JSON.from(content)
+  if not result.images.empty?
+    text = JSON.object({"type": JSON.from("input_text"), "text": output})
+    output = JSON.array([text] + result.images.map { |image| image_json(image) })
+  end
+
+  JSON.object({"type": JSON.from(kind), "call_id": JSON.from(result.tool_use_id), "output": output})
+end
+
+def image_json(image: Types.ImagePart) -> JSON.Value
+  url = "data:#{image.media_type};base64,#{image.data}"
+  JSON.object({"type": JSON.from("input_image"), "image_url": JSON.from(url)})
 end
 
 # Reasoning goes back as the item that came, less an empty `encrypted_content`; the thinking of another API is dropped.

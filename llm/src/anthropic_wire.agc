@@ -196,10 +196,15 @@ end
 def result_json(block: Types.Block) -> List[JSON.Value]
   case block
     Types.Block.ToolResult(result) ->
+      content = JSON.from(result.content)
+      if not result.images.empty?
+        content = JSON.array([text_json(result.content)] + result.images.map { |image| image_json(image) })
+      end
+
       fields: Map[String, JSON.Value] = {
         "type": JSON.from("tool_result"),
         "tool_use_id": JSON.from(result.tool_use_id),
-        "content": JSON.from(result.content),
+        "content": content,
       }
 
       if result.is_error

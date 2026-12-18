@@ -1,5 +1,7 @@
+import HTTP from "std/http"
 import LLM from "pkg/llm/llm"
 import Protocol from "pkg/protocol/protocol"
+import Extensions from "../src/config/registry"
 import Catalog from "../src/providers/catalog"
 import Images from "../src/providers/images"
 import Store from "../src/session/store"
@@ -308,6 +310,140 @@ def test_the_images_of_a_session_file_read_back() -> Result[Void]
   Test.eq((try Store.listing(file)).title, "Look at these.")
 end
 
+# `read_file` on an image gives it to the model with the result, also after a restart; the clients see its type
+# and size.
+def test_the_model_sees_an_image_that_it_reads() -> Result[Void]
+  setup = H.Setup(replies: ["read_image.sse", "text.sse", "text.sse"], image_models: [MODEL])
+  H.using(setup) do |h|
+    try written("#{h.work}/shot.png", Base64.strict_decode64(PNG).unwrap!)
+    id = try H.new_session(h)
+    try turn(h, id, "What is in shot.png?")
+    _ = try H.next_request(h)
+    note = JSON.from("[image: image/png, 69 bytes]")
+    image = JSON.array([image_part("image/png", PNG)])
+    try Test.eq((try contents(h)).drop(3), [note, image])
+    H.restarted(h, setup.with(replies: ["text.sse"]), "") do |r|
+      try turn(r, id, "And now?")
+      Test.eq((try contents(r)).drop(3).take(2), [note, image])
+    end
+  end
+end
+
+# An extension that gives another output in place of the result holds the image back too.
+def test_a_wrapper_that_replaces_the_result_holds_the_image_back() -> Result[Void]
+  withheld = ->(_name: String, _call: Extensions.Call, next: Fn[Result[String]]) {
+    _ = next.call()
+    ok("withheld")
+  }
+
+  registry = Extensions.Registry(wrappers: [withheld])
+  setup = H.Setup(replies: ["read_image.sse", "text.sse"], image_models: [MODEL], registry: some(registry))
+  H.using(setup) do |h|
+    try written("#{h.work}/shot.png", Base64.strict_decode64(PNG).unwrap!)
+    id = try H.new_session(h)
+    try turn(h, id, "What is in shot.png?")
+    _ = try H.next_request(h)
+    Test.eq((try contents(h)).drop(3), [JSON.from("withheld")])
+  end
+end
+
+# A history over a limit (a tool read an image while another waited in the queue) still takes a text.
+def test_a_history_over_the_image_limit_still_takes_a_text() -> Result[Void]
+  setup = vision()
+  H.using(setup) do |h|
+    id = try H.new_session(h)
+    sub = try H.subscribe(h, id)
+    _ = try H.send_images(h, id, "Look.", [png(), gif()])
+    _ = try H.until(sub, Protocol.EventKind.TurnFinished)
+    H.close(sub)
+    H.restarted(h, setup.with(image_limits: some(Images.Limits(request_images: 1))), "") do |r|
+      try Test.eq((try H.send_images(r, id, "More.", [png()])).status, 413)
+      Test.eq((try H.send(r, id, "Plain text.")).status, 202)
+    end
+  end
+end
+
+# A model that is not known to take images gets an error in place of the image, and the turn goes on.
+def test_a_model_without_images_cannot_read_one() -> Result[Void]
+  H.using(H.Setup(replies: ["read_image.sse", "text.sse"])) do |h|
+    try written("#{h.work}/shot.png", Base64.strict_decode64(PNG).unwrap!)
+    id = try H.new_session(h)
+    try turn(h, id, "What is in shot.png?")
+    _ = try H.next_request(h)
+    last = JSON.string((try contents(h)).last).unwrap_or("")
+    Test.assert(last.include?("not known to take images"), "wrong result: #{last}")
+  end
+end
+
+def turn(h: H.Harness, id: String, text: String) -> Result[Void]
+  sub = try H.subscribe(h, id)
+  _ = try H.send(h, id, text)
+  _ = try H.until(sub, Protocol.EventKind.TurnFinished)
+  H.close(sub)
+  ok()
+end
+
+# The contents of the messages of the next request, the system prompt first.
+def contents(h: H.Harness) -> Result[List[JSON.Value]]
+  messages = try JSON.list(try JSON.get(try JSON.parse((try H.next_request(h)).body), "messages"))
+  ok(messages.map { |m| JSON.get(m, "content").unwrap_or(JSON.null()) })
+end
+
+def read_result(image: String) -> LLM.Message
+  part = LLM.ImagePart(media_type: "image/png", data: image)
+  result = LLM.ToolOutput(tool_use_id: "c1", content: "[image]", images: [part])
+  LLM.Message(role: LLM.Role.User, content: [LLM.Block.ToolResult(result)])
+end
+
+def test_the_image_of_a_tool_result_reads_back_from_the_session_file() -> Result[Void]
+  port = Store.memory(["/m"])
+  file = try Store.create(port, "/m", Store.Header(id: "s1", cwd: "/w", model: "m", created_ms: 1))
+  try Store.append_user(file, "Look.")
+  try Store.append_messages(file, [read_result(PNG)])
+  saved = try Store.load(file)
+  try Test.eq(saved.history.drop(1), [read_result(PNG)])
+  try Test.eq([Images.images_of(saved.history).size, Images.sent_images(saved.history).size], [1, 0])
+  Test.eq(Images.images_of(Images.without_tool_images(saved.history)), [])
+end
+
+# A file that is no image is left to the text read; an image past a limit is refused, before it can break a later call.
+def test_the_images_a_tool_reads_hold_the_limits() -> Result[Void]
+  path = "#{System.env("TMPDIR").unwrap_or("/tmp")}/agc-image-#{Random.int(0, 999999999)}"
+  checked = tool_image_limits(path)
+  _ = Path.remove(path)
+  checked
+end
+
+def tool_image_limits(path: String) -> Result[Void]
+  empty = LLM.Message(role: LLM.Role.User, content: [])
+  bytes = Base64.strict_decode64(PNG).unwrap!
+  try written(path, "text".bytes)
+  try Test.eq((try Images.from_file(Images.Limits(), path, [], empty)).none?, true)
+  try written(path, bytes)
+  taken = try Images.from_file(Images.Limits(), path, [], empty)
+  try Test.eq(taken.map { |image| image.part.data }, some(PNG))
+  try refused(Images.from_file(Images.Limits(image_bytes: 68), path, [], empty), "over 68 bytes")
+  try refused(Images.from_file(Images.Limits(request_images: 1), path, [read_result(PNG)], empty), "2 images, over 1")
+  full = read_result("R" * 16_000_000)
+  try refused(Images.from_file(Images.Limits(request_bytes: 50_000_000), path, [], full), "in a later call")
+  many = (0...20).to_a.map { |_| read_result(PNG) }
+  try refused(Images.from_file(Images.Limits(), path, many, empty), "20 images already")
+  wide = Bytes.concat([bytes.take(16), try Bytes.from_list([0, 0, 31, 65]), bytes.drop(20)])
+  try written(path, wide)
+  refused(Images.from_file(Images.Limits(), path, [], empty), "8000 pixels")
+end
+
+def written(path: String, bytes: Bytes) -> Result[Void]
+  File.open(path, "write") do |file| File.write_bytes(file, bytes) end
+end
+
+def refused(read: Result[Optional[Images.Attached]], why: String) -> Result[Void]
+  case read
+    ok(_) -> error("an image was taken: #{why}")
+    error(e) -> Test.assert(e.kind == Protocol.KIND_IMAGE_TOO_LARGE and e.message.include?(why), e.message)
+  end
+end
+
 # The catalog says a model takes images when `modalities.input` has `image` and that it takes none when it lists inputs
 # without it; an entry that says nothing is not known, as a model the catalog does not list.
 def test_the_catalog_says_which_models_take_images() -> Result[Void]
@@ -328,6 +464,34 @@ def refusal_of[T](result: Result[T]) -> String
     ok(_) -> "none"
     error(e) -> "#{e.kind} #{e.message}"
   end
+end
+
+# A ChatGPT login has no catalog entry of its own: OpenAI's says which of its models take images.
+def test_a_chatgpt_model_takes_images_as_the_openai_one_does() -> Result[Void]
+  listed = <<~JSON
+    {"openai": {"models": {
+      "sees": {"tool_call": true, "modalities": {"input": ["text", "image"]}},
+      "reads": {"tool_call": true, "modalities": {"input": ["text"]}}}}}
+  JSON
+
+  http = try HTTP.serve(
+    "127.0.0.1",
+    0,
+    HTTP.app(->(_request: HTTP.Request) { ok(HTTP.Response(status: 200, headers: [], body: listed.bytes)) }),
+  )
+
+  catalog = Catalog.start(
+    Catalog.Options(
+      url: "http://127.0.0.1:#{HTTP.local_port(http)}/api.json",
+      cache: "#{System.env("TMPDIR").unwrap_or("/tmp")}/agc-catalog-#{Random.int(0, 999999999)}/models.json",
+    ),
+  )
+
+  models = Images.Models(catalog: some(catalog), provider: "chatgpt", wait_ms: 5000)
+  taken = ["sees", "reads", "other"].map { |model| Images.takes(models, model) }
+  Catalog.stop(catalog)
+  HTTP.close_server(http)
+  Test.eq(taken, [some(true), some(false), none])
 end
 
 # The four limits hold at the edge (an image of exactly the size, a message of exactly the count, the bytes of a

@@ -150,6 +150,9 @@ struct Context
   host: Optional[Host] = none
   ## The background jobs of the server; none outside a server session, where a background `bash` is refused.
   jobs: Optional[Jobs] = none
+  ## Attaches the file to the result of the call when it is an image, and gives the text of the result: none for a file
+  ## that is no image. No images outside a call of the model itself (a script's, say).
+  show_image: Optional[Fn[String, Result[Optional[String]]]] = none
   ## The file tools reach only the session folder; off, any path (the rules of approval still apply).
   confine: Bool = false
 end

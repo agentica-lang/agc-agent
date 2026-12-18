@@ -22,6 +22,9 @@ def test_the_preset_takes_its_key_from_the_variable_or_a_login() -> Result[Void]
     [REAL_URL, "OPENCODE_API_KEY", "openai", MODEL],
   )
 
+  urls = [preset.base_url, "https://api.fireworks.ai/inference/v1"]
+  try Test.eq(urls.map { |url| Providers.compressing(url, LLM.Options()).gzip }, [true, false])
+
   bare: Map[String, String] = {}
   set = {"OPENCODE_API_KEY": "sk-env"}
   stored = {"opencode-go": "sk-stored"}

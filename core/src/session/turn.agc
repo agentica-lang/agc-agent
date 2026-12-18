@@ -302,6 +302,8 @@ def start_turn(
     history: state.history,
     text: text,
     images: carried,
+    image_limits: setup.image_limits,
+    image_models: setup.image_models,
     ctx: ctx,
     link: link,
     extra: setup.extra,
@@ -1070,7 +1072,7 @@ end
 # are there already are refused on a known "no".
 def admitted(state: Session.State, added: List[Images.Attached]) -> Result[Void]
   waiting = state.queued.flat_map { |unread| unread.images }
-  return ok() if added.empty? and waiting.empty? and Images.images_of(state.history).empty?
+  return ok() if added.empty? and waiting.empty? and Images.sent_images(state.history).empty?
 
   setup = state.setup
   for running in option_list(state.turn)
@@ -1085,6 +1087,8 @@ def admitted(state: Session.State, added: List[Images.Attached]) -> Result[Void]
   )
 
   try Images.unsupported(setup.model, Images.takes(models, setup.model), not added.empty?)
+  return ok() if added.empty? and waiting.empty?
+
   Images.fit(state.setup.image_limits.unwrap_or(Images.Limits()), state.history, waiting, added)
 end
 
