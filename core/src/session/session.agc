@@ -1560,7 +1560,6 @@ def open_session(
   steered: ATS[String, String] = ATS.new()
   claimed: ATS[String, String] = ATS.new()
   tracked_at: ATS[String, Int] = ATS.new()
-  ended_turns: ATS[String, Bool] = ATS.new()
 
   header = Store.Header(
     id: request.id.unwrap_or(unused_id(registry.sessions.map { |entry| entry.summary.id }, &new_id)),
@@ -1599,7 +1598,6 @@ def open_session(
     steered: some(steered),
     claimed: some(claimed),
     tracked_at: some(tracked_at),
-    ended_turns: some(ended_turns),
   )
 
   if parent.none?
@@ -1610,7 +1608,6 @@ def open_session(
       steered: some(steered),
       claimed: some(claimed),
       tracked_at: some(tracked_at),
-      ended_turns: some(ended_turns),
     )
   end
 
@@ -1706,7 +1703,6 @@ def read(options: Config.Options, listed: Entry, at: Address[Msg]) -> Result[Loa
   steered: ATS[String, String] = ATS.new()
   claimed: ATS[String, String] = ATS.new()
   tracked_at: ATS[String, Int] = ATS.new()
-  ended_turns: ATS[String, Bool] = ATS.new()
   saving = Agents.Saving(
     port: none,
     wanted: wanted,
@@ -1714,7 +1710,6 @@ def read(options: Config.Options, listed: Entry, at: Address[Msg]) -> Result[Loa
     steered: some(steered),
     claimed: some(claimed),
     tracked_at: some(tracked_at),
-    ended_turns: some(ended_turns),
   )
 
   if saved.header.parent.none?
@@ -1725,7 +1720,6 @@ def read(options: Config.Options, listed: Entry, at: Address[Msg]) -> Result[Loa
       steered: some(steered),
       claimed: some(claimed),
       tracked_at: some(tracked_at),
-      ended_turns: some(ended_turns),
     )
   end
 

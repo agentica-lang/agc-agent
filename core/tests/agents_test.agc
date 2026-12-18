@@ -17,6 +17,8 @@ HOLD_STOP = "hold-stop"
 HOLD_STEER = "hold-steer"
 
 SNAPSHOT_GONE = "snapshot-gone"
+FAIL_SNAPSHOT_ONCE = "fail-snapshot-once"
+FINISH_DURING_SEND = "finish-during-send"
 
 # `agent` with two tasks answers at once with both ids, and each child's answer wakes the parent, under its name and
 # with its id, so two children of one profile stay apart.
@@ -673,6 +675,7 @@ struct TimingRig
   running: ATS[String, String]
   ## The turn each steer queued into.
   steers: Channel[String]
+  snapshot_failed: Channel[Bool]
 end
 
 def child_session(seen: H.Seen) -> Optional[String]
@@ -843,13 +846,7 @@ def immediate() -> Immediate
   wakes: ATS[String, String] = ATS.new()
   locks: ATS[String, Bool] = ATS.new()
   names: ATS[String, String] = ATS.new()
-  saving = Agents.Saving(
-    port: none,
-    wanted: ATS.new(),
-    timers: ATS.new(),
-    tracked_at: some(ATS.new()),
-    ended_turns: some(ATS.new()),
-  )
+  saving = Agents.Saving(port: none, wanted: ATS.new(), timers: ATS.new(), tracked_at: some(ATS.new()))
 
   tools = Agents.tools(-> { [] }, Agents.Limits(max: 0, timeout_ms: 0), turns, wakes, names, locks, saving)
 
@@ -892,7 +889,6 @@ def rig_on(
     steered: some(ATS.new()),
     claimed: some(ATS.new()),
     tracked_at: some(ATS.new()),
-    ended_turns: some(ATS.new()),
   )
 
   tools = Agents.tools(-> { [] }, Agents.Limits(max: 0, timeout_ms: timeout_ms), turns, wakes, names, locks, saving)
@@ -1159,16 +1155,12 @@ def fire_started(handlers: Channel[Fn[Spec.Seen, Void]], child: String, turn: St
   end
 end
 
-# Waits until no timer entry, tombstone or tracking moment remains: a timer that ended its turn exits on
+# Waits until no timer entry or tracking moment remains: a timer that ended its turn exits on
 # its next slice, which a finish can come before, so draining is waited on, never slept past blindly.
 def wait_timers_drained(saving: Agents.Saving) -> Void
   waited = 0
   while waited < 5000
-    drained = (
-      saving.timers.keys().empty? and
-      saving.tracked_at.unwrap!.keys().empty? and
-      saving.ended_turns.unwrap!.keys().empty?
-    )
+    drained = saving.timers.keys().empty? and saving.tracked_at.unwrap!.keys().empty?
 
     break if drained
 
@@ -1288,9 +1280,26 @@ def test_a_turn_that_ends_in_time_leaves_no_timer() -> Result[Void]
   fire_now(setup.rig.handlers, "child-1", "turn-1")
   woke = try setup.rig.woken.recv(5000)
   try Test.assert(woke.text.include?("end_turn"), "the turn did not wake: #{woke.text}")
-  # The ended timer exits on its next run, which the wake can come before.
-  Task.sleep(100)
+  wait_timers_drained(setup.rig.saving)
+  try Test.assert(setup.rig.saving.timers.keys().empty?, "a timer is left behind")
+  try Test.assert(setup.rig.saving.tracked_at.unwrap!.keys().empty?, "a tracking moment is left behind")
   Test.assert(setup.rig.wakes.keys().empty?, "a wake is left behind")
+end
+
+def test_turns_without_a_timeout_leave_no_timer_state() -> Result[Void]
+  setup = timing_rig(0)
+  try Test.eq(try setup.rig.tools[0].run.call(setup.rig.ctx, try start_input()), "child-1")
+  setup.running.put("child-1", "")
+  fire_now(setup.rig.handlers, "child-1", "turn-1")
+  _ = try setup.rig.woken.recv(5000)
+  try Test.assert(setup.rig.saving.tracked_at.unwrap!.keys().empty?, "a tracking moment is left behind")
+  try Test.assert(setup.rig.saving.timers.keys().empty?, "a timer is left behind")
+
+  setup.running.put(FINISH_DURING_SEND, "yes")
+  try Test.eq(try setup.rig.tools[1].run.call(setup.rig.ctx, try send_input()), "child-1")
+  _ = try setup.rig.woken.recv(5000)
+  try Test.assert(setup.rig.saving.tracked_at.unwrap!.keys().empty?, "a tracking moment is left behind")
+  Test.assert(setup.rig.saving.timers.keys().empty?, "a timer is left behind")
 end
 
 # Deleting a child with a running timed turn ends its timer: the timeout is far past the test.
@@ -1423,8 +1432,9 @@ def test_review_an_unowed_turn_adopted_past_its_deadline_times_out_from_adoption
   _ = try setup.rig.woken.recv(5000)
   # A job's note starts turn-9 while the parent owes it nothing: its start arms the timer, untracked.
   setup.running.put("child-1", "turn-9")
+  setup.running.put(FAIL_SNAPSHOT_ONCE, "yes")
   fire_started(setup.rig.handlers, "child-1", "turn-9")
-  Task.sleep(300)
+  _ = try setup.snapshot_failed.recv(5000)
   try Test.eq(try setup.rig.tools[1].run.call(setup.rig.ctx, try send_input()), "child-1")
   try Test.eq(try setup.steers.recv(0), "turn-9")
   try Test.eq(setup.rig.turns.get("child-1").unwrap_or(""), "turn-9")
@@ -1487,8 +1497,8 @@ def test_review_an_unowed_turn_adopted_before_its_deadline_times_out_from_adopti
 end
 
 # A start and finish fired back to back for a turn nobody tracked: whichever lands first, the timer ends
-# (by its end signal, or by the tombstone the finish left before the timer armed) and nothing is left
-# behind in the timers, the tombstones or the tracking moments.
+# by its end signal -- registration is synchronous, so the finish always finds it -- and nothing is left
+# behind in the timers or the tracking moments.
 def test_review_a_back_to_back_start_and_finish_of_an_untracked_turn_leaves_no_timer() -> Result[Void]
   setup = timing_rig(200)
   setup.rig.names.put("child-1", "build")
@@ -1503,7 +1513,6 @@ def test_review_a_back_to_back_start_and_finish_of_an_untracked_turn_leaves_no_t
   wait_timers_drained(setup.rig.saving)
   try Test.assert(setup.rig.saving.timers.keys().empty?, "a timer is left behind")
   try Test.assert(setup.rig.saving.tracked_at.unwrap!.keys().empty?, "a tracking moment is left behind")
-  try Test.assert(setup.rig.saving.ended_turns.unwrap!.keys().empty?, "a tombstone is left behind")
   Test.assert(not setup.rig.woken.recv(0).ok?, "the untracked turn woke the session")
 end
 
@@ -1524,7 +1533,6 @@ def test_review_an_untracked_turn_whose_child_disappears_leaves_no_timer() -> Re
   wait_timers_drained(setup.rig.saving)
   try Test.assert(setup.rig.saving.timers.keys().empty?, "a timer is left behind")
   try Test.assert(setup.rig.saving.tracked_at.unwrap!.keys().empty?, "a tracking moment is left behind")
-  try Test.assert(setup.rig.saving.ended_turns.unwrap!.keys().empty?, "a tombstone is left behind")
   try Test.assert(not setup.stops.recv(0).ok?, "the gone child's turn was stopped")
   Test.assert(not setup.rig.woken.recv(0).ok?, "the gone child's turn woke the session")
 end
@@ -1566,8 +1574,9 @@ def timing_rig(timeout_ms: Int) -> TimingRig
   stops: Channel[String] = Channel.new(4)
   running: ATS[String, String] = ATS.new()
   steers: Channel[String] = Channel.new(8)
-  rig = rig_on(handlers, woken, timing_host(handlers, woken, stops, running, steers), timeout_ms)
-  TimingRig(rig: rig, stops: stops, running: running, steers: steers)
+  snapshot_failed: Channel[Bool] = Channel.new(1)
+  rig = rig_on(handlers, woken, timing_host(handlers, woken, stops, running, steers, snapshot_failed), timeout_ms)
+  TimingRig(rig: rig, stops: stops, running: running, steers: steers, snapshot_failed: snapshot_failed)
 end
 
 # `child-0` always runs; `child-1` runs `turn-1` until the first look at it, which its turn ends right after. A send
@@ -1627,6 +1636,7 @@ def timing_host(
   stops: Channel[String],
   running: ATS[String, String],
   steers: Channel[String],
+  snapshot_failed: Channel[Bool],
 ) -> Spec.Host
   sent: ATS[String, Int] = ATS.new()
   stop = ->(id: String, turn: String) {
@@ -1660,6 +1670,11 @@ def timing_host(
         sent.put(id, count)
         running.put(id, "turn-#{count}")
         fire_started(handlers, id, "turn-#{count}")
+        if running.get(FINISH_DURING_SEND).ok?
+          running.put(id, "")
+          fire_now(handlers, id, "turn-#{count}")
+        end
+
         return ok(Protocol.MessageAccepted(turn_id: "turn-#{count}"))
       end
 
@@ -1684,7 +1699,13 @@ def timing_host(
     delete: ->(_id: String) { ok() },
     snapshot: ->(id: String) {
       if id == "child-1"
-        return error("the child is gone") if running.get(SNAPSHOT_GONE).ok?
+        return error("the child is gone", kind: Protocol.KIND_SESSION_NOT_FOUND) if running.get(SNAPSHOT_GONE).ok?
+
+        if running.get(FAIL_SNAPSHOT_ONCE).ok?
+          running.delete(FAIL_SNAPSHOT_ONCE)
+          _ = snapshot_failed.send(true, 0)
+          return error("snapshot call timed out")
+        end
 
         turn = running.get(id).unwrap_or("")
         return ok(running_child(id, turn)) if not turn.empty?

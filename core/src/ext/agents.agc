@@ -68,7 +68,9 @@ struct Saving
   port: Optional[Spill.Port]
   wanted: ATS[String, Bool]
   ## The timer of each background turn with a timeout, by `child\nturn`: the address its stop goes to, so a turn
-  ## that ends first ends its timer. Every completion, timeout, delete or release clears it, as it does `wanted`.
+  ## that ends first ends its timer. `time_turn` registers it here before spawning its task, and the timer
+  ## removes its own entry as it exits; `end_timer` only signals it. Every completion, timeout, delete or
+  ## release ends it, as it does `wanted`.
   timers: ATS[String, Address[Bool]]
   ## The turn each child's last steer queued into: only a turn that this steer may have started next takes the owed
   ## wake over (`moved_on`). None tracks no steer, and then no wake moves.
@@ -77,13 +79,10 @@ struct Saving
   ## it still runs, is refused. None tracks no claim.
   claimed: Optional[ATS[String, String]] = none
   ## When each child's turn was first recorded as tracked, by `child\nturn` (monotonic ms): its timeout counts
-  ## from there, so a turn adopted by a steer counts from the adoption, not from when it started. Cleared with
-  ## its timer. None tracks no moment.
+  ## from there, so a turn adopted by a steer counts from the adoption, not from when it started. Recorded only
+  ## while a timer is registered, and cleared with it, so a turn with no timeout leaves no moment behind.
+  ## None tracks no moment.
   tracked_at: Optional[ATS[String, Int]] = none
-  ## The turns that already ended before their timer armed, by `child\nturn`: a timer that starts after its
-  ## turn ended finds its tombstone and ends at once instead of waiting out a turn that is over. Cleared by
-  ## the timer that consumes it, and with the child's timers on delete or release. None records no tombstone.
-  ended_turns: Optional[ATS[String, Bool]] = none
 end
 
 ## The subagent tools: a roster read fresh on every call (and naming the profiles in their description), the bounds,
@@ -888,23 +887,34 @@ def time_turn(
 ) -> Void
   return if limits.timeout_ms <= 0 or turn.empty?
 
-  _ = Task.spawn do timer(host, child, turn, Time.monotonic_ms(), limits, turns, wakes, names, locks, saving) end
+  # Registered here, before the task spawns: an end of the turn landing before the task first runs already
+  # finds the timer (and signals its channel, ahead of that first run), and ending every timer of a child
+  # sees it among `timers`. With no timeout there is no registration at all, so nothing is left to clear.
+  key = timer_key(child, turn)
+  ended: Channel[Bool] = Channel.new(1)
+  return if not saving.timers.put_new(key, ended.address)
+
+  armed_at = Time.monotonic_ms()
+  _ = Task.spawn do timer(host, child, turn, ended, armed_at, limits, turns, wakes, names, locks, saving) end
 end
 
-# Waits out `turn`'s timeout unless its end comes first. A turn that already has a timer keeps it, and a turn
-# that ended before this timer armed finds its tombstone and ends at once. The send that started this turn
+# Waits out `turn`'s timeout unless its end comes first. A turn that already has a timer keeps it. The send
+# that started this turn
 # records it as tracked when it reconciles, which can land after the watcher armed this timer from the
 # started event, and a turn nobody sent it with is tracked only when a steer adopts it: until then, poll for
 # that record in slices, even past the arm deadline, so an adopted turn never loses its timeout silently.
-# Past the arm deadline an untracked turn is backstopped by snapshot, so a child that went away or a turn
-# that ended unseen ends this timer instead of polling forever. The deadline counts from the tracking
-# moment (`tracked_at`, the arm time when no record landed). Every wait is sliced (at most 250 ms), so no
-# single receive ever waits out a whole, however large, timeout. A different tracked turn ends this timer
-# at once, as does its end signal.
+# Past the arm deadline an untracked turn is backstopped by snapshot, at most once a second: a child that
+# went away (`KIND_SESSION_NOT_FOUND`) or a turn that ended unseen ends this timer instead of polling
+# forever, while any other snapshot error is transient and only delays the next look, so a turn adopted
+# afterwards keeps its timeout. The deadline counts from the tracking moment (`tracked_at`, the arm time
+# when no record landed). Every wait is sliced (at most 250 ms), so no single receive ever waits out a
+# whole, however large, timeout, and adoption is still noticed within one slice between snapshots. A
+# different tracked turn ends this timer at once, as does its end signal.
 def timer(
   host: Spec.Host,
   child: String,
   turn: String,
+  ended: Channel[Bool],
   armed_at: Int,
   limits: Limits,
   turns: ATS[String, String],
@@ -914,16 +924,9 @@ def timer(
   saving: Saving,
 ) -> Void
   key = timer_key(child, turn)
-  ended: Channel[Bool] = Channel.new(1)
-  return if not saving.timers.put_new(key, ended.address)
-
-  if take_tombstone(saving, key)
-    forget_timer(saving, key)
-    return
-  end
-
   arm_due = saturating_after(armed_at, limits.timeout_ms)
   due_at: Optional[Int] = none
+  untracked_slices = 3
   while true
     found = turns.get(child).unwrap_or("")
     if found == turn
@@ -947,17 +950,27 @@ def timer(
       forget_timer(saving, key)
       return
     elsif Time.monotonic_ms() < arm_due
-      if ended.recv(5).ok?
+      if ended.recv(250).ok?
+        forget_timer(saving, key)
+        return
+      end
+    elsif untracked_slices < 3
+      untracked_slices = untracked_slices + 1
+      if ended.recv(250).ok?
         forget_timer(saving, key)
         return
       end
     else
-      over = case host.snapshot.call(child)
-        error(_) -> true
-        ok(session) -> session.turn_id.unwrap_or("") != turn
+      untracked_slices = 0
+      gone = false
+      over = false
+      case host.snapshot.call(child)
+        error(e) if e.kind == Protocol.KIND_SESSION_NOT_FOUND -> gone = true
+        error(_) -> nil
+        ok(session) -> over = session.turn_id.unwrap_or("") != turn
       end
 
-      if over
+      if gone or over
         forget_timer(saving, key)
         return
       end
@@ -972,10 +985,18 @@ end
 
 # Records when `turn` of `child` first became the tracked turn, before the caller records it in `turns`, so a
 # timer that observes the turn tracked already finds its moment. The first record stands: a follow-up queued
-# into the running turn records it again and keeps its deadline.
+# into the running turn records it again and keeps its deadline. Only a registered timer gets a moment: with
+# no timeout, or after the timer already exited, recording one would leave it behind with nothing to clear
+# it (and the timer then counts from its arm time, which is when it registered).
 def mark_tracked(saving: Saving, child: String, turn: String) -> Void
+  key = timer_key(child, turn)
+  case saving.timers.get(key)
+    ok(_) -> nil
+    error(_) -> return
+  end
+
   for table in option_list(saving.tracked_at)
-    _ = table.put_new(timer_key(child, turn), Time.monotonic_ms())
+    _ = table.put_new(key, Time.monotonic_ms())
   end
 end
 
@@ -990,27 +1011,11 @@ def tracked_at_of(saving: Saving, key: String) -> Optional[Int]
   none
 end
 
-# Takes (`true`) and consumes the tombstone `end_timer` left for `key` when its turn ended before its timer
-# armed, so the timer ends at once and no tombstone outlives it.
-def take_tombstone(saving: Saving, key: String) -> Bool
-  for table in option_list(saving.ended_turns)
-    if table.get(key).ok?
-      table.delete(key)
-      return true
-    end
-  end
-
-  false
-end
-
-# Clears every per-turn timer record of `key`: its timers entry, its tracking moment and its tombstone.
+# Clears every per-turn timer record of `key`: its timers entry and its tracking moment. Only the timer
+# itself calls this, on its way out, so no other task's registration for the key can be cleared by it.
 def forget_timer(saving: Saving, key: String) -> Void
   saving.timers.delete(key)
   for table in option_list(saving.tracked_at)
-    table.delete(key)
-  end
-
-  for table in option_list(saving.ended_turns)
     table.delete(key)
   end
 end
@@ -1026,9 +1031,10 @@ end
 def timer_key(child: String, turn: String) -> String = "#{child}\n#{turn}"
 
 # Ends the timer of `turn`, or of every turn of `child` when `turn` is empty: its turn ended or is no longer
-# owed. A tombstone is recorded for `turn` whether its timer armed yet or not, so a timer that starts after
-# the turn ended finds it and ends at once; the tracking moment goes with the timer. Ending every turn of a
-# child sweeps all of its tombstones and tracking moments, so none outlives the child.
+# owed. A registered timer is signalled (its channel holds the signal ahead of its first run) and removes
+# its own entry as it exits; with no registered timer -- no timeout configured, or the timer already
+# exited -- nothing is recorded, so no state outlives it. The tracking moment goes with the signal. Ending
+# every turn of a child sweeps all of its tracking moments, so none outlives the child.
 def end_timer(saving: Saving, child: String, turn: String) -> Void
   keys = [timer_key(child, turn)]
   if turn.empty?
@@ -1036,16 +1042,11 @@ def end_timer(saving: Saving, child: String, turn: String) -> Void
   end
 
   for key in keys
-    for table in option_list(saving.ended_turns)
-      _ = table.put_new(key, true)
-    end
-
     case saving.timers.get(key)
       ok(address) -> _ = address.send(true, 0)
       error(_) -> nil
     end
 
-    saving.timers.delete(key)
     for table in option_list(saving.tracked_at)
       table.delete(key)
     end
@@ -1053,12 +1054,6 @@ def end_timer(saving: Saving, child: String, turn: String) -> Void
 
   if turn.empty?
     prefix = timer_key(child, "")
-    for table in option_list(saving.ended_turns)
-      for key in table.keys().select { |k| k.start_with?(prefix) }
-        table.delete(key)
-      end
-    end
-
     for table in option_list(saving.tracked_at)
       for key in table.keys().select { |k| k.start_with?(prefix) }
         table.delete(key)
