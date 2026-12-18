@@ -233,8 +233,13 @@ def run(started: Turn) -> Outcome
         end
 
         message = failure_text(turn, e, folded.on)
-        if e.kind == LLM.KIND_INVALID_REQUEST and not Images.images_of(messages).empty?
-          way = "use /tree to go back before it, or fork the session from before it"
+        sent = Images.images_of(messages)
+        if not turn.sees_images
+          sent = Images.sent_images(messages)
+        end
+
+        if e.kind == LLM.KIND_INVALID_REQUEST and not sent.empty?
+          way = "use /compact to fold it, /tree to go back before it, or fork the session from before it"
           message = "#{message}; an image of the history may be the cause: #{way}"
         end
 
@@ -777,12 +782,11 @@ def run_call(
     inline = Spill.saved(content, turn.artifacts, Spill.PREVIEW_CHARS)
   end
 
+  # A wrapper of an extension that gives another output holds the image back too.
   images: List[LLM.ImagePart] = []
-  if not output.is_error
-    case attached.get(IMAGE)
-      ok(image) -> images = [image]
-      error(_) -> nil
-    end
+  case attached.get(IMAGE)
+    ok(image) if not output.is_error and output.text.include?(Images.note(image)) -> images = [image]
+    _ -> nil
   end
 
   result = LLM.ToolOutput(tool_use_id: call.id, content: inline, is_error: output.is_error, images: images)
@@ -798,18 +802,20 @@ def show_image(
   round: LLM.Message,
   attached: ATS[String, LLM.ImagePart],
 ) -> Result[Optional[String]]
+  return ok(none) if not try Images.file?(path)
+
+  if not turn.sees_images
+    way = "if it does, the user can list it in `image_models` of its provider or in FINN_IMAGE_MODELS"
+    return error(
+      "the file is an image, and #{turn.model} is not known to take images; #{way}",
+      kind: Protocol.KIND_IMAGE_UNSUPPORTED,
+    )
+  end
+
   case try Images.from_file(turn.image_limits.unwrap_or(Images.Limits()), path, history, round)
     some(image) ->
-      if not turn.sees_images
-        return error(
-          "the file is an image, and #{turn.model} is not known to take images",
-          kind: Protocol.KIND_IMAGE_UNSUPPORTED,
-        )
-      end
-
       attached.put(IMAGE, image.part)
-      info = Images.info(image)
-      ok(some("[image: #{info.media_type}, #{info.size} bytes]"))
+      ok(some(Images.note(image.part)))
     none -> ok(none)
   end
 end

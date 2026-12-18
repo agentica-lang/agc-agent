@@ -1957,7 +1957,7 @@ def provider_info(options: Config.Options, name: String) -> Protocol.ProviderInf
 
   known = found.images + options.image_models
   for catalog in option_list(options.catalog)
-    known = known + Catalog.images(catalog, catalog_of(options, found))
+    known = known + Catalog.images(catalog, Images.catalog_id(catalog_of(options, found)))
   end
 
   all = models.uniq

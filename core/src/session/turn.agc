@@ -1087,6 +1087,8 @@ def admitted(state: Session.State, added: List[Images.Attached]) -> Result[Void]
   )
 
   try Images.unsupported(setup.model, Images.takes(models, setup.model), not added.empty?)
+  return ok() if added.empty? and waiting.empty?
+
   Images.fit(state.setup.image_limits.unwrap_or(Images.Limits()), state.history, waiting, added)
 end
 

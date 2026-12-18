@@ -72,6 +72,12 @@ def read(limits: Limits, inputs: List[Protocol.ImageInput]) -> Result[List[Attac
   ok(out)
 end
 
+## Whether the first bytes of the file at `path` are those of an image.
+def file?(path: String) -> Result[Bool] = ok(media_type(try first_bytes(path, HEAD_BYTES)).some?)
+
+## The text of a tool result that carries `image`.
+def note(image: LLM.ImagePart) -> String = "[image: #{image.media_type}, #{decoded_size(image.data)} bytes]"
+
 ## The file at `path` as an image that a tool attaches to its result, none when its first bytes are not of one.
 ## `history` is what the request carries already and `round` the results of the same round, which share a record of the
 ## session file. Errors: `image.invalid`, `image.too_large`.
@@ -101,6 +107,10 @@ def from_file(
   held = images_of([round]).map { |part| part.data.bytesize }.sum
   if held + image.part.data.bytesize > RECORD_BYTES - ROUND_ROOM
     return refused("the images of these calls are too large together: read this one in a later call")
+  end
+
+  if images_of(history.push(round)).size >= READ_IMAGES
+    return refused("the request has #{READ_IMAGES} images already: /compact folds those of the history")
   end
 
   try fit(limits, history.push(round), [], [image])
@@ -139,12 +149,20 @@ def takes(models: Models, model: String) -> Optional[Bool]
 
   for catalog in option_list(models.catalog)
     _ = Catalog.wait(catalog, models.wait_ms)
-    for found in option_list(Catalog.find(catalog, models.provider, model))
+    for found in option_list(Catalog.find(catalog, catalog_id(models.provider), model))
       return found.images
     end
   end
 
   none
+end
+
+## Where the catalog says which models of `provider` take images. A ChatGPT login has no entry of its own, so that its
+## calls have no price; its models are OpenAI's.
+def catalog_id(provider: String) -> String
+  return "openai" if provider == "chatgpt"
+
+  provider
 end
 
 ## Whether `model`, of which `known` says whether it takes images, may get them: a model that is known to take them
@@ -242,6 +260,8 @@ PIECE_BYTES = 1_048_576
 ROUND_ROOM = 1_048_576
 # Anthropic refuses a larger image, and then every later request of the session, since it stays in the history.
 MAX_SIDE = 8000
+# Past 20 images in a request, Anthropic refuses those over a smaller size, also the ones that it took before.
+READ_IMAGES = 20
 
 def without_images(block: LLM.Block) -> LLM.Block
   case block

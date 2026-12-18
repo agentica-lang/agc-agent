@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 - The model can look at the images of your disk: `read_file` on a PNG, JPEG, GIF or WebP file gives the image to a model that takes images, within the limits of images in messages; any other model gets an error that says so.
+- ChatGPT sessions take images: the models of a ChatGPT login were never known to take them, so every image was refused unless `image_models` or `FINN_IMAGE_MODELS` listed the model.
 - OpenCode Go sessions send their requests compressed with gzip, as OpenCode does.
 - A stop of a session's turn no longer stops its subagents' turns: `/stop` (and `POST /v1/sessions/ID/stop`) stops the session only, and a background child's turn ends only by finishing, `agent_stop`, `agent_delete` or its parent going away, or its timeout; a child's wake still parks after such a stop, as today, until the next user message.
 - ChatGPT sessions send their requests compressed with gzip, so a long session uploads much less at each call; with `FINN_CHATGPT_URL` set to another server they go uncompressed.
