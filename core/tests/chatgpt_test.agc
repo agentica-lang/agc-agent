@@ -2,6 +2,7 @@
 # state folder, the turns of a `chatgpt` session with them, a refresh after each 401, and a logout. No token goes to an
 # event, a session file or an error.
 
+import LLM from "pkg/llm/llm"
 import Protocol from "pkg/protocol/protocol"
 import HTTP from "std/http"
 import Chatgpt from "../src/providers/chatgpt"
@@ -471,6 +472,8 @@ def test_the_calls_of_a_session_reach_one_prompt_cache() -> Result[Void]
     inputs: List[List[JSON.Value]] = []
     for call in seen
       try Test.eq(cache_ids(call), [id, id, id])
+      # Another server than Codex gets no compressed body.
+      try Test.eq(header(call, "content-encoding"), "")
       body = try JSON.parse(call.body)
       try Test.eq(JSON.get(body, "prompt_cache_key"), ok(JSON.from(id)))
       try Test.eq(JSON.get(body, "instructions").ok?, false)
@@ -707,6 +710,8 @@ def test_the_chatgpt_provider_brings_its_model_and_its_urls_are_checked() -> Res
 
     options = try Config.from_env_with(->(n) { env.get(n).to_result("not set") }, &no_ant)
     try Test.eq([options.provider, options.model], ["chatgpt", "gpt-test-codex"])
+    urls = [Chatgpt.BASE_URL, login.endpoints.base_url]
+    try Test.eq(urls.map { |url| Chatgpt.compressing(url, LLM.Options()).gzip }, [true, false])
     local = env.put("FINN_CHATGPT_URL", "http://127.0.0.1:9/codex")
     try Test.eq(Config.from_env_with(->(n) { local.get(n).to_result("not set") }, &no_ant).ok?, true)
     plain = env.put("FINN_CHATGPT_AUTH_URL", "http://auth.example")

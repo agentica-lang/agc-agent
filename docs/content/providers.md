@@ -112,7 +112,7 @@ After sign-in, Finn lists the models of your plan and keeps the tokens in `chatg
 
 Finn refreshes the ChatGPT model list in the background when the server starts and every six hours. It uses the current Codex client version on every request. Run `/model refresh` to fetch and display the list immediately without signing in again or switching models.
 
-Finn keeps the start of a session's requests the same and names the session to Codex, so that most of the prompt comes from the prompt cache. A subagent uses the cache key of the session that started it. The footer shows the part that was cached.
+Finn keeps the start of a session's requests the same and names the session to Codex, so that most of the prompt comes from the prompt cache. A subagent uses the cache key of the session that started it. The footer shows the part that was cached. The requests go to Codex compressed with gzip.
 
 Finn keeps the last successful list in `chatgpt-models.json` beside the login file. If Codex is unavailable, you can still pick a model from that list. When upgrading, Finn reads the list from an older login file until the first successful refresh. Logging out removes both files.
 
