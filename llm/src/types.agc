@@ -81,6 +81,10 @@ struct Request
   ## Ask the provider to cache the stable prefix (the system prompt and the tools) and, on Anthropic, the
   ## conversation so far.
   cache: Bool = false
+  ## Names the conversation, so that its calls reach the same prompt cache (`prompt_cache_key`). Sent by codex only.
+  cache_key: String = ""
+  ## The `turn_state` of the first response of the same turn, never of another turn. Sent by codex only.
+  turn_state: String = ""
   tool_choice: ToolChoice = ToolChoice.Auto
   ## Not sent by anthropic.
   temperature: Optional[Float] = none
@@ -115,6 +119,9 @@ struct Response
   usage: Usage
   ## The provider's id of the answer; `""` when it gives none.
   id: String = ""
+  ## Routes the next calls of the turn to the server that has its cache (`Request.turn_state`); `""` when the provider
+  ## gives none.
+  turn_state: String = ""
 end
 
 ## A model a provider serves.

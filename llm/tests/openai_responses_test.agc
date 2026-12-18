@@ -423,16 +423,27 @@ def test_cancel_stops_the_stream() -> Result[Void]
   Test.eq(Ev.kind(result), "llm.cancelled")
 end
 
-# Codex: the token and account in the headers, no `max_output_tokens`, and its own shape of the model list.
+# Codex: the token, the account and the turn state in the headers, no `max_output_tokens`, the system prompt as the
+# first input item, and its own shape of the model list.
 def test_codex_sends_its_headers_without_max_output_tokens_and_lists_its_models() -> Result[Void]
+  text = try Fake.sse("openai_responses/text.sse")
+  state = HTTP.Header(name: "x-codex-turn-state", value: "ts-2")
   fake = try Fake.start([
-    try Fake.sse("openai_responses/text.sse"),
+    text.with(headers: text.headers.push(state)),
     try Fake.json(200, "openai_responses/codex_models.json"),
   ])
 
   codex = LLM.codex(fake.url, KEY, "acct-1", LLM.Options(timeout_ms: 5000, retry_base_ms: 1))
-  request = LLM.Request(model: MODEL, messages: [Ev.user("Say hello.")], max_tokens: some(32))
-  _ = try LLM.response(try LLM.stream(codex, request))
+  request = LLM.Request(
+    model: MODEL,
+    system: "Be brief.",
+    messages: [Ev.user("Say hello.")],
+    max_tokens: some(32),
+    cache_key: "s1",
+    turn_state: "ts-1",
+  )
+
+  response = try LLM.response(try LLM.stream(codex, request))
   models = try LLM.models(codex)
   call = try Fake.next_request(fake)
   listing = try Fake.next_request(fake)
@@ -441,7 +452,13 @@ def test_codex_sends_its_headers_without_max_output_tokens_and_lists_its_models(
   try Test.eq(HTTP.header_values(call.headers, "authorization"), ["Bearer #{KEY}"])
   try Test.eq(HTTP.header_values(call.headers, "chatgpt-account-id"), ["acct-1"])
   try Test.eq(HTTP.header_values(call.headers, "originator"), ["llm-async-codex"])
-  try Test.eq(JSON.get(try JSON.parse(call.body), "max_output_tokens").ok?, false)
+  try Test.eq([HTTP.header_values(call.headers, "x-codex-turn-state"), [response.turn_state]], [["ts-1"], ["ts-2"]])
+  expected = <<~JSON
+    {"model": "qwen2.5-0.5b-instruct", "stream": true, "prompt_cache_key": "s1",
+     "input": [{"type": "message", "role": "developer", "content": [{"type": "input_text", "text": "Be brief."}]},
+               {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "Say hello."}]}]}
+  JSON
+  try Test.eq(JSON.parse(call.body), JSON.parse(expected))
   try Test.eq(listing.target, "/v1/models?client_version=0.177.4")
   Test.eq(
     models,

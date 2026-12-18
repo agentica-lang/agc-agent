@@ -414,6 +414,8 @@ LOOPBACK = ["http://127.0.0.1:", "http://127.0.0.1/", "http://localhost:", "http
 JSON_TYPE = "application/json"
 FORM_TYPE = "application/x-www-form-urlencoded"
 USED = "used"
+# Codex finds the prompt cache of a conversation by `session-id`.
+CACHE_HEADERS = {"session-id": "${cache_key}", "thread-id": "${session}", "x-client-request-id": "${session}"}
 
 struct TokenFile
   access_token: String
@@ -648,6 +650,7 @@ def provider_of(login: Login, tokens: Tokens, options: LLM.Options) -> Providers
     extra: Providers.stateless(),
     model: tokens.models.take(1).join(""),
     local: false,
+    headers: CACHE_HEADERS,
     renewer: some(-> { session_refresh(login, access, options) }),
   )
 

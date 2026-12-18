@@ -96,6 +96,9 @@ struct Turn
   cache: Bool = false
   ## HTTP headers of every request.
   headers: Map[String, String] = {}
+  ## See `LLM.Request`: the key is the session's, the state is the one of this turn.
+  cache_key: String = ""
+  turn_state: String = ""
   ## A provider with a fresh token, after a 401 (the token of `ant`).
   refresh: Optional[Fn[Result[LLM.Provider]]] = none
   ## The session sends no thinking blocks until its next fold.
@@ -203,6 +206,10 @@ def run(started: Turn) -> Outcome
 
     response = called.unwrap_or(EMPTY)
     response = response.with(message: Compaction.tagged(response.message, turn.source))
+    if turn.turn_state.empty?
+      turn = turn.with(turn_state: response.turn_state)
+    end
+
     case called
       ok(_) -> nil
       error(e) ->
@@ -537,6 +544,8 @@ def call_model(turn: Turn, messages: List[LLM.Message], shown: ATS[String, Bool]
     tools: tools,
     extra: turn.extra,
     cache: turn.cache,
+    cache_key: turn.cache_key,
+    turn_state: turn.turn_state,
     headers: turn.headers,
     effort: turn.effort,
     max_tokens: output_limit(turn),
