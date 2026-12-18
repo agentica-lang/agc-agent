@@ -114,7 +114,7 @@ def find(
   ok(answer(location, found.sort_by { |hit| hit.score }.take(wanted).map { |hit| hit.entry }))
 end
 
-## The image at `requested` (absolute, or relative to `location`), which the app shows where a message names its path.
+## The image at `requested` (absolute, or relative to `location`), which the app shows for a Markdown image of a message.
 ## None for a file that is missing, no image, over `MAX_READ_BYTES` or hidden by a deny rule, by its spelling or its
 ## real path.
 def read(sessions: Sessions.Sessions, location: String, requested: String) -> Result[Optional[Images.Loaded]]

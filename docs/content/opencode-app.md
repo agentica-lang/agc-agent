@@ -76,7 +76,7 @@ An answer from the terminal, a timeout or a stop also removes the request from t
 
 ## See an image
 
-Ask for an image and the app shows it: when an answer names the path of a PNG, JPEG, GIF or WebP file, such as `docs/shot.png`, the app reads it from the machine, up to 20 MB. Whoever has the password can read the images of the machine this way, except those that a [deny rule](security.md#rules) of `read_file` hides.
+Ask for an image and the app shows it: the model writes it in its answer as a Markdown image, `![shot](docs/shot.png)`, and the app reads the file from the machine (PNG, JPEG, GIF or WebP, up to 20 MB). A session made before Finn had this keeps its old instructions: ask it for a Markdown image. A path in plain code, such as `docs/shot.png`, shows the image only with "Media in the timeline" on in the settings of the app (Experimental). Whoever has the password can read the images of the machine this way, except those that a [deny rule](security.md#rules) of `read_file` hides.
 
 ## Archive a session
 
