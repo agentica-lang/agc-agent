@@ -408,6 +408,9 @@ end
 
 def clamped(seconds: Int) -> Int = [[seconds, MIN_INTERVAL_S].max.unwrap!, MAX_INTERVAL_S].min.unwrap!
 
+## The options of the turns: Codex reads gzip, a server of `FINN_CHATGPT_URL` may not.
+def compressing(url: String, options: LLM.Options) -> LLM.Options = options.with(gzip: url == BASE_URL)
+
 private
 
 LOOPBACK = ["http://127.0.0.1:", "http://127.0.0.1/", "http://localhost:", "http://localhost/", "http://[::1]:"]
@@ -646,7 +649,7 @@ def provider_of(login: Login, tokens: Tokens, options: LLM.Options) -> Providers
   url = login.endpoints.base_url
   access = tokens.access
   api = Providers.ModelApi(
-    provider: LLM.codex(url, tokens.access, tokens.account, options),
+    provider: LLM.codex(url, tokens.access, tokens.account, compressing(url, options)),
     extra: Providers.stateless(),
     model: tokens.models.take(1).join(""),
     local: false,
@@ -666,7 +669,8 @@ end
 def fresh_provider(login: Login, used: ATS[String, String], options: LLM.Options) -> Result[LLM.Provider]
   fresh = try renewed(login, used.get(USED).unwrap_or(""))
   used.put(USED, fresh.access)
-  ok(LLM.codex(login.endpoints.base_url, fresh.access, fresh.account, options))
+  url = login.endpoints.base_url
+  ok(LLM.codex(url, fresh.access, fresh.account, compressing(url, options)))
 end
 
 def renewed_locked(login: Login, used: String) -> Result[Tokens]
