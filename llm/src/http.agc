@@ -17,6 +17,9 @@ FRESH_KEY = "fresh"
 SHOWN_KEY = "shown"
 TRIES_KEY = "tries"
 STOPPED_KEY = "stopped"
+GZIP_PIECE_BYTES = 65_536
+## A larger body is compressed with less effort.
+FAST_GZIP_BYTES = 2_097_152
 
 ## How a provider talks to its API.
 struct Options
@@ -24,6 +27,8 @@ struct Options
   ## HTTP/2 to an `https://` API, which negotiates `h2` with ALPN; a plain `http://` API keeps HTTP/1.1, whose peer
   ## would have to take the HTTP/2 connection preface with no negotiation (`FINN_HTTP2=0` keeps HTTP/1.1 to both).
   http2: Bool = true
+  ## Sends the request bodies compressed with gzip, for an API that reads them so.
+  gzip: Bool = false
   ## The longest wait for the API to answer: the connect and the head (and a whole call, such as `GET /models`).
   timeout_ms: Int = 120_000
   ## The longest wait for the next piece of a stream: a stream silent for longer fails.
@@ -226,6 +231,16 @@ def start_stream[S](config: Config, wire: Wire[S], request: Types.Request) -> Re
   extra = request.headers
   if not wire.state_header.empty? and not request.turn_state.empty?
     extra = extra.put(wire.state_header, request.turn_state)
+  end
+
+  if config.options.gzip
+    # Compression is only an optimization: when it fails, the body goes out as it is.
+    case gzipped(body)
+      ok(small) ->
+        body = small
+        extra = extra.put("Content-Encoding", "gzip")
+      error(_) -> nil
+    end
   end
 
   lease = try acquire(config)
@@ -471,6 +486,19 @@ def read_once[S](job: Job[S], http: Client.Stream) -> Result[Types.Response]
   try send(job, Types.Event.Stop(response.stop_reason))
   ok(response.with(turn_state: state_of(job.wire, http, job.extra)))
 end
+
+def gzipped(body: Bytes) -> Result[Bytes]
+  level = 6
+  if body.size > FAST_GZIP_BYTES
+    level = 1
+  end
+
+  count = (body.size + GZIP_PIECE_BYTES - 1) / GZIP_PIECE_BYTES
+  pieces = try (0...count).lazy.map { |n| gzip_piece(body, n * GZIP_PIECE_BYTES) }.gzip(level).to_a
+  ok(Bytes.concat(pieces))
+end
+
+def gzip_piece(body: Bytes, start: Int) -> Bytes = body.slice(start, [GZIP_PIECE_BYTES, body.size - start].min.unwrap!)
 
 # The state the request had, else the one of the response.
 def state_of[S](wire: Wire[S], http: Client.Stream, sent: Map[String, String]) -> String

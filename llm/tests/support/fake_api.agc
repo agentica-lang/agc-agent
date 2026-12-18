@@ -132,6 +132,10 @@ def content_type(value: String) -> HTTP.Header = HTTP.Header(name: "Content-Type
 
 def answer(script: Script, request: HTTP.Request, body: HTTP.RequestBody) -> Result[HTTP.Answer]
   bytes = try HTTP.read_all(body, MAX_REQUEST_BYTES)
+  if HTTP.header_values(request.headers, "content-encoding") == ["gzip"]
+    bytes = Bytes.concat(try [bytes].lazy.gunzip(MAX_REQUEST_BYTES).to_a)
+  end
+
   text = try String.from_bytes(bytes)
   try script.seen.send(
     Seen(method: request.method, path: request.path, target: request.target, headers: request.headers, body: text),

@@ -483,6 +483,30 @@ def test_codex_keeps_the_turn_state_of_a_stream_that_failed() -> Result[Void]
   Test.eq(response.turn_state, "ts-1")
 end
 
+# A body of many pieces arrives whole, also on the try after a failed one.
+def test_a_gzip_body_is_the_plain_one_compressed() -> Result[Void]
+  fake = try Fake.start([
+    try Fake.sse("openai_responses/text.sse"),
+    try Fake.sse("openai_responses/stream_server_error.sse"),
+    try Fake.sse("openai_responses/text.sse"),
+  ])
+
+  text = (0...100_000).to_a.map { |n| "línea #{n} of the history" }.join("\n")
+  request = LLM.Request(model: MODEL, messages: [Ev.user(text)])
+  options = LLM.Options(timeout_ms: 5000, retry_base_ms: 1)
+  for gzip in [false, true]
+    codex = LLM.codex(fake.url, KEY, "acct-1", options.with(gzip: gzip))
+    _ = try LLM.response(try LLM.stream(codex, request))
+  end
+
+  seen = [try Fake.next_request(fake), try Fake.next_request(fake), try Fake.next_request(fake)]
+  try Fake.stop(fake)
+  encodings = seen.map { |call| HTTP.header_values(call.headers, "content-encoding") }
+  try Test.eq(encodings, [[], ["gzip"], ["gzip"]])
+  try Test.assert(seen[0].body.bytesize > 2_097_152, "the body is too small to take many pieces")
+  Test.assert(seen.all? { |call| call.body == seen[0].body }, "a compressed body is not the plain one")
+end
+
 private
 
 def with_state(fixture: String, state: String) -> Result[Fake.Reply]
