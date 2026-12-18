@@ -72,9 +72,9 @@ def read(limits: Limits, inputs: List[Protocol.ImageInput]) -> Result[List[Attac
   ok(out)
 end
 
-## The file at `path` as an image that a tool attaches to its result, none when its first bytes are not of one. `history`
-## is what the request carries already and `round` the results of the same round, which share a record of the session
-## file. Errors: `image.invalid`, `image.too_large`.
+## The file at `path` as an image that a tool attaches to its result, none when its first bytes are not of one.
+## `history` is what the request carries already and `round` the results of the same round, which share a record of the
+## session file. Errors: `image.invalid`, `image.too_large`.
 def from_file(
   limits: Limits,
   path: String,

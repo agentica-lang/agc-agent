@@ -48,8 +48,8 @@ struct ToolOutput
   images: List[ImagePart] = []
 end
 
-## An image that the user sent or a tool read: its media type (`image/png`, `image/jpeg`, `image/gif` or `image/webp`) and its bytes in
-## base64. Each provider takes it natively; none of them gets a name or a path.
+## An image that the user sent or a tool read: its media type (`image/png`, `image/jpeg`, `image/gif` or
+## `image/webp`) and its bytes in base64. Each provider takes it natively; none of them gets a name or a path.
 struct ImagePart
   media_type: String
   data: String
