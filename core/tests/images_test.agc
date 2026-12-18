@@ -358,7 +358,7 @@ def test_a_history_over_the_image_limit_still_takes_a_text() -> Result[Void]
     H.close(sub)
     H.restarted(h, setup.with(image_limits: some(Images.Limits(request_images: 1))), "") do |r|
       try Test.eq((try H.send_images(r, id, "More.", [png()])).status, 413)
-      Test.eq((try H.send(r, id, "Plain text.")).status, 202)
+      turn(r, id, "Plain text.")
     end
   end
 end
