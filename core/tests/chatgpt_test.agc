@@ -454,6 +454,93 @@ def test_a_device_login_stores_the_tokens_and_each_401_refreshes_them() -> Resul
   end
 end
 
+# The calls of a session name one prompt cache and begin with the same system prompt and history. The turn state goes
+# back within its turn only.
+def test_the_calls_of_a_session_reach_one_prompt_cache() -> Result[Void]
+  replies = ["write_file.sse@state=ts-1", "text.sse@state=ts-2", "text.sse"]
+  with_login(replies) do |h|
+    id = try H.new_session_in(h, h.work, none, some("chatgpt"))
+    a = try H.subscribe(h, id)
+    _ = try H.send(h, id, "Write hello.txt.")
+    a = try H.until(a, Protocol.EventKind.TurnFinished)
+    _ = try H.send(h, id, "Again.")
+    a = try H.until(a, Protocol.EventKind.TurnFinished)
+    H.close(a)
+    seen = try requests(h, 3)
+    try Test.eq(seen.map { |call| header(call, "x-codex-turn-state") }, ["", "ts-1", ""])
+    inputs: List[List[JSON.Value]] = []
+    for call in seen
+      try Test.eq(cache_ids(call), [id, id, id])
+      body = try JSON.parse(call.body)
+      try Test.eq(JSON.get(body, "prompt_cache_key"), ok(JSON.from(id)))
+      try Test.eq(JSON.get(body, "instructions").ok?, false)
+      inputs = inputs.push(try JSON.list(try JSON.get(body, "input")))
+    end
+
+    try Test.eq(JSON.get(inputs[0][0], "role"), ok(JSON.from("developer")))
+    for at in 1...3
+      before = inputs[at - 1]
+      try Test.eq(JSON.encode(JSON.array(inputs[at].take(before.size))), JSON.encode(JSON.array(before)))
+    end
+
+    ok()
+  end
+end
+
+# A 401 may bring the login of another account, so the state of the old one does not go with the new token.
+def test_a_renewed_login_drops_the_turn_state() -> Result[Void]
+  replies = ["write_file.sse@state=ts-1", "401:codex_unauthorized.json", "codex_refreshed.json", "text.sse"]
+  with_login(replies) do |h|
+    id = try H.new_session_in(h, h.work, none, some("chatgpt"))
+    a = try H.subscribe(h, id)
+    _ = try H.send(h, id, "Write hello.txt.")
+    a = try H.until(a, Protocol.EventKind.TurnFinished)
+    H.close(a)
+    try Test.eq(H.stop_reason(a), "end_turn")
+    seen = (try requests(h, 4)).select { |call| call.path == "/codex/responses" }
+    Test.eq(
+      seen.map { |call| "#{bearer(call)} #{header(call, "x-codex-turn-state")}" },
+      ["at-secret-1 ", "at-secret-1 ts-1", "at-secret-2 "],
+    )
+  end
+end
+
+def test_a_compaction_names_the_prompt_cache() -> Result[Void]
+  with_login(["text.sse", "text.sse", "summary.sse"]) do |h|
+    id = try H.new_session_in(h, h.work, none, some("chatgpt"))
+    a = try H.subscribe(h, id)
+    for text in ["Say hello.", "Again."]
+      _ = try H.send(h, id, text)
+      a = try H.until(a, Protocol.EventKind.TurnFinished)
+    end
+
+    H.close(a)
+    folded = try H.post(h, Protocol.compact_path(id), "")
+    try Test.eq((try Protocol.decode_compacted(folded.text)).compacted, true)
+    summary = (try requests(h, 3))[2]
+    try Test.eq(cache_ids(summary), [id, id, id])
+    Test.eq(JSON.get(try JSON.parse(summary.body), "prompt_cache_key"), ok(JSON.from(id)))
+  end
+end
+
+def test_a_subagent_uses_the_cache_key_of_its_parent() -> Result[Void]
+  with_login(["agent.sse", "text.sse", "text.sse"], &shared_with_subagent, some(1))
+end
+
+def shared_with_subagent(h: H.Harness) -> Result[Void]
+  parent = try H.new_session_in(h, h.work, none, some("chatgpt"))
+  a = try H.subscribe(h, parent)
+  _ = try H.send(h, parent, "Go.")
+  a = try H.until(a, Protocol.EventKind.TurnFinished)
+  a = try H.until(a, Protocol.EventKind.TurnFinished)
+  H.close(a)
+  seen = try requests(h, 3)
+  child = seen.select { |call| header(call, "thread-id") != parent }
+  try Test.eq(child.size, 1)
+  try Test.eq(header(child[0], "session-id"), parent)
+  Test.eq(JSON.get(try JSON.parse(child[0].body), "prompt_cache_key"), ok(JSON.from(parent)))
+end
+
 # A second start ends the wait of the first; a logout ends a wait; a denied login and one never confirmed fail.
 def test_a_device_login_is_replaced_ended_denied_and_expires() -> Result[Void]
   replies = [
@@ -686,6 +773,33 @@ def requests(h: H.Harness, count: Int) -> Result[List[Fake.Seen]]
 end
 
 def no_ant() -> Result[String] = error("no ant")
+
+# A server that starts with a ChatGPT login, its model list already asked for; `replies` are for what follows.
+def with_login(
+  replies: List[String],
+  body: Fn[H.Harness, Result[Void]],
+  max_rounds: Optional[Int] = none,
+) -> Result[Void]
+  setup = H.Setup(
+    replies: ["codex_models.json"] + replies,
+    api: "openai_responses",
+    chatgpt: true,
+    approvals: false,
+    max_rounds: max_rounds,
+  )
+
+  H.using(setup) do |h|
+    try Chatgpt.save(H.chatgpt_login(h.fake, h.base), TOKENS)
+    H.restarted(h, setup, "") do |again|
+      try Test.eq((try H.next_request(again)).path, "/codex/models")
+      body.call(again)
+    end
+  end
+end
+
+def cache_ids(seen: Fake.Seen) -> List[String]
+  ["session-id", "thread-id", "x-client-request-id"].map { |name| header(seen, name) }
+end
 
 def bearer(seen: Fake.Seen) -> String = header(seen, "authorization").replace("Bearer ", "")
 

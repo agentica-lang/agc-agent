@@ -580,7 +580,8 @@ def window(tokens: Int) -> Optional[Int]
 end
 
 ## A name is a fixture under `dir`, `STATUS:name.json`, or a path; `name@MS` answers after MS milliseconds, and
-## `name@hold` when the test calls `release`, `name@part` the same after its first text delta went out.
+## `name@hold` when the test calls `release`, `name@part` the same after its first text delta went out, and
+## `name@state=VALUE` gives the turn state of Codex.
 def fixtures(names: List[String], dir: String = "openai_chat") -> Result[List[Fake.Reply]]
   replies: List[Fake.Reply] = []
   for timed in names
@@ -591,6 +592,9 @@ def fixtures(names: List[String], dir: String = "openai_chat") -> Result[List[Fa
         replies = replies.push(later[0].with(hold: true))
       elsif timed.split("@")[1] == "part"
         replies = replies.push(later[0].with(hold_after: PART_BYTES))
+      elsif timed.include?("@state=")
+        state = HTTP.Header(name: "x-codex-turn-state", value: timed.split("@state=")[1])
+        replies = replies.push(later[0].with(headers: later[0].headers.push(state)))
       else
         replies = replies.push(later[0].with(delay_ms: try timed.split("@")[1].to_i))
       end

@@ -52,25 +52,37 @@ def new_turn() -> Turn = Turn(usage: Types.Usage())
 def ended?(turn: Turn) -> Bool = not turn.status.empty?
 
 ## The JSON body of a streamed call.
-def request_body(request: Types.Request) -> Result[String] = body_of(request, true)
-
-## The body of a call to Codex, which refuses `max_output_tokens`.
-def codex_body(request: Types.Request) -> Result[String] = body_of(request, false)
-
-def body_of(request: Types.Request, max_output: Bool) -> Result[String]
-  body: Map[String, JSON.Value] = {
-    "model": JSON.from(request.model),
-    "input": JSON.array(input_items(request)),
-    "stream": JSON.from(true),
-  }
-
-  if max_output and request.max_tokens.some?
-    body = body.put("max_output_tokens", JSON.from(request.max_tokens.unwrap!))
+def request_body(request: Types.Request) -> Result[String]
+  fields: Map[String, JSON.Value] = {}
+  for tokens in option_list(request.max_tokens)
+    fields = fields.put("max_output_tokens", JSON.from(tokens))
   end
 
   if not request.system.empty?
-    body = body.put("instructions", JSON.from(request.system))
+    fields = fields.put("instructions", JSON.from(request.system))
   end
+
+  body_of(request, input_items(request), fields)
+end
+
+## The body of a call to Codex, which refuses `max_output_tokens`. The system prompt leads the input: from GPT-6.2 on,
+## `instructions` go after the conversation, where no prompt cache keeps them.
+def codex_body(request: Types.Request) -> Result[String]
+  fields: Map[String, JSON.Value] = {}
+  if not request.cache_key.empty?
+    fields = fields.put("prompt_cache_key", JSON.from(request.cache_key))
+  end
+
+  input = input_items(request)
+  if not request.system.empty?
+    input = [developer_message(request.system)] + input
+  end
+
+  body_of(request, input, fields)
+end
+
+def body_of(request: Types.Request, input: List[JSON.Value], fields: Map[String, JSON.Value]) -> Result[String]
+  body = fields.put("model", JSON.from(request.model)).put("input", JSON.array(input)).put("stream", JSON.from(true))
 
   if not request.tools.empty?
     body = body.put("tools", JSON.array(request.tools.map { |tool| tool_json(tool) }))
@@ -196,6 +208,11 @@ def custom_tool_json(tool: Types.Tool) -> JSON.Value
   end
 
   JSON.object(fields)
+end
+
+def developer_message(text: String) -> JSON.Value
+  content = JSON.object({"type": JSON.from("input_text"), "text": JSON.from(text)})
+  JSON.object({"type": JSON.from("message"), "role": JSON.from("developer"), "content": JSON.array([content])})
 end
 
 def input_items(request: Types.Request) -> List[JSON.Value]

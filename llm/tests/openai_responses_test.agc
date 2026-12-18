@@ -423,16 +423,25 @@ def test_cancel_stops_the_stream() -> Result[Void]
   Test.eq(Ev.kind(result), "llm.cancelled")
 end
 
-# Codex: the token and account in the headers, no `max_output_tokens`, and its own shape of the model list.
+# Codex: the token, the account and the turn state in the headers, no `max_output_tokens`, the system prompt as the
+# first input item, and its own shape of the model list.
 def test_codex_sends_its_headers_without_max_output_tokens_and_lists_its_models() -> Result[Void]
   fake = try Fake.start([
-    try Fake.sse("openai_responses/text.sse"),
+    try with_state("openai_responses/text.sse", "ts-2"),
     try Fake.json(200, "openai_responses/codex_models.json"),
   ])
 
   codex = LLM.codex(fake.url, KEY, "acct-1", LLM.Options(timeout_ms: 5000, retry_base_ms: 1))
-  request = LLM.Request(model: MODEL, messages: [Ev.user("Say hello.")], max_tokens: some(32))
-  _ = try LLM.response(try LLM.stream(codex, request))
+  request = LLM.Request(
+    model: MODEL,
+    system: "Be brief.",
+    messages: [Ev.user("Say hello.")],
+    max_tokens: some(32),
+    cache_key: "s1",
+    turn_state: "ts-1",
+  )
+
+  response = try LLM.response(try LLM.stream(codex, request))
   models = try LLM.models(codex)
   call = try Fake.next_request(fake)
   listing = try Fake.next_request(fake)
@@ -441,7 +450,13 @@ def test_codex_sends_its_headers_without_max_output_tokens_and_lists_its_models(
   try Test.eq(HTTP.header_values(call.headers, "authorization"), ["Bearer #{KEY}"])
   try Test.eq(HTTP.header_values(call.headers, "chatgpt-account-id"), ["acct-1"])
   try Test.eq(HTTP.header_values(call.headers, "originator"), ["llm-async-codex"])
-  try Test.eq(JSON.get(try JSON.parse(call.body), "max_output_tokens").ok?, false)
+  try Test.eq([HTTP.header_values(call.headers, "x-codex-turn-state"), [response.turn_state]], [["ts-1"], ["ts-1"]])
+  expected = <<~JSON
+    {"model": "qwen2.5-0.5b-instruct", "stream": true, "prompt_cache_key": "s1",
+     "input": [{"type": "message", "role": "developer", "content": [{"type": "input_text", "text": "Be brief."}]},
+               {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "Say hello."}]}]}
+  JSON
+  try Test.eq(JSON.parse(call.body), JSON.parse(expected))
   try Test.eq(listing.target, "/v1/models?client_version=0.177.4")
   Test.eq(
     models,
@@ -453,7 +468,27 @@ def test_codex_sends_its_headers_without_max_output_tokens_and_lists_its_models(
   )
 end
 
+# The state comes with the head of the response: a try after a stream that failed sends it.
+def test_codex_keeps_the_turn_state_of_a_stream_that_failed() -> Result[Void]
+  fake = try Fake.start([
+    try with_state("openai_responses/stream_server_error.sse", "ts-1"),
+    try with_state("openai_responses/text.sse", "ts-2"),
+  ])
+
+  codex = LLM.codex(fake.url, KEY, "acct-1", LLM.Options(timeout_ms: 5000, retry_base_ms: 1))
+  response = try LLM.response(try LLM.stream(codex, LLM.Request(model: MODEL, messages: [Ev.user("Say hello.")])))
+  calls = [try Fake.next_request(fake), try Fake.next_request(fake)]
+  try Fake.stop(fake)
+  try Test.eq(calls.map { |call| HTTP.header_values(call.headers, "x-codex-turn-state") }, [[], ["ts-1"]])
+  Test.eq(response.turn_state, "ts-1")
+end
+
 private
+
+def with_state(fixture: String, state: String) -> Result[Fake.Reply]
+  reply = try Fake.sse(fixture)
+  ok(reply.with(headers: reply.headers.push(HTTP.Header(name: "x-codex-turn-state", value: state))))
+end
 
 # Sends `request` as the second call and returns its `input`; the fake stops.
 def second_input(fake: Fake.Fake, request: LLM.Request) -> Result[List[JSON.Value]]

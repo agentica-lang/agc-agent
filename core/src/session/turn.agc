@@ -307,6 +307,7 @@ def start_turn(
     extra: setup.extra,
     cache: setup.cache,
     headers: headers_of(setup),
+    cache_key: cache_key(setup),
     refresh: setup.refresh,
     max_rounds: setup.max_rounds,
     stripped: state.stripped,
@@ -501,6 +502,7 @@ def compaction_of(setup: Session.Setup, window: Int) -> Compaction.Settings
     api_key: setup.api_key,
     extra: setup.extra,
     headers: headers_of(setup),
+    cache_key: cache_key(setup),
     artifacts: artifacts(setup),
   )
 
@@ -1367,11 +1369,15 @@ def not_sent(state: Session.State, count: Int, why: String) -> Session.State
   Stream.emit(state, Protocol.Event.Error(Protocol.Failure(kind: Protocol.KIND_QUEUE_DROPPED, message: message)))
 end
 
-# The headers of the provider's calls, with the id of the session where they ask for it.
+# A subagent uses the key of its parent.
+def cache_key(setup: Session.Setup) -> String = setup.parent.unwrap_or(setup.id)
+
+# The headers of the provider's calls, with the id of the session and its cache key where they ask for them.
 def headers_of(setup: Session.Setup) -> Map[String, String]
   out: Map[String, String] = {}
   for name in setup.headers.keys
-    out = out.put(name, setup.headers[name].replace("${session}", setup.id))
+    value = setup.headers[name].replace("${session}", setup.id).replace("${cache_key}", cache_key(setup))
+    out = out.put(name, value)
   end
 
   out
