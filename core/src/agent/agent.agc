@@ -88,6 +88,11 @@ struct Turn
   text: String
   ## The images that come with `text`, after it.
   images: List[Images.Attached] = []
+  ## The limits of the images that a tool reads, and the models that the config lists as taking images.
+  image_limits: Optional[Images.Limits] = none
+  image_models: List[String] = []
+  ## Whether the model is known to take images: it gets those of the tool results, else their text alone.
+  sees_images: Bool = false
   ctx: Tools.Context
   link: Link
   ## Fields of every request in the format of the API.
@@ -166,7 +171,7 @@ def run(started: Turn) -> Outcome
   latest: ATS[String, List[Todos.Todo]] = ATS.new()
   latest.put(LATEST, started.todos)
   given = started.with(latest: some(latest))
-  turn = windowed(given.with(listed: listed_model(given)))
+  turn = windowed(seeing(given.with(listed: listed_model(given))))
   messages = turn.history.push(LLM.Message(role: LLM.Role.User, content: Images.blocks(turn.text, turn.images)))
   turn.link.commit.call(messages, [], [])
   marks = turn.marks
@@ -253,7 +258,8 @@ def run(started: Turn) -> Outcome
     digests: List[String] = []
     made: List[String] = []
     for call in calls
-      ran = run_call(turn, call, marks + made)
+      round = LLM.Message(role: LLM.Role.User, content: results)
+      ran = run_call(turn, call, marks + made, messages, round)
       results = results.push(ran.block)
       digests = digests.push(ran.digest)
       made = made + option_list(ran.mark)
@@ -340,6 +346,7 @@ private
 # The key of the flag that tells whether a call streamed text to the client: a refusal after that is not retried.
 SHOWN = "shown"
 STATE = "state"
+IMAGE = "image"
 LOCAL_HOSTS = ["http://127.0.0.1:", "http://localhost:", "http://[::1]:", "http://0.0.0.0:"]
 
 EMPTY = LLM.Response(
@@ -532,11 +539,26 @@ def unauthorized?[T](result: Result[T]) -> Bool
   end
 end
 
+def seeing(turn: Turn) -> Turn
+  models = Images.Models(
+    catalog: turn.catalog,
+    provider: turn.catalog_provider,
+    listed: turn.image_models,
+    wait_ms: turn.catalog_wait_ms,
+  )
+
+  turn.with(sees_images: Images.takes(models, turn.model) == some(true))
+end
+
 def call_model(turn: Turn, messages: List[LLM.Message], shown: ATS[String, Bool]) -> Result[LLM.Response]
   tools = offered(turn).map { |t| LLM.Tool(name: t.name, description: t.description, input_schema: t.input_schema) }
   history = messages
+  if not turn.sees_images
+    history = Images.without_tool_images(messages)
+  end
+
   if turn.provider.name != RESPONSES
-    history = messages.map { |message| message.with(content: message.content.map(&function_history)) }
+    history = history.map { |message| message.with(content: message.content.map(&function_history)) }
   end
 
   if turn.provider.name == RESPONSES and shown?(turn, Tools.PATCH)
@@ -727,10 +749,22 @@ end
 
 # `marks` are the session's so far, which a tool of an extension reads.
 # The result of a call whose input an extension changed says what ran, so the history keeps it.
-def run_call(turn: Turn, call: LLM.ToolCall, marks: List[String]) -> Ran
+def run_call(
+  turn: Turn,
+  call: LLM.ToolCall,
+  marks: List[String],
+  history: List[LLM.Message],
+  round: LLM.Message,
+) -> Ran
   given = with_input(call)
   checked = before(turn, given)
-  ran = noticed_run(turn, given, checked, marks)
+  attached: ATS[String, LLM.ImagePart] = ATS.new()
+  shower: Optional[Fn[String, Result[Optional[String]]]] = none
+  if call.name != CodeMode.NAME
+    shower = some(->(path: String) { show_image(turn, path, history, round, attached) })
+  end
+
+  ran = noticed_run(turn.with(ctx: turn.ctx.with(show_image: shower)), given, checked, marks)
   output = ran.output
   content = "#{changed_note(given, checked)}#{output.text}"
   inline = content
@@ -743,8 +777,41 @@ def run_call(turn: Turn, call: LLM.ToolCall, marks: List[String]) -> Ran
     inline = Spill.saved(content, turn.artifacts, Spill.PREVIEW_CHARS)
   end
 
-  block = LLM.Block.ToolResult(LLM.ToolOutput(tool_use_id: call.id, content: inline, is_error: output.is_error))
-  Ran(block: block, mark: ran.mark, digest: OpenSSL.Digest.sha256_hexdigest(content.bytes))
+  images: List[LLM.ImagePart] = []
+  if not output.is_error
+    case attached.get(IMAGE)
+      ok(image) -> images = [image]
+      error(_) -> nil
+    end
+  end
+
+  result = LLM.ToolOutput(tool_use_id: call.id, content: inline, is_error: output.is_error, images: images)
+  seen = content + images.map { |image| image.data }.join("")
+  Ran(block: LLM.Block.ToolResult(result), mark: ran.mark, digest: OpenSSL.Digest.sha256_hexdigest(seen.bytes))
+end
+
+# Keeps the image at `path` for the result of the call.
+def show_image(
+  turn: Turn,
+  path: String,
+  history: List[LLM.Message],
+  round: LLM.Message,
+  attached: ATS[String, LLM.ImagePart],
+) -> Result[Optional[String]]
+  case try Images.from_file(turn.image_limits.unwrap_or(Images.Limits()), path, history, round)
+    some(image) ->
+      if not turn.sees_images
+        return error(
+          "the file is an image, and #{turn.model} is not known to take images",
+          kind: Protocol.KIND_IMAGE_UNSUPPORTED,
+        )
+      end
+
+      attached.put(IMAGE, image.part)
+      info = Images.info(image)
+      ok(some("[image: #{info.media_type}, #{info.size} bytes]"))
+    none -> ok(none)
+  end
 end
 
 def changed_note(call: LLM.ToolCall, checked: Result[JSON.Value]) -> String

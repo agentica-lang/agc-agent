@@ -58,7 +58,7 @@ When a session leaves the OpenAI Responses API, Finn keeps its earlier `apply_pa
 
 ## OpenCode Go
 
-`opencode-go` is the OpenCode Go subscription, at `https://opencode.ai/inference/go/v1`. Give it the key of your OpenCode account, then pick a model:
+`opencode-go` is the OpenCode Go subscription, at `https://opencode.ai/inference/go/v1`. The requests go compressed with gzip. Give it the key of your OpenCode account, then pick a model:
 
 ```sh
 finn login opencode-go        # or set OPENCODE_API_KEY

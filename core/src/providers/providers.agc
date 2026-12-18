@@ -176,6 +176,11 @@ end
 
 def origin(url: String) -> String = url.split("/").take(3).join("/").downcase
 
+## The options of the calls to `url`: OpenCode's gateway reads gzip, as its own client sends it.
+def compressing(url: String, options: LLM.Options) -> LLM.Options
+  options.with(gzip: options.gzip or url.start_with?("https://opencode.ai/"))
+end
+
 private
 
 ## The catalog id of a preset, where it differs from its name.
@@ -236,7 +241,8 @@ end
 
 ## The model API `api` of `custom` at `url`: `anthropic` (the Messages API, with the prompt cache), `openai_responses`,
 ## else `openai` (chat completions).
-def model_api(custom: Custom, key: String, options: LLM.Options, api: String, url: String) -> ModelApi
+def model_api(custom: Custom, key: String, given: LLM.Options, api: String, url: String) -> ModelApi
+  options = compressing(url, given)
   made = ModelApi(
     provider: LLM.openai_chat(url, key, options),
     model: custom.model,

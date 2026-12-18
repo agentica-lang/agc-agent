@@ -220,14 +220,16 @@ def messages(request: Types.Request) -> List[JSON.Value]
 end
 
 # Each tool result is a message of its own, before the text of the same user message. With an image, the content is the
-# list of parts in the order of the blocks; without one, the texts joined.
+# list of parts in the order of the blocks, the images of the results first; without one, the texts joined.
 def user_messages(blocks: List[Types.Block]) -> List[JSON.Value]
   out: List[JSON.Value] = []
   texts: List[String] = []
   parts: List[JSON.Value] = []
   for block in blocks
     case block
-      Types.Block.ToolResult(result) -> out = out.push(tool_message(result))
+      Types.Block.ToolResult(result) ->
+        out = out.push(tool_message(result))
+        parts = parts + result.images.map { |image| image_part(image) }
       Types.Block.Text(part) ->
         texts = texts.push(part.text)
         if not part.text.empty?
@@ -251,6 +253,7 @@ end
 def image?(block: Types.Block) -> Bool
   case block
     Types.Block.Image(_) -> true
+    Types.Block.ToolResult(result) -> not result.images.empty?
     _ -> false
   end
 end

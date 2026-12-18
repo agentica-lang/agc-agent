@@ -12,7 +12,7 @@ The model works through tools. Each call shows in the client: the file it reads 
 
 | Tool | What it does |
 |---|---|
-| `read_file` | read a text file, from a line `offset`, `limit` lines (2000 by default, at most 5000) and at most 27000 characters |
+| `read_file` | read a text file, from a line `offset`, `limit` lines (2000 by default, at most 5000) and at most 27000 characters; or see an image (PNG, JPEG, GIF or WebP), with a model that takes images ([Sessions](sessions.md#images)) |
 | `read_tool_output` | read saved tool output from this session by artifact `id`, up to 4096 characters from `offset` (0 by default) |
 | `write_file` | create or replace a file; missing folders are made |
 | `edit_file` | replace `old_string` with `new_string`; it must occur once, unless `replace_all` |

@@ -72,6 +72,46 @@ def read(limits: Limits, inputs: List[Protocol.ImageInput]) -> Result[List[Attac
   ok(out)
 end
 
+## The file at `path` as an image that a tool attaches to its result, none when its first bytes are not of one. `history`
+## is what the request carries already and `round` the results of the same round, which share a record of the session
+## file. Errors: `image.invalid`, `image.too_large`.
+def from_file(
+  limits: Limits,
+  path: String,
+  history: List[LLM.Message],
+  round: LLM.Message,
+) -> Result[Optional[Attached]]
+  kind = media_type(try first_bytes(path, HEAD_BYTES))
+  return ok(none) if kind.none?
+
+  if (try File.stat(path)).size_bytes > limits.image_bytes
+    return refused("the image is over #{limits.image_bytes} bytes", "FINN_MAX_IMAGE_BYTES")
+  end
+
+  bytes = try first_bytes(path, limits.image_bytes)
+  if not whole?(kind.unwrap!, bytes)
+    return error("the image ends before its header does", kind: Protocol.KIND_IMAGE_INVALID)
+  end
+
+  if kind == some("image/png") and [side(bytes, 16), side(bytes, 20)].max.unwrap! > MAX_SIDE
+    return refused("the image is over #{MAX_SIDE} pixels wide or high: make a smaller copy")
+  end
+
+  image = Attached(part: LLM.ImagePart(media_type: kind.unwrap!, data: Base64.strict_encode64(bytes)))
+  held = images_of([round]).map { |part| part.data.bytesize }.sum
+  if held + image.part.data.bytesize > RECORD_BYTES - ROUND_ROOM
+    return refused("the images of these calls are too large together: read this one in a later call")
+  end
+
+  try fit(limits, history.push(round), [], [image])
+  ok(some(image))
+end
+
+## `messages` without the images of their tool results, for a model that takes none: their texts name them.
+def without_tool_images(messages: List[LLM.Message]) -> List[LLM.Message]
+  messages.map { |message| message.with(content: message.content.map(&without_images)) }
+end
+
 ## Whether a request with `history`, the images `waiting` in the turn's queue and the `added` ones stays within the
 ## limits. Error `image.too_large`.
 def fit(limits: Limits, history: List[LLM.Message], waiting: List[Attached], added: List[Attached]) -> Result[Void]
@@ -141,13 +181,17 @@ def last_task(history: List[LLM.Message]) -> Int
   at
 end
 
-## The images in `messages`, in order.
+## The images that the user sent in `messages`, in order.
+def sent_images(messages: List[LLM.Message]) -> List[LLM.ImagePart] = images_of(without_tool_images(messages))
+
+## The images in `messages`, in order, those of the tool results too.
 def images_of(messages: List[LLM.Message]) -> List[LLM.ImagePart]
   out: List[LLM.ImagePart] = []
   for message in messages
     for block in message.content
       case block
         LLM.Block.Image(part) -> out = out.push(part)
+        LLM.Block.ToolResult(result) -> out = out + result.images
         _ -> nil
       end
     end
@@ -192,6 +236,38 @@ end
 private
 
 NAME_ROOM = 512
+HEAD_BYTES = 12
+PIECE_BYTES = 1_048_576
+# What a round's texts may take of its record, beside its images.
+ROUND_ROOM = 1_048_576
+# Anthropic refuses a larger image, and then every later request of the session, since it stays in the history.
+MAX_SIDE = 8000
+
+def without_images(block: LLM.Block) -> LLM.Block
+  case block
+    LLM.Block.ToolResult(result) -> LLM.Block.ToolResult(result.with(images: []))
+    _ -> block
+  end
+end
+
+def first_bytes(path: String, size: Int) -> Result[Bytes]
+  File.open(path) do |file|
+    out: List[Bytes] = []
+    left = size
+    while left > 0
+      piece = try File.read_bytes(file, [left, PIECE_BYTES].min.unwrap!)
+      break if piece.empty?
+
+      out = out.push(piece)
+      left = left - piece.size
+    end
+
+    ok(Bytes.concat(out))
+  end
+end
+
+# A big-endian 32-bit number: the width of a PNG is at 16 and its height at 20.
+def side(bytes: Bytes, at: Int) -> Int = bytes.drop(at).take(4).to_a.reduce(0, ->(sum, byte) { sum * 256 + byte })
 
 def task?(block: LLM.Block) -> Bool
   case block

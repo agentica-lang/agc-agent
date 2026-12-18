@@ -37,6 +37,16 @@ def read_file(ctx: Spec.Context, input: JSON.Value) -> Result[String]
   info = try File.stat(path)
   return error("not a file: #{args.path}") if info.kind != "file"
 
+  case ctx.show_image
+    some(show) ->
+      case try show.call(path)
+        some(text) -> return ok(text)
+        none -> nil
+      end
+
+    none -> nil
+  end
+
   wanted = [limit, MAX_LINES].min.unwrap!
   clamped = limit > wanted
   if info.size_bytes <= MAX_TEXT_BYTES

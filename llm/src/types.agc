@@ -43,9 +43,12 @@ struct ToolOutput
   tool_use_id: String
   content: String
   is_error: Bool = false
+  ## The images the model sees with `content`. A chat completions API takes none in a result: they go in a user message
+  ## after the results.
+  images: List[ImagePart] = []
 end
 
-## An image the user sent: its media type (`image/png`, `image/jpeg`, `image/gif` or `image/webp`) and its bytes in
+## An image that the user sent or a tool read: its media type (`image/png`, `image/jpeg`, `image/gif` or `image/webp`) and its bytes in
 ## base64. Each provider takes it natively; none of them gets a name or a path.
 struct ImagePart
   media_type: String

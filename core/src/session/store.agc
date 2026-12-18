@@ -1710,12 +1710,18 @@ def encode_block(block: LLM.Block) -> JSON.Value
     LLM.Block.Image(part) ->
       JSON.object({"type": JSON.from("image"), "media_type": JSON.from(part.media_type), "data": JSON.from(part.data)})
     LLM.Block.ToolResult(output) ->
-      JSON.object({
+      fields = {
         "type": JSON.from("tool_result"),
         "tool_use_id": JSON.from(output.tool_use_id),
         "content": JSON.from(output.content),
         "is_error": JSON.from(output.is_error),
-      })
+      }
+
+      if not output.images.empty?
+        fields = fields.put("images", JSON.array(output.images.map { |part| encode_block(LLM.Block.Image(part)) }))
+      end
+
+      JSON.object(fields)
   end
 end
 
@@ -1751,6 +1757,7 @@ def decode_block(json: JSON.Value) -> Result[LLM.Block]
         tool_use_id: try field(json, "tool_use_id"),
         content: try field(json, "content"),
         is_error: try JSON.bool(try JSON.get(json, "is_error")),
+        images: attached_of(json).map { |image| image.part },
       )
 
       ok(LLM.Block.ToolResult(output))
