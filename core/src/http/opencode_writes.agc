@@ -1,7 +1,7 @@
 ## The writes of the OpenCode compat app that chatting from the app needs: create a session, send a prompt, interrupt,
-## rename, delete, and switch the agent and model. Thin over `Sessions`: each reads its body as OpenCode's schema does
-## and builds the request `/v1` takes, so both APIs check ids, titles and folders alike. What Finn cannot honour
-## (a file that is no image, agents, skills, a parent, `resume: false`, an unknown model) is an error that says so,
+## rename, archive, delete, and switch the agent and model. Thin over `Sessions`: each reads its body as OpenCode's
+## schema does and builds the request `/v1` takes, so both APIs check ids, titles and folders alike. What Finn cannot
+## honour (a file that is no image, agents, skills, a parent, `resume: false`, an unknown model) is an error that says so,
 ## never a silent drop.
 ## Pure of Bond: a body text and a session in, a result out.
 
@@ -241,16 +241,16 @@ def compact(
   ok(Compaction(id: given.unwrap_or(new_message_id()), delivery: delivery))
 end
 
-## The name of the session. A body without a title changes nothing; archiving is not Finn's.
+## The name of the session and whether it is archived: both or none. A body with neither changes nothing.
 def update(sessions: Sessions.Sessions, id: String, body_text: String) -> Result[Void]
   body = try object_of(body_text)
-  try unsupported(body, ["archived", "permissions"])
+  try unsupported(body, ["permissions"])
   _ = try Sessions.folder_of(sessions, id)
-  for title in option_list(try text_of(body, "title"))
-    try rename(sessions, id, title)
-  end
+  change = Protocol.UpdateSession(title: try text_of(body, "title"), archived: try flag_of(body, "archived"))
+  return ok() if change == Protocol.UpdateSession()
 
-  ok()
+  try Protocol.decode_update_session(Protocol.encode_update_session(change))
+  Sessions.update(sessions, id, change)
 end
 
 ## Stops what the session runs, then deletes it; a prompt that starts a turn in between is stopped too, a few times.
@@ -436,6 +436,17 @@ def required_text(body: JSON.Value, name: String) -> Result[String]
   end
 
   error("Missing key\n  at [\"#{name}\"]", kind: Protocol.KIND_INVALID)
+end
+
+def flag_of(body: JSON.Value, name: String) -> Result[Optional[Bool]]
+  for value in option_list(present(body, name))
+    case JSON.bool(value)
+      ok(flag) -> return ok(some(flag))
+      error(_) -> return error("Expected a boolean\n  at [\"#{name}\"]", kind: Protocol.KIND_INVALID)
+    end
+  end
+
+  ok(none)
 end
 
 ## Refuses a field that Finn cannot honour; with `lists`, an empty list is the app's way of sending none.

@@ -592,6 +592,7 @@ def session(state: Session.State) -> Protocol.Session
     todos: state.todos,
     profile: state.setup.profile,
     title: state.title,
+    archived_ms: state.archived_ms,
   )
 end
 
@@ -632,6 +633,24 @@ def update_setup(
       ok(_) ->
         saved = saved.with(title: some(text), broken: none)
         Stream.announce(saved, "session_renamed", {"title": JSON.from(text)})
+      error(e) -> return write_failed(saved, reply, e.message)
+    end
+  end
+
+  for wanted in option_list(change.archived)
+    next if wanted == saved.archived_ms.some?
+
+    at: Optional[Int] = none
+    name = "session_unarchived"
+    if wanted
+      at = some(Time.now_ms)
+      name = "session_archived"
+    end
+
+    case Stream.save(saved, -> { Store.append_archived(state.setup.file, at) })
+      ok(_) ->
+        saved = saved.with(archived_ms: at, broken: none)
+        Stream.announce(saved, name, {})
       error(e) -> return write_failed(saved, reply, e.message)
     end
   end
@@ -924,6 +943,7 @@ def restore(setup: Session.Setup, saved: Store.Saved) -> Session.State
     stripped: saved.stripped,
     display: saved.shown,
     title: saved.title,
+    archived_ms: saved.archived_ms,
     shells: saved.shells,
     parked: (saved.parked + saved.pending).map { |p| Session.Parked(text: p.text, source: p.source) },
     job_receipts: Turn.job_receipts_of(saved.job_receipts, saved.parked.map { |p| p.source }),

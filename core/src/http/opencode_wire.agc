@@ -86,7 +86,8 @@ def encode_session_info(info: Types.SessionInfo) -> String
   tokens = "#{tokens}\"reasoning\":#{info.tokens_reasoning},\"cache\":#{cache}}"
 
   time = "{\"created\":#{info.created_ms},\"updated\":#{info.updated_ms}"
-  time = "#{time}#{opt_int_field("busy", info.busy_ms)}#{opt_int_field("idle", info.idle_ms)}}"
+  time = "#{time}#{opt_int_field("busy", info.busy_ms)}#{opt_int_field("idle", info.idle_ms)}"
+  time = "#{time}#{opt_int_field("archived", info.archived_ms)}}"
   base = "{\"id\":#{quoted(info.id)},\"projectID\":#{quoted(info.project_id)}"
   base = "#{base}#{opt_string_field("agent", info.agent)}#{model_text}#{opt_string_field("outcome", info.outcome)}"
   rest = ",\"cost\":#{info.cost},\"tokens\":#{tokens},\"time\":#{time}"

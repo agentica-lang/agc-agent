@@ -132,6 +132,7 @@ def session_info(summary: Protocol.SessionSummary, resolved_model: Optional[Stri
     updated_ms: summary.updated_s * 1000,
     directory: summary.cwd,
     title: title_of(summary.title),
+    archived_ms: summary.archived_ms,
   )
 end
 
@@ -160,6 +161,7 @@ def snapshot_info(
     updated_ms: updated_s * 1000,
     directory: snapshot.cwd,
     title: title_of(snapshot.title.unwrap_or(first_user_text(snapshot.history))),
+    archived_ms: snapshot.archived_ms,
     outcome: last_outcome(snapshot.history, snapshot.turn_id.some?),
   )
 end

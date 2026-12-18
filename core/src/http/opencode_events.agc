@@ -16,6 +16,8 @@ NAMES = [
   "session_started",
   "session_ended",
   "session_renamed",
+  "session_archived",
+  "session_unarchived",
   "turn_started",
   "text_delta",
   "thinking_delta",
@@ -116,6 +118,12 @@ def step(track: Track, seen: Extensions.Seen, version: String) -> Stepped
 
   return Stepped(track: track, frames: renamed(seen, oc_id)) if seen.name == "session_renamed"
 
+  return Stepped(track: track, frames: archived(seen, oc_id, "session.archived")) if seen.name == "session_archived"
+
+  if seen.name == "session_unarchived"
+    return Stepped(track: track, frames: archived(seen, oc_id, "session.unarchived"))
+  end
+
   turn_step(track, seen, oc_id)
 end
 
@@ -147,6 +155,10 @@ def renamed(seen: Extensions.Seen, oc_id: String) -> List[Turn.Frame]
   title = JSON.string(JSON.get(seen.data, "title").unwrap_or(JSON.null())).unwrap_or("")
   body = "{\"sessionID\":#{Wire.quoted(oc_id)},\"title\":#{Wire.quoted(title)}}"
   [Turn.Frame(type: "session.renamed", directory: seen.root, data: body)]
+end
+
+def archived(seen: Extensions.Seen, oc_id: String, type: String) -> List[Turn.Frame]
+  [Turn.Frame(type: type, directory: seen.root, data: "{\"sessionID\":#{Wire.quoted(oc_id)}}")]
 end
 
 def turn_step(track: Track, seen: Extensions.Seen, oc_id: String) -> Stepped

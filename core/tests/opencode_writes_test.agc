@@ -169,7 +169,7 @@ def test_a_chat_through_the_app_writes() -> Result[Void]
     renamed = try write(h, "PATCH", "/api/session/ses_chat1", "{\"title\":\"Renamed\"}")
     try Test.eq(["#{renamed.status}", renamed.text], ["204", ""])
     try Test.eq(text_of(field(try read(h, "/api/session/ses_chat1"), "data"), "title"), "Renamed")
-    for refused in ["{\"title\":\"\"}", "{\"archived\":true}", "{\"title\":5}"]
+    for refused in ["{\"title\":\"\"}", "{\"archived\":\"yes\"}", "{\"title\":5}"]
       try Test.eq((try write(h, "PATCH", "/api/session/ses_chat1", refused)).status, 400)
     end
 

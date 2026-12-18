@@ -401,10 +401,10 @@ def model_change(list: Protocol.ProviderList, current: String, text: String) -> 
   error(not_here(text, current, found), kind: KIND_COMMAND)
 end
 
-## The sessions a client offers to resume: those with something in them (the server marks the others `empty`), but
-## the `current` one.
+## The sessions a client offers to resume: those with something in them (the server marks the others `empty`) that are
+## not archived, but the `current` one.
 def resumable(list: Protocol.SessionList, current: String = "") -> List[Protocol.SessionSummary]
-  list.sessions.select { |s| not s.empty and s.id != current }
+  list.sessions.select { |s| not s.empty and s.archived_ms.none? and s.id != current }
 end
 
 ## The sessions to resume, one numbered line each, for `/resume N`.
@@ -417,7 +417,8 @@ def listing(list: Protocol.SessionList, current: String = "") -> List[String]
   end
 end
 
-## The id `/resume` chose: the number of a line of `listing`, or an id of the list (an empty session's too).
+## The id `/resume` chose: the number of a line of `listing`, or an id of the list (an empty or archived session's
+## too).
 def pick(list: Protocol.SessionList, choice: String, current: String = "") -> Result[String]
   return ok(choice) if list.sessions.any? { |s| s.id == choice }
 

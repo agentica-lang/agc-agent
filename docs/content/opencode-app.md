@@ -74,10 +74,14 @@ When Finn asks, the app shows the whole command, or the file and the change, wit
 
 An answer from the terminal, a timeout or a stop also removes the request from the app. The app's own auto-approve setting answers every request for you: leave it off.
 
+## Archive a session
+
+Archiving a session in the app takes it out of the session lists of the app, on every device, and of Finn's own clients and web page. Nothing is deleted, a running turn goes on, and restoring it from the app brings it back. `finn --session ID` and `/resume ID` open an archived session by its id.
+
 ## What does not work yet
 
 - Files in a message of the app: an image attached to a message goes to a model that takes images, but the app shows it as a line `[Image: name]` in the message text, not as the image, and a file that you pick with `@` is only named in the text, which the model reads with its tools; a PDF or another file attached is refused. Which models take images is on [Sessions](sessions.md#images).
 - The steps of a subagent: the app shows only the call that started it, and its approvals.
-- Archiving and forking a session from the app.
+- Forking a session from the app.
 
 The routes, events and limits in detail are in [Server API and events](server.md#opencode-app-compatibility).

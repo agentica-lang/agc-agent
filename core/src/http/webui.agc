@@ -655,6 +655,7 @@ APP_BODY = <<~HTML
     const list = $("sessions");
     list.replaceChildren();
     for (const s of data.sessions) {
+      if (s.archived_ms) { continue; }
       const item = el("li");
       const button = el("button", stripText(s.title || s.id));
       button.type = "button";
