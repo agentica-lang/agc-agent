@@ -103,10 +103,12 @@ def test_agent_answers_with_the_ids_and_the_answer_wakes_the_parent() -> Result[
   end
 end
 
-# A stop of the parent's running turn stops its background child's turn too, and the child stays open. Both the
-# parent's request after its call and the child's are held, so both turns still run when the stop lands.
-def test_a_stop_of_the_running_parent_turn_stops_the_children() -> Result[Void]
-  replies = ["agent_one.sse", "text.sse@hold", "text.sse@hold"]
+# A stop of the parent's running turn stops the parent only: a background child's turn has its own lifecycle
+# and runs on, finishes, and its wake parks for the next user message (the stop window does not restart the
+# stopped parent), which then reads it. Both the parent's request after its call and the child's are held, so
+# both turns still run when the stop lands.
+def test_a_stop_of_the_running_parent_turn_does_not_stop_the_children() -> Result[Void]
+  replies = ["agent_one.sse", "text.sse@hold", "text.sse@hold", "text.sse"]
   H.using(H.Setup(replies: replies, approvals: false)) do |h|
     parent = try H.new_session(h)
     a = try H.subscribe(h, parent)
@@ -121,23 +123,30 @@ def test_a_stop_of_the_running_parent_turn_stops_the_children() -> Result[Void]
     c = try H.subscribe(h, child)
     try Test.eq((try H.post(h, Protocol.stop_path(parent), "{}")).status, 200)
     a = try H.until(a, Protocol.EventKind.TurnFinished)
-    H.close(a)
     try Test.eq(H.stop_reason(a), "cancelled")
+    try Test.assert((try H.session(h, child)).turn_id.some?, "the child's turn stopped with the parent")
+    H.release(h)
+    H.release(h)
     c = try H.until(c, Protocol.EventKind.TurnFinished)
     H.close(c)
-    try Test.eq(H.stop_reason(c), "cancelled")
-    try Test.eq((try H.get(h, Protocol.session_path(child))).status, 200)
-    H.release(h)
-    H.release(h)
-    ok()
+    try Test.eq(H.stop_reason(c), "end_turn")
+    a = try H.until(a, Protocol.EventKind.MessageQueued)
+    try Test.eq((try H.session(h, parent)).turn_id, none)
+    _ = try H.send(h, parent, "Continue.")
+    a = try H.until(a, Protocol.EventKind.TurnFinished)
+    H.close(a)
+    try Test.eq(H.stop_reason(a), "end_turn")
+    texts = (try H.session(h, parent)).history.map { |m| m.text }
+    Test.assert(texts.any? { |t| t.include?(ANSWER) }, "the parked wake never reached the parent: #{texts}")
   end
 end
 
 # A child's timeout fires while the parent's turn still runs (the timer is a task of that turn), and its wake
-# queues into the running parent turn. After a stop of the parent, the cascade stops the child instead.
+# queues into the running parent turn. After a stop of the parent, the child runs on and its own timeout stops
+# it instead: the timer outlives the turn that armed it.
 def test_a_child_timeout_fires_while_the_parent_turn_runs() -> Result[Void]
   try timeout_while_parent_runs()
-  stopped_parent_cancels_the_child()
+  stopped_parent_times_out_the_child()
 end
 
 def timeout_while_parent_runs() -> Result[Void]
@@ -173,11 +182,12 @@ def timeout_while_parent_runs() -> Result[Void]
   end
 end
 
-# A stop of the running parent turn cancels a timed child by the cascade, long before its (far) timeout: the
-# parked wake says cancelled, never timed out, and the timer dies with the parent's turn.
-def stopped_parent_cancels_the_child() -> Result[Void]
+# A stop of the running parent turn does not cancel a timed child any more: the child runs on past it and its
+# own timeout stops it, so the parked wake says timed out. This also proves the timer outlives the parent turn
+# that armed it, whose task the stop cancelled.
+def stopped_parent_times_out_the_child() -> Result[Void]
   replies = ["agent_one.sse", "text.sse@hold", "text.sse@hold"]
-  setup = H.Setup(replies: replies, approvals: false, subagent_timeout_ms: 5000)
+  setup = H.Setup(replies: replies, approvals: false, subagent_timeout_ms: 200)
   H.using(setup) do |h|
     parent = try H.new_session(h)
     a = try H.subscribe(h, parent)
@@ -202,8 +212,11 @@ def stopped_parent_cancels_the_child() -> Result[Void]
       _ -> Protocol.MessageQueued(turn_id: "none", text: "")
     end
 
-    try Test.assert(queued.text.include?("cancelled"), "the parked wake does not say cancelled: #{queued.text}")
-    try Test.assert(not queued.text.include?("timed out"), "the wake timed out instead of the cascade: #{queued.text}")
+    try Test.assert(
+      queued.text.include?("timed out after 200 ms"),
+      "the parked wake does not say timed out: #{queued.text}",
+    )
+
     H.release(h)
     H.release(h)
     ok()
@@ -946,6 +959,27 @@ def finish_seen(child: String, turn: String) -> Spec.Seen
   )
 end
 
+def started_seen(child: String, turn: String) -> Spec.Seen
+  Spec.Seen(
+    session: child,
+    root: "/tmp",
+    name: "turn_started",
+    data: JSON.object({"turn_id": JSON.from(turn)}),
+    parent: none,
+  )
+end
+
+# Fires the watcher kept for `child` with its `turn_started`, keeping it for the next fire: a real session emits
+# it as the turn starts, and the watcher arms the subagent timeout from it.
+def fire_started(handlers: Channel[Fn[Spec.Seen, Void]], child: String, turn: String) -> Void
+  case handlers.recv(0)
+    ok(handler) ->
+      _ = handlers.send(handler, 1000)
+      handler.call(started_seen(child, turn))
+    error(_) -> nil
+  end
+end
+
 # Fires the watcher kept for `child` with its `turn_finished`, keeping it for the next fire.
 def fire_now(handlers: Channel[Fn[Spec.Seen, Void]], child: String, turn: String) -> Void
   case handlers.recv(0)
@@ -1268,9 +1302,9 @@ def start_input() -> Result[JSON.Value] = JSON.parse("{\"tasks\": [{\"prompt\": 
 def send_input() -> Result[JSON.Value] = JSON.parse("{\"id\": \"child-1\", \"text\": \"Again.\"}")
 
 # A child whose turns run until a test finishes them or a stop ends them: a send to an idle child starts the next
-# turn (`turn-1`, `turn-2`, ...) and one to a busy child queues into its running turn, as a session does; a stop
-# records the turn it stopped, and a stop of a turn ends only that turn (a stop of whatever runs records `any`). A
-# `FAIL_STOP` entry in `running` makes every stop fail.
+# turn (`turn-1`, `turn-2`, ..., firing its `turn_started` to the watcher) and one to a busy child queues into its
+# running turn, as a session does; a stop records the turn it stopped, and a stop of a turn ends only that turn
+# (a stop of whatever runs records `any`). A `FAIL_STOP` entry in `running` makes every stop fail.
 def timing_host(
   handlers: Channel[Fn[Spec.Seen, Void]],
   woken: Channel[Woke],
@@ -1309,6 +1343,7 @@ def timing_host(
         count = sent.get(id).unwrap_or(0) + 1
         sent.put(id, count)
         running.put(id, "turn-#{count}")
+        fire_started(handlers, id, "turn-#{count}")
         return ok(Protocol.MessageAccepted(turn_id: "turn-#{count}"))
       end
 

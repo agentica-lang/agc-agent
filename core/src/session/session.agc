@@ -590,17 +590,12 @@ def compact(sessions: Sessions, id: String) -> Result[Bool]
   result
 end
 
-## Stops the running turn or shell command of a session; with `turn_id`, only that turn while it runs. The turns of
-## its children stop too, but only when the parent's stop applied, and they stay open.
+## Stops the running turn or shell command of a session; with `turn_id`, only that turn while it runs. A
+## background child's turn has its own lifecycle and keeps running: it ends by finishing, by `agent_stop`, by
+## `agent_delete` or its session going away, or by its timeout, never because this session's turn stopped; it
+## stays open either way, and its wake arrives as its own message when it ends.
 def stop_turn(sessions: Sessions, id: String, turn_id: Optional[String]) -> Result[Bool]
-  stopped = try SessionActor.stop(try find(sessions, id), turn_id)
-  if stopped
-    for child in loaded(children(try entries(sessions), id))
-      _ = SessionActor.stop(child, none)
-    end
-  end
-
-  ok(stopped)
+  SessionActor.stop(try find(sessions, id), turn_id)
 end
 
 ## The jobs actor keeps older running jobs even when they fall outside the tool's recent list.
