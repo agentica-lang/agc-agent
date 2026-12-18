@@ -68,7 +68,9 @@ struct Saving
   port: Optional[Spill.Port]
   wanted: ATS[String, Bool]
   ## The timer of each background turn with a timeout, by `child\nturn`: the address its stop goes to, so a turn
-  ## that ends first ends its timer. Every completion, timeout, delete or release clears it, as it does `wanted`.
+  ## that ends first ends its timer. `time_turn` registers it here before spawning its task, and the timer
+  ## removes its own entry as it exits; `end_timer` only signals it. Every completion, timeout, delete or
+  ## release ends it, as it does `wanted`.
   timers: ATS[String, Address[Bool]]
   ## The turn each child's last steer queued into: only a turn that this steer may have started next takes the owed
   ## wake over (`moved_on`). None tracks no steer, and then no wake moves.
@@ -76,6 +78,11 @@ struct Saving
   ## The last turn of each child whose wake this session claimed (its finish, timeout or stop): a steer into it, while
   ## it still runs, is refused. None tracks no claim.
   claimed: Optional[ATS[String, String]] = none
+  ## When each child's turn was first recorded as tracked, by `child\nturn` (monotonic ms): its timeout counts
+  ## from there, so a turn adopted by a steer counts from the adoption, not from when it started. Recorded only
+  ## while a timer is registered, and cleared with it, so a turn with no timeout leaves no moment behind.
+  ## None tracks no moment.
+  tracked_at: Optional[ATS[String, Int]] = none
 end
 
 ## The subagent tools: a roster read fresh on every call (and naming the profiles in their description), the bounds,
@@ -196,6 +203,8 @@ DELETE = "agent_delete"
 MAX_ANSWER_CHARS = 8000
 ## Lock key serializing slot checks and reservations in `locks` (never matches a session id).
 CAP_LOCK = "$cap"
+## The largest Int (64-bit): a deadline computed from it saturates here instead of overflowing.
+INT_MAX = 9223372036854775807
 
 struct AgentTask
   agent: Optional[String] = none
@@ -744,6 +753,7 @@ def reconcile_async(
   saving: Saving,
 ) -> Result[Void]
   if not accepted.empty?
+    mark_tracked(saving, child, accepted)
     turns.put(child, accepted)
   end
 
@@ -752,6 +762,7 @@ def reconcile_async(
       case session.turn_id
         some(running) if running != accepted ->
           # The live turn stays recorded while it runs.
+          mark_tracked(saving, child, running)
           turns.put(child, running)
           ok()
         some(_) -> ok()
@@ -763,7 +774,9 @@ def reconcile_async(
               end_timer(saving, child, accepted)
               wake_now(host, own, child, accepted, names, saving, "ended")
               ok()
-            none -> ok()
+            none ->
+              forget_turn_if(turns, child, accepted)
+              ok()
           end
       end
 
@@ -827,6 +840,7 @@ def run_async(
       ok(_) -> nil
     end
 
+    want(saving, child, task.deliverable)
     case send_turn(host.send, child, task.prompt)
       error(e) ->
         release_slots(resuming, slots)
@@ -834,14 +848,13 @@ def run_async(
         cleanup_started(host, started, turns, wakes, names, saving)
         return error(e.message)
       ok(accepted) ->
-        want(saving, child, task.deliverable)
         reconciled = reconcile_async(host, child, own, accepted, prior, turns, wakes, names, locks, saving)
         if index < slots.size
           resuming.delete(slots[index])
         end
 
         case reconciled
-          ok(_) -> time_turn(host, child, limits, turns, wakes, names, locks, saving)
+          ok(_) -> nil
           error(e) ->
             release_slots(resuming, slots)
             cleanup_started(host, started, turns, wakes, names, saving)
@@ -855,30 +868,15 @@ def run_async(
   ok(started.map { |id| id + shown.get(id).unwrap_or("") + kept_suffix(kept, id) }.join("\n"))
 end
 
-# The timeout of the turn a send just left tracked (none when it already ended):
-# past `limits.timeout_ms` that turn is stopped and wakes with the part of its answer there is. One timer per turn,
-# armed by the send that started it: a follow-up queued into the running turn keeps that turn's deadline, a later
-# turn has its own, and a turn that ends first ends its timer (`end_timer`). The timer runs as a task of the parent's
-# turn that ran the call: a `/stop` while that turn still runs ends it, and once that turn is over it runs on.
+# The timeout of a child's turn: past `limits.timeout_ms` from when this session first tracked it that turn
+# is stopped and wakes with the part of its answer there is. One timer per turn, armed by the watcher when the
+# turn starts: a follow-up queued into the running turn keeps that turn's deadline, a later turn has its own,
+# and a turn that ends first ends its timer (`end_timer`). The timer runs as a task of the watcher that
+# dispatched the start, so neither the end of the parent turn that sent the child nor a stop of it ends the
+# timer: the deadline is the child's. Tracking is when a send records the turn (its reconcile, moments after
+# its start) or a steer adopts a turn nobody sent this session with: the timeout counts from there, as the
+# docs promise for taken-over turns, never from a start this session did not track.
 def time_turn(
-  host: Spec.Host,
-  child: String,
-  limits: Limits,
-  turns: ATS[String, String],
-  wakes: ATS[String, String],
-  names: ATS[String, String],
-  locks: ATS[String, Bool],
-  saving: Saving,
-) -> Void
-  turn = turns.get(child).unwrap_or("")
-  return if limits.timeout_ms <= 0 or turn.empty? or not wakes.get(child).ok?
-
-  _ = Task.spawn do timer(host, child, turn, limits, turns, wakes, names, locks, saving) end
-end
-
-# Waits out `turn`'s timeout unless its end comes first. A turn that already has a timer keeps it, and a turn that
-# ended before this timer was there to be ended is no longer tracked: either way this timer ends at once.
-def timer(
   host: Spec.Host,
   child: String,
   turn: String,
@@ -889,24 +887,152 @@ def timer(
   locks: ATS[String, Bool],
   saving: Saving,
 ) -> Void
+  return if limits.timeout_ms <= 0 or turn.empty?
+
+  # Registered here, before the task spawns: an end of the turn landing before the task first runs already
+  # finds the timer (and signals its channel, ahead of that first run), and ending every timer of a child
+  # sees it among `timers`. With no timeout there is no registration at all, so nothing is left to clear.
   key = timer_key(child, turn)
   ended: Channel[Bool] = Channel.new(1)
   return if not saving.timers.put_new(key, ended.address)
 
-  if turns.get(child).unwrap_or("") != turn
-    saving.timers.delete(key)
-    return
+  armed_at = Time.monotonic_ms()
+  _ = Task.spawn do timer(host, child, turn, ended, armed_at, limits, turns, wakes, names, locks, saving) end
+end
+
+# Waits out `turn`'s timeout unless its end comes first. A turn that already has a timer keeps it. A turn that
+# this session is owed no wake for is tracked only when a steer adopts it: until then, poll for that record in
+# slices, even past the arm deadline, so an adopted turn never loses its timeout silently.
+# Past the arm deadline an untracked turn is backstopped by snapshot, at most once a second: a child that
+# went away (`KIND_SESSION_NOT_FOUND`) or a turn that ended unseen ends this timer instead of polling
+# forever, while any other snapshot error is transient and only delays the next look, so a turn adopted
+# afterwards keeps its timeout. The deadline counts from the tracking moment (`tracked_at`, the arm time
+# when no record landed). Every wait is sliced (at most 250 ms), so no single receive ever waits out a
+# whole, however large, timeout, and adoption is still noticed within one slice between snapshots. Another
+# tracked turn does not end this timer: a reconciling send records its accepted turn again for a moment, after the
+# watcher moved on to this one.
+def timer(
+  host: Spec.Host,
+  child: String,
+  turn: String,
+  ended: Channel[Bool],
+  armed_at: Int,
+  limits: Limits,
+  turns: ATS[String, String],
+  wakes: ATS[String, String],
+  names: ATS[String, String],
+  locks: ATS[String, Bool],
+  saving: Saving,
+) -> Void
+  key = timer_key(child, turn)
+  arm_due = saturating_after(armed_at, limits.timeout_ms)
+  due_at: Optional[Int] = none
+  untracked_slices = 3
+  while true
+    found = turns.get(child).unwrap_or("")
+    if found == turn
+      if due_at.none?
+        at = tracked_at_of(saving, key).unwrap_or(armed_at)
+        due_at = some(saturating_after(at, limits.timeout_ms))
+      end
+
+      now = Time.monotonic_ms()
+      if now >= due_at.unwrap!
+        forget_timer(saving, key)
+        timed_out(host, child, turn, limits, turns, wakes, names, locks, saving)
+        return
+      end
+
+      if ended.recv([due_at.unwrap! - now, 250].min.unwrap!).ok?
+        forget_timer(saving, key)
+        return
+      end
+    elsif Time.monotonic_ms() < arm_due
+      if ended.recv(250).ok?
+        forget_timer(saving, key)
+        return
+      end
+    elsif untracked_slices < 3
+      untracked_slices = untracked_slices + 1
+      if ended.recv(250).ok?
+        forget_timer(saving, key)
+        return
+      end
+    else
+      untracked_slices = 0
+      gone = false
+      over = false
+      case host.snapshot.call(child)
+        error(e) if e.kind == Protocol.KIND_SESSION_NOT_FOUND -> gone = true
+        error(_) -> nil
+        ok(session) -> over = session.turn_id.unwrap_or("") != turn
+      end
+
+      if gone or over
+        forget_timer(saving, key)
+        return
+      end
+
+      if ended.recv(250).ok?
+        forget_timer(saving, key)
+        return
+      end
+    end
+  end
+end
+
+# Records when `turn` of `child` first became the tracked turn, before the caller records it in `turns`, so a
+# timer that observes the turn tracked already finds its moment. The first record stands: a follow-up queued
+# into the running turn records it again and keeps its deadline. Only a registered timer gets a moment: with
+# no timeout, or after the timer already exited, recording one would leave it behind with nothing to clear
+# it (and the timer then counts from its arm time, which is when it registered).
+def mark_tracked(saving: Saving, child: String, turn: String) -> Void
+  key = timer_key(child, turn)
+  case saving.timers.get(key)
+    ok(_) -> nil
+    error(_) -> return
   end
 
-  return if ended.recv(limits.timeout_ms).ok?
+  for table in option_list(saving.tracked_at)
+    _ = table.put_new(key, Time.monotonic_ms())
+  end
+end
 
+def tracked_at_of(saving: Saving, key: String) -> Optional[Int]
+  for table in option_list(saving.tracked_at)
+    case table.get(key)
+      ok(at) -> return some(at)
+      error(_) -> nil
+    end
+  end
+
+  none
+end
+
+# Clears every per-turn timer record of `key`: its timers entry and its tracking moment. Only the timer
+# itself calls this, on its way out, so no other task's registration for the key can be cleared by it.
+def forget_timer(saving: Saving, key: String) -> Void
   saving.timers.delete(key)
-  timed_out(host, child, turn, limits, turns, wakes, names, locks, saving)
+  for table in option_list(saving.tracked_at)
+    table.delete(key)
+  end
+end
+
+# `now + ms` at the largest Int, for a positive `ms`: Int addition past the 64-bit range is a runtime error,
+# and a configured timeout can be as large as the range allows.
+def saturating_after(now: Int, ms: Int) -> Int
+  return INT_MAX if now > INT_MAX - ms
+
+  now + ms
 end
 
 def timer_key(child: String, turn: String) -> String = "#{child}\n#{turn}"
 
-# Ends the timer of `turn`, or of every turn of `child` when `turn` is empty: its turn ended or is no longer owed.
+# Ends the timer of `turn`, or of every turn of `child` when `turn` is empty: its turn ended or is no longer
+# owed. A registered timer is signalled (its channel holds the signal ahead of its first run) and removes
+# its own entry as it exits; with no registered timer -- no timeout configured, or the timer already
+# exited -- nothing is recorded, so no state outlives it. The tracking moment goes with the signal. Ending
+# every turn of a child sweeps all of its tracking moments, so none outlives the child.
 def end_timer(saving: Saving, child: String, turn: String) -> Void
   keys = [timer_key(child, turn)]
   if turn.empty?
@@ -919,7 +1045,18 @@ def end_timer(saving: Saving, child: String, turn: String) -> Void
       error(_) -> nil
     end
 
-    saving.timers.delete(key)
+    for table in option_list(saving.tracked_at)
+      table.delete(key)
+    end
+  end
+
+  if turn.empty?
+    prefix = timer_key(child, "")
+    for table in option_list(saving.tracked_at)
+      for key in table.keys().select { |k| k.start_with?(prefix) }
+        table.delete(key)
+      end
+    end
   end
 end
 
@@ -1078,7 +1215,6 @@ def steer_async(
       end
 
       try reconciled
-      time_turn(host, id, limits, turns, wakes, names, locks, saving)
       ok(some(id))
     ok(_) ->
       unsteer(locks, wakes, saving, id, running, prior)
@@ -1172,7 +1308,14 @@ def send_async(
     ok(_) -> nil
   end
 
+  # Wanted before the send runs: the turn can finish, and wake, before the send answers.
+  wanted = saving.wanted.get(id).ok?
+  want(saving, id, args.deliverable)
   sent = send_turn(host.send, id, args.text)
+  if sent.unwrap_or("").empty? and not wanted
+    saving.wanted.delete(id)
+  end
+
   case sent
     error(e) ->
       if held
@@ -1190,16 +1333,13 @@ def send_async(
       abandon_wake(wakes, id, prior)
       error("subagent #{id} took the message into no turn; send it again")
     ok(accepted) ->
-      want(saving, id, args.deliverable)
       reconciled = reconcile_async(host, id, own, accepted, prior, turns, wakes, names, locks, saving)
       if held
         resuming.delete(id)
       end
 
       case reconciled
-        ok(_) ->
-          time_turn(host, id, limits, turns, wakes, names, locks, saving)
-          ok(id)
+        ok(_) -> ok(id)
         error(e) -> error(e.message)
       end
   end
@@ -1306,7 +1446,7 @@ def ensure_watch(
 ) -> Result[Void]
   host.watch.call(
     child,
-    ["turn_finished"],
+    ["turn_finished", "turn_started"],
     ->(seen: Spec.Seen) { dispatch(host, child, limits, turns, wakes, names, locks, saving, seen) },
   )
 end
@@ -1324,14 +1464,25 @@ def dispatch(
 ) -> Void
   turn = turn_of(seen)
   reason = reason_of(seen)
+  # A started turn arms its timeout here, in the watcher task: a timer armed by the sending turn would die
+  # with it when that turn is stopped or cancelled, and the deadline must outlive the parent turn.
+  if seen.name == "turn_started"
+    track_started(child, turn, turns, wakes, locks)
+    time_turn(host, child, turn, limits, turns, wakes, names, locks, saving)
+    return
+  end
+
   case turns.get(child)
     ok(expected) if turn != "" and turn != expected ->
       end_timer(saving, child, turn)
       return
     ok(_) -> nil
-    # No expected turn yet: the send has not recorded it. Nothing is delivered: an owed wake stays owed for its
-    # send to reconcile, so a late or duplicate turn can neither wake nor hide the live turn.
-    error(_) -> return
+    # No expected turn: neither its start nor a send recorded it. Nothing is delivered: an owed wake stays owed for its
+    # send to reconcile, so a late or duplicate turn can neither wake nor hide the live turn. The turn is over
+    # either way, so its timer goes too, tracked or never tracked.
+    error(_) ->
+      end_timer(saving, child, turn)
+      return
   end
 
   # The turn's wake: of this arm and the reconciling send racing the same finish, exactly one claims the still-owed
@@ -1353,6 +1504,25 @@ def dispatch(
       saving.wanted.delete(child)
       end_timer(saving, child, "")
   end
+end
+
+# Records a started turn that this session owes a wake for and no send has recorded yet. A stop of the parent can
+# cancel the sending call before it reconciles: the turn still has its timeout, and its answer still wakes the parent.
+def track_started(
+  child: String,
+  turn: String,
+  turns: ATS[String, String],
+  wakes: ATS[String, String],
+  locks: ATS[String, Bool],
+) -> Void
+  return if turn.empty?
+
+  claim_lock(locks, child)
+  if wakes.get(child).ok?
+    _ = turns.put_new(child, turn)
+  end
+
+  release_lock(locks, child)
 end
 
 # Whether the child already runs a turn after `turn`, which a message that landed as `turn` ended started (a steer
@@ -1385,6 +1555,7 @@ def moved_on(
   claim_lock(locks, child)
   moved = turns.get(child).unwrap_or("") == turn and wakes.get(child).ok?
   if moved
+    mark_tracked(saving, child, later)
     turns.put(child, later)
     for table in option_list(saving.steered)
       if table.get(child).unwrap_or("") == turn
@@ -1397,7 +1568,7 @@ def moved_on(
   return false if not moved
 
   end_timer(saving, child, turn)
-  time_turn(host, child, limits, turns, wakes, names, locks, saving)
+  time_turn(host, child, later, limits, turns, wakes, names, locks, saving)
   true
 end
 
@@ -1602,7 +1773,7 @@ def release_slots(resuming: ATS[String, Bool], slots: List[String]) -> Void
   end
 end
 
-# Inspect `turns` outside `CAP_LOCK`: a child whose turn has ended since (its parent `/stop` stopped it, or its answer
+# Inspect `turns` outside `CAP_LOCK`: a child whose turn has ended since (`agent_stop` stopped it, or its answer
 # is on its way) frees its slot at once, while an async turn still owed its wake keeps its entry and is recorded in
 # the returned map so `active_count` skips that turn id. Freeing the slot never drops a deliverable flag unless the
 # child itself is gone (`KIND_SESSION_NOT_FOUND`).

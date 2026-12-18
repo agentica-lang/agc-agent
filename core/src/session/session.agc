@@ -590,17 +590,12 @@ def compact(sessions: Sessions, id: String) -> Result[Bool]
   result
 end
 
-## Stops the running turn or shell command of a session; with `turn_id`, only that turn while it runs. The turns of
-## its children stop too, but only when the parent's stop applied, and they stay open.
+## Stops the running turn or shell command of a session; with `turn_id`, only that turn while it runs. A
+## background child's turn has its own lifecycle and keeps running: it ends by finishing, by `agent_stop`, by
+## `agent_delete` or its session going away, or by its timeout, never because this session's turn stopped; it
+## stays open either way, and its wake arrives as its own message when it ends.
 def stop_turn(sessions: Sessions, id: String, turn_id: Optional[String]) -> Result[Bool]
-  stopped = try SessionActor.stop(try find(sessions, id), turn_id)
-  if stopped
-    for child in loaded(children(try entries(sessions), id))
-      _ = SessionActor.stop(child, none)
-    end
-  end
-
-  ok(stopped)
+  SessionActor.stop(try find(sessions, id), turn_id)
 end
 
 ## The jobs actor keeps older running jobs even when they fall outside the tool's recent list.
@@ -1564,6 +1559,7 @@ def open_session(
   timers: ATS[String, Address[Bool]] = ATS.new()
   steered: ATS[String, String] = ATS.new()
   claimed: ATS[String, String] = ATS.new()
+  tracked_at: ATS[String, Int] = ATS.new()
 
   header = Store.Header(
     id: request.id.unwrap_or(unused_id(registry.sessions.map { |entry| entry.summary.id }, &new_id)),
@@ -1595,7 +1591,15 @@ def open_session(
 
   file = try made
 
-  saving = Agents.Saving(port: none, wanted: wanted, timers: timers, steered: some(steered), claimed: some(claimed))
+  saving = Agents.Saving(
+    port: none,
+    wanted: wanted,
+    timers: timers,
+    steered: some(steered),
+    claimed: some(claimed),
+    tracked_at: some(tracked_at),
+  )
+
   if parent.none?
     saving = Agents.Saving(
       port: some(Store.artifacts(file)),
@@ -1603,6 +1607,7 @@ def open_session(
       timers: timers,
       steered: some(steered),
       claimed: some(claimed),
+      tracked_at: some(tracked_at),
     )
   end
 
@@ -1697,7 +1702,16 @@ def read(options: Config.Options, listed: Entry, at: Address[Msg]) -> Result[Loa
   timers: ATS[String, Address[Bool]] = ATS.new()
   steered: ATS[String, String] = ATS.new()
   claimed: ATS[String, String] = ATS.new()
-  saving = Agents.Saving(port: none, wanted: wanted, timers: timers, steered: some(steered), claimed: some(claimed))
+  tracked_at: ATS[String, Int] = ATS.new()
+  saving = Agents.Saving(
+    port: none,
+    wanted: wanted,
+    timers: timers,
+    steered: some(steered),
+    claimed: some(claimed),
+    tracked_at: some(tracked_at),
+  )
+
   if saved.header.parent.none?
     saving = Agents.Saving(
       port: some(Store.artifacts(listed.file)),
@@ -1705,6 +1719,7 @@ def read(options: Config.Options, listed: Entry, at: Address[Msg]) -> Result[Loa
       timers: timers,
       steered: some(steered),
       claimed: some(claimed),
+      tracked_at: some(tracked_at),
     )
   end
 

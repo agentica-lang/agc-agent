@@ -532,7 +532,8 @@ def rigged_limits(
   wakes: ATS[String, String] = ATS.new()
   names: ATS[String, String] = ATS.new()
   locks: ATS[String, Bool] = ATS.new()
-  saving = Agents.Saving(port: some(counting), wanted: ATS.new(), timers: ATS.new())
+  saving = Agents.Saving(port: some(counting), wanted: ATS.new(), timers: ATS.new(), tracked_at: some(ATS.new()))
+
   tools = Agents.tools(-> { [] }, limits, turns, wakes, names, locks, saving)
   ctx = Spec.Context(
     root: "/tmp",
@@ -628,8 +629,9 @@ def fire_once(handlers: Channel[Fn[Spec.Seen, Void]], child: String, turn: Strin
   end
 end
 
-# A handle that drops every finish: `send` to the child answers with the running turn but fires nothing, so the
-# watcher never learns the turn ended. The snapshots after the start are idle with the answer.
+# A handle that drops every finish: `send` to the child answers with the running turn and fires its start (which
+# arms the timeout timer), but no finish, so the watcher never learns the turn ended. The snapshots after the
+# start are idle with the answer.
 def dropped_host(
   handlers: Channel[Fn[Spec.Seen, Void]],
   woken: Channel[Woke],
@@ -639,7 +641,10 @@ def dropped_host(
   Spec.Host(
     create: ->(_child: Spec.NewChild) { ok("child-1") },
     send: ->(id: String, text: String) {
-      return ok(Protocol.MessageAccepted(turn_id: "turn-1")) if id == "child-1"
+      if id == "child-1"
+        fire_started(handlers, id, "turn-1")
+        return ok(Protocol.MessageAccepted(turn_id: "turn-1"))
+      end
 
       _ = woken.send(Woke(id: id, text: text), 1000)
       ok(Protocol.MessageAccepted(turn_id: "wake-turn"))
@@ -707,11 +712,32 @@ def finish_seen(child: String, turn: String) -> Spec.Seen
   )
 end
 
+def started_seen(child: String, turn: String) -> Spec.Seen
+  Spec.Seen(
+    session: child,
+    root: "/tmp",
+    name: "turn_started",
+    data: JSON.object({"turn_id": JSON.from(turn)}),
+    parent: none,
+  )
+end
+
 def fire_now(handlers: Channel[Fn[Spec.Seen, Void]], child: String, turn: String) -> Void
   case handlers.recv(0)
     ok(handler) ->
       _ = handlers.send(handler, 1000)
       handler.call(finish_seen(child, turn))
+    error(_) -> nil
+  end
+end
+
+# Fires the watcher kept for `child` with its `turn_started`, keeping it for the next fire: a real session emits
+# it as the turn starts, and the watcher arms the subagent timeout from it.
+def fire_started(handlers: Channel[Fn[Spec.Seen, Void]], child: String, turn: String) -> Void
+  case handlers.recv(0)
+    ok(handler) ->
+      _ = handlers.send(handler, 1000)
+      handler.call(started_seen(child, turn))
     error(_) -> nil
   end
 end

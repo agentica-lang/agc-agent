@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- A stop of a session's turn no longer stops its subagents' turns: `/stop` (and `POST /v1/sessions/ID/stop`) stops the session only, and a background child's turn ends only by finishing, `agent_stop`, `agent_delete` or its parent going away, or its timeout; a child's wake still parks after such a stop, as today, until the next user message.
 - ChatGPT sessions send their requests compressed with gzip, so a long session uploads much less at each call; with `FINN_CHATGPT_URL` set to another server they go uncompressed.
 - ChatGPT sessions use the prompt cache: the system prompt leads the input as a `developer` message (GPT-6.2 and later put `instructions` after the conversation, out of reach of the cache), the requests name the session (`prompt_cache_key` and the `session-id`, `thread-id` and `x-client-request-id` headers; a subagent uses the key of its parent), and the calls of a turn send back `x-codex-turn-state`.
 - A fold of the history is no longer invisible: it logs in `server.log` (with the session and the messages it folded, or why a compact folded nothing), streams a `compaction_finished` event (`manual` for a compact a client sent, `auto` past the limit) that the line and TUI clients note, and on the compat listener becomes the app's `session.compaction.ended`, so Compact shows its result instead of appearing to do nothing.
