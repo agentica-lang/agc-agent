@@ -1,13 +1,14 @@
 ## The folder routes of the OpenCode compat app: `GET /api/fs/list` (the children of a folder, anywhere the server can
-## read) and `GET /api/fs/find` (the folders or files under the location that a query names). Names only, never the
-## contents of a file. The paths of the answers are relative to the location, so a folder outside it starts with `..`,
-## and a folder ends with `/`, as OpenCode writes them. What a deny rule of `read_file` hides is hidden here too, by
-## the path as listed and by its real path: the children of a folder are judged both ways, and the folder asked for
-## itself, hidden by its spelling, its real path or a folder above it, is answered as missing (the location itself
-## never is). A link is not listed among the children; a link named as the
+## read) and `GET /api/fs/find` (the folders or files under the location that a query names), which give names only,
+## and `GET /api/fs/read/PATH`, which gives an image and no other file. The paths of the answers are relative to the
+## location, so a folder outside it starts with `..`, and a folder ends with `/`, as OpenCode writes them. What a deny
+## rule of `read_file` hides is hidden here too, by the path as listed and by its real path: the children of a folder
+## are judged both ways, and the folder asked for itself, hidden by its spelling, its real path or a folder above it,
+## is answered as missing (the location itself never is). A link is not listed among the children; a link named as the
 ## folder is followed when no deny rule hides it or what is listed through it, and the answers keep the spelling of
 ## the request.
 
+import Images from "../providers/images"
 import Sessions from "../session/session"
 import Wire from "opencode_wire"
 
@@ -18,6 +19,8 @@ LIST_MS = 2000
 ## The longest one read of the disk may take.
 STEP_MS = 500
 DEFAULT_LIMIT = 50
+## The largest image that `image` gives.
+MAX_READ_BYTES = 20_000_000
 
 ## A status and a body, since the refusals are bodies too.
 struct Reply
@@ -29,6 +32,11 @@ end
 struct Entry
   path: String
   directory: Bool
+end
+
+struct Image
+  path: String
+  media_type: String
 end
 
 ## The direct children of `requested` (a path, absolute or relative to `location`; empty is the location itself):
@@ -109,6 +117,24 @@ def find(
   scored_entries = entries.sort_by { |entry| entry.path }.map { |entry| scored(needle, entry) }
   found = scored_entries.select { |hit| hit.score < NO_MATCH * RANK }
   ok(answer(location, found.sort_by { |hit| hit.score }.take(wanted).map { |hit| hit.entry }))
+end
+
+## The image at `requested` (absolute, or relative to `location`), which the app shows for a Markdown image of a
+## message. None for what is missing, not a regular file, no image, over `MAX_READ_BYTES` or hidden by a deny rule.
+def image(sessions: Sessions.Sessions, location: String, requested: String) -> Result[Optional[Image]]
+  path = resolved(location, requested)
+  real = Path.real(path).unwrap_or("")
+  return ok(none) if real.empty? or try Sessions.denied?(sessions, location, path, real)
+
+  case File.stat(real, STEP_MS)
+    ok(info) if info.kind == "file" and info.size_bytes <= MAX_READ_BYTES ->
+      case Images.type_of(real)
+        ok(type) -> ok(type.map { |known| Image(path: real, media_type: known) })
+        error(_) -> ok(none)
+      end
+
+    _ -> ok(none)
+  end
 end
 
 private

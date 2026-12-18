@@ -73,7 +73,10 @@ def read(limits: Limits, inputs: List[Protocol.ImageInput]) -> Result[List[Attac
 end
 
 ## Whether the first bytes of the file at `path` are those of an image.
-def file?(path: String) -> Result[Bool] = ok(media_type(try first_bytes(path, HEAD_BYTES)).some?)
+def file?(path: String) -> Result[Bool] = ok((try type_of(path)).some?)
+
+## The media type of the image file at `path` by its first bytes, none when they are not of one.
+def type_of(path: String) -> Result[Optional[String]] = ok(media_type(try first_bytes(path, HEAD_BYTES)))
 
 ## The text of a tool result that carries `image`.
 def note(image: LLM.ImagePart) -> String = "[image: #{image.media_type}, #{decoded_size(image.data)} bytes]"
