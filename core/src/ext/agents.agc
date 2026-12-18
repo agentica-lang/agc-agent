@@ -774,7 +774,9 @@ def reconcile_async(
               end_timer(saving, child, accepted)
               wake_now(host, own, child, accepted, names, saving, "ended")
               ok()
-            none -> ok()
+            none ->
+              forget_turn_if(turns, child, accepted)
+              ok()
           end
       end
 
@@ -838,6 +840,7 @@ def run_async(
       ok(_) -> nil
     end
 
+    want(saving, child, task.deliverable)
     case send_turn(host.send, child, task.prompt)
       error(e) ->
         release_slots(resuming, slots)
@@ -845,7 +848,6 @@ def run_async(
         cleanup_started(host, started, turns, wakes, names, saving)
         return error(e.message)
       ok(accepted) ->
-        want(saving, child, task.deliverable)
         reconciled = reconcile_async(host, child, own, accepted, prior, turns, wakes, names, locks, saving)
         if index < slots.size
           resuming.delete(slots[index])
@@ -898,18 +900,17 @@ def time_turn(
   _ = Task.spawn do timer(host, child, turn, ended, armed_at, limits, turns, wakes, names, locks, saving) end
 end
 
-# Waits out `turn`'s timeout unless its end comes first. A turn that already has a timer keeps it. The send
-# that started this turn
-# records it as tracked when it reconciles, which can land after the watcher armed this timer from the
-# started event, and a turn nobody sent it with is tracked only when a steer adopts it: until then, poll for
-# that record in slices, even past the arm deadline, so an adopted turn never loses its timeout silently.
+# Waits out `turn`'s timeout unless its end comes first. A turn that already has a timer keeps it. A turn that
+# this session is owed no wake for is tracked only when a steer adopts it: until then, poll for that record in
+# slices, even past the arm deadline, so an adopted turn never loses its timeout silently.
 # Past the arm deadline an untracked turn is backstopped by snapshot, at most once a second: a child that
 # went away (`KIND_SESSION_NOT_FOUND`) or a turn that ended unseen ends this timer instead of polling
 # forever, while any other snapshot error is transient and only delays the next look, so a turn adopted
 # afterwards keeps its timeout. The deadline counts from the tracking moment (`tracked_at`, the arm time
 # when no record landed). Every wait is sliced (at most 250 ms), so no single receive ever waits out a
-# whole, however large, timeout, and adoption is still noticed within one slice between snapshots. A
-# different tracked turn ends this timer at once, as does its end signal.
+# whole, however large, timeout, and adoption is still noticed within one slice between snapshots. Another
+# tracked turn does not end this timer: a reconciling send records its accepted turn again for a moment, after the
+# watcher moved on to this one.
 def timer(
   host: Spec.Host,
   child: String,
@@ -946,9 +947,6 @@ def timer(
         forget_timer(saving, key)
         return
       end
-    elsif not found.empty?
-      forget_timer(saving, key)
-      return
     elsif Time.monotonic_ms() < arm_due
       if ended.recv(250).ok?
         forget_timer(saving, key)
@@ -1310,7 +1308,14 @@ def send_async(
     ok(_) -> nil
   end
 
+  # Wanted before the send runs: the turn can finish, and wake, before the send answers.
+  wanted = saving.wanted.get(id).ok?
+  want(saving, id, args.deliverable)
   sent = send_turn(host.send, id, args.text)
+  if sent.unwrap_or("").empty? and not wanted
+    saving.wanted.delete(id)
+  end
+
   case sent
     error(e) ->
       if held
@@ -1328,7 +1333,6 @@ def send_async(
       abandon_wake(wakes, id, prior)
       error("subagent #{id} took the message into no turn; send it again")
     ok(accepted) ->
-      want(saving, id, args.deliverable)
       reconciled = reconcile_async(host, id, own, accepted, prior, turns, wakes, names, locks, saving)
       if held
         resuming.delete(id)
@@ -1463,6 +1467,7 @@ def dispatch(
   # A started turn arms its timeout here, in the watcher task: a timer armed by the sending turn would die
   # with it when that turn is stopped or cancelled, and the deadline must outlive the parent turn.
   if seen.name == "turn_started"
+    track_started(child, turn, turns, wakes, locks)
     time_turn(host, child, turn, limits, turns, wakes, names, locks, saving)
     return
   end
@@ -1472,7 +1477,7 @@ def dispatch(
       end_timer(saving, child, turn)
       return
     ok(_) -> nil
-    # No expected turn yet: the send has not recorded it. Nothing is delivered: an owed wake stays owed for its
+    # No expected turn: neither its start nor a send recorded it. Nothing is delivered: an owed wake stays owed for its
     # send to reconcile, so a late or duplicate turn can neither wake nor hide the live turn. The turn is over
     # either way, so its timer goes too, tracked or never tracked.
     error(_) ->
@@ -1499,6 +1504,25 @@ def dispatch(
       saving.wanted.delete(child)
       end_timer(saving, child, "")
   end
+end
+
+# Records a started turn that this session owes a wake for and no send has recorded yet. A stop of the parent can
+# cancel the sending call before it reconciles: the turn still has its timeout, and its answer still wakes the parent.
+def track_started(
+  child: String,
+  turn: String,
+  turns: ATS[String, String],
+  wakes: ATS[String, String],
+  locks: ATS[String, Bool],
+) -> Void
+  return if turn.empty?
+
+  claim_lock(locks, child)
+  if wakes.get(child).ok?
+    _ = turns.put_new(child, turn)
+  end
+
+  release_lock(locks, child)
 end
 
 # Whether the child already runs a turn after `turn`, which a message that landed as `turn` ended started (a steer

@@ -1368,6 +1368,63 @@ def test_a_turn_started_by_a_late_steer_is_tracked() -> Result[Void]
   Test.assert(setup.rig.wakes.keys().empty?, "a wake is left behind")
 end
 
+# A stop of the parent can cancel the call that sends to a child after the child's turn started: the turn still has its
+# timeout, and its finish still wakes the parent.
+def test_a_call_cancelled_after_its_send_leaves_the_turn_tracked() -> Result[Void]
+  timed = timing_rig(200)
+  try cancel_during_send(timed)
+  try Test.eq(try timed.stops.recv(5000), "turn-1")
+  woke = try timed.rig.woken.recv(5000)
+  try Test.assert(woke.text.include?("timed out after 200 ms"), "no timeout wake: #{woke.text}")
+
+  setup = timing_rig(0)
+  try cancel_during_send(setup)
+  setup.running.put("child-1", "")
+  fire_now(setup.rig.handlers, "child-1", "turn-1")
+  answered = try setup.rig.woken.recv(5000)
+  try Test.assert(answered.text.include?("(local/m): end_turn"), "the finish did not wake: #{answered.text}")
+  try Test.assert(setup.rig.turns.keys().empty?, "a turn is left behind")
+  Test.assert(setup.rig.wakes.keys().empty?, "a wake is left behind")
+end
+
+# The child's turn starts outside the cancelled call, as its watcher runs in a task of its own.
+def cancel_during_send(setup: TimingRig) -> Result[Void]
+  host = setup.rig.host
+  sent: Channel[Bool] = Channel.new(1)
+  held: Channel[Bool] = Channel.new(1)
+  holding = host.with(
+    send: ->(id: String, text: String) {
+      return host.send.call(id, text) if id != "child-1"
+
+      _ = sent.send(true, 0)
+      _ = held.recv(10_000)
+      error("the call was not cancelled")
+    },
+  )
+
+  input = try start_input()
+  ctx = setup.rig.ctx.with(host: some(holding))
+  call = Task.spawn do setup.rig.tools[0].run.call(ctx, input) end
+  _ = try sent.recv(5000)
+  _ = try host.send.call("child-1", "Say hi.")
+  Task.cancel(call)
+  Test.eq(Task.await(call).ok?, false)
+end
+
+# While a late steer's turn runs, its sending call records the turn it steered for a moment: the running turn keeps
+# its timeout. The sleep spans the timer's look at the tables, which is the behavior under test.
+def test_a_turn_started_by_a_late_steer_keeps_its_timeout() -> Result[Void]
+  setup = timing_rig(600)
+  try Test.eq(try setup.rig.tools[0].run.call(setup.rig.ctx, try start_input()), "child-1")
+  try Test.eq(try setup.rig.tools[1].run.call(setup.rig.ctx, try send_input()), "child-1")
+  setup.running.put("child-1", "turn-2")
+  fire_now(setup.rig.handlers, "child-1", "turn-1")
+  setup.rig.turns.put("child-1", "turn-1")
+  Task.sleep(300)
+  setup.rig.turns.put("child-1", "turn-2")
+  Test.eq(try setup.stops.recv(5000), "turn-2")
+end
+
 # A later turn that no steer of this session started (a job's note, say) does not take the wake over: the first
 # turn's finish wakes with its answer.
 def test_a_later_turn_without_a_steer_takes_no_wake() -> Result[Void]
