@@ -73,6 +73,8 @@ struct Wire[S]
   ## The stream said it ended.
   ended: Fn[S, Bool]
   finish: Fn[S, Result[Types.Response]]
+  ## The header of `turn_state`, in the request and the response; empty for an API without one.
+  state_header: String = ""
   models_path: String = "/models"
   ## The models of a `GET` of `models_path`, when the API lists them in another shape than `{"data": [...]}`.
   models_of: Optional[Fn[String, Result[List[Types.Model]]]] = none
@@ -221,14 +223,25 @@ end
 
 def start_stream[S](config: Config, wire: Wire[S], request: Types.Request) -> Result[Api.Stream]
   body = (try wire.body.call(request)).bytes
+  extra = request.headers
+  if not wire.state_header.empty? and not request.turn_state.empty?
+    extra = extra.put(wire.state_header, request.turn_state)
+  end
+
   lease = try acquire(config)
   tried: ATS[String, Int] = ATS.new()
   tried.put(TRIES_KEY, 0)
-  case Errors.with_retry(retry(config), -> { counted_open(lease, config, wire, body, request.headers, tried) })
+  case Errors.with_retry(retry(config), -> { counted_open(lease, config, wire, body, extra, tried) })
     error(e) ->
       close_lease(lease)
       error(e)
     ok(http) ->
+      # The first state stays for the later tries too, also when this stream fails.
+      state = state_of(wire, http, extra)
+      if not state.empty?
+        extra = extra.put(wire.state_header, state)
+      end
+
       events: Channel[Types.Event] = Channel.new(EVENTS_CAPACITY)
       current: Channel[Client.Stream] = Channel.new(1)
       _ = current.send(http, 0)
@@ -248,7 +261,7 @@ def start_stream[S](config: Config, wire: Wire[S], request: Types.Request) -> Re
         stopped: stopped,
         events: events,
         body: body,
-        extra: request.headers,
+        extra: extra,
         lease: lease,
       )
 
@@ -456,7 +469,18 @@ def read_once[S](job: Job[S], http: Client.Stream) -> Result[Types.Response]
 
   response = try job.wire.finish.call(state)
   try send(job, Types.Event.Stop(response.stop_reason))
-  ok(response)
+  ok(response.with(turn_state: state_of(job.wire, http, job.extra)))
+end
+
+# The state the request had, else the one of the response.
+def state_of[S](wire: Wire[S], http: Client.Stream, sent: Map[String, String]) -> String
+  return "" if wire.state_header.empty?
+
+  for state in option_list(sent.get(wire.state_header))
+    return state
+  end
+
+  HTTP.header_values(http.headers, wire.state_header).take(1).join("")
 end
 
 def send[S](job: Job[S], event: Types.Event) -> Result[Void]

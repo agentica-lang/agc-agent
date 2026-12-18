@@ -10,6 +10,7 @@ import Wire from "openai_responses_wire"
 ## What Codex is told of the client that calls it: the `originator` header, and the version its model list is for.
 CODEX_ORIGINATOR = "llm-async-codex"
 CODEX_CLIENT_VERSION = "0.177.4"
+TURN_STATE_HEADER = "x-codex-turn-state"
 
 ## The provider for an API at `base_url` (such as `https://api.openai.com/v1`). An empty `api_key` sends no
 ## `Authorization` header. Fields such as `store: false` and `include: ["reasoning.encrypted_content"]` go in
@@ -41,6 +42,7 @@ def codex(base_url: String, token: String, account_id: String, options: Http.Opt
     take: &Wire.take,
     ended: &Wire.ended?,
     finish: &Wire.finish,
+    state_header: TURN_STATE_HEADER,
     models_path: "/models?client_version=#{CODEX_CLIENT_VERSION}",
     models_of: some(&codex_models),
   )

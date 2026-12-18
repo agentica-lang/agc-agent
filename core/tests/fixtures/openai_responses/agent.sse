@@ -1,0 +1,15 @@
+event: response.created
+data: {"type":"response.created","response":{"id":"resp_core_agent","object":"response","status":"in_progress"}}
+
+event: response.output_item.added
+data: {"type":"response.output_item.added","output_index":0,"item":{"id":"fc_core_agent","type":"function_call","status":"in_progress","arguments":"","call_id":"call_agent","name":"agent"}}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","item_id":"fc_core_agent","output_index":0,"delta":"{\"tasks\": [{\"prompt\": \"Say hi.\"}]}"}
+
+event: response.output_item.done
+data: {"type":"response.output_item.done","output_index":0,"item":{"id":"fc_core_agent","type":"function_call","status":"completed","arguments":"{\"tasks\": [{\"prompt\": \"Say hi.\"}]}","call_id":"call_agent","name":"agent"}}
+
+event: response.completed
+data: {"type":"response.completed","response":{"id":"resp_core_agent","object":"response","status":"completed","usage":{"input_tokens":100,"output_tokens":20,"total_tokens":120}}}
+

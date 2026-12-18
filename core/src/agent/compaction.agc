@@ -58,6 +58,7 @@ struct Settings
   ## Fields of every request, as the turn's.
   extra: Map[String, JSON.Value] = {}
   headers: Map[String, String] = {}
+  cache_key: String = ""
   ## The provider that writes the summary when it is not the turn's: the API of the summary model on a provider that
   ## routes its models.
   provider: Optional[LLM.Provider] = none
@@ -270,6 +271,7 @@ def request(settings: Settings, messages: List[LLM.Message]) -> LLM.Request
     messages: [prompt],
     extra: settings.extra,
     headers: settings.headers,
+    cache_key: settings.cache_key,
     max_tokens: some(SUMMARY_MAX_TOKENS),
   )
 end

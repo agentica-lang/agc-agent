@@ -19,7 +19,8 @@ struct ModelApi
   model: String = ""
   ## Ask for the prompt cache (Anthropic).
   cache: Bool = false
-  ## HTTP headers of every request; `${session}` in a value is the session's id.
+  ## HTTP headers of every request; `${session}` in a value is the session's id, and
+  ## `${cache_key}` the one of its parent, if it has one.
   headers: Map[String, String] = {}
   ## A local server whose `/props` may give the window (llama-server), and which may get `FINN_API_KEY` there.
   local: Bool = true
