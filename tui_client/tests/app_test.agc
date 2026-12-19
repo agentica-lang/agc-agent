@@ -340,6 +340,49 @@ def test_a_message_is_sent_by_a_command_and_the_stream_waits_for_its_reply() -> 
   Test.eq(stale.model.entries.size, 0)
 end
 
+# A message of another client (the OpenCode app) is drawn as its turn starts. One this client sent, one it read in the
+# history of a session whose turn is replayed and one of the queue, which its delivery draws, are drawn once.
+def test_a_message_of_another_client_is_drawn_once() -> Result[Void]
+  image = Protocol.ImageInfo(media_type: "image/png", size: 1, name: some("a.png"))
+  message = Protocol.StartedMessage(id: "m1", text: "from the phone", images: [image])
+  started = Protocol.Event.TurnStarted(Protocol.TurnStarted(turn_id: "t1", messages: [message]))
+  step = ->(m: App.Model, n: Int, e: Protocol.Event) {
+    App.update(m, App.Msg.Stream(m.generation, [Client.Item.Event(some(n), e)])).model
+  }
+
+  said = ->(m: App.Model) { m.entries.select { |e| e.kind == Transcript.Kind.User }.map { |e| e.text } }
+  shown = ["from the phone\n[Image: a.png]"]
+  model = model_of(60, 12).with(generation: 1, id: "s1")
+  try Test.eq(said.call(step.call(model, 1, started)), shown)
+
+  sending = App.update(model.with(prompt: "mine"), enter()).model
+  held = step.call(sending, 1, started)
+  accepted = ok(Protocol.MessageAccepted(turn_id: "t1"))
+  try Test.eq(said.call(App.update(held, App.Msg.Sent(0, State.Outgoing(text: "mine"), accepted)).model), ["mine"])
+
+  session = Protocol.Session(
+    id: "s1",
+    cwd: ".",
+    model: "m",
+    last_event_id: 5,
+    turn_id: some("t1"),
+    turn_from_event_id: some(4),
+    pending_approvals: [],
+    history: [Protocol.Message(role: Protocol.Role.User, text: "from the phone", images: [image])],
+  )
+
+  reading = model.with(backend: Client.unreachable_backend().with(session: ->(_id: String) { ok(session) }))
+  attached = step.call(reading, 1, Protocol.Event.Resync)
+  try Test.eq(said.call(step.call(attached, 5, started)), shown)
+
+  queued = Protocol.MessageQueued(turn_id: "t0", text: "later", message_id: some("t0.1"))
+  waiting = step.call(model.with(turn: true), 1, Protocol.Event.MessageQueued(queued))
+  late = Protocol.TurnStarted(turn_id: "t1", messages: [Protocol.StartedMessage(id: "m2", text: "later")])
+  begun = step.call(waiting, 2, Protocol.Event.TurnStarted(late))
+  delivered = Protocol.MessageDelivered(turn_id: "t1", text: "later", message_id: some("t0.1"))
+  Test.eq(said.call(step.call(begun, 3, Protocol.Event.MessageDelivered(delivered))), ["later"])
+end
+
 # Ctrl+V reads the clipboard's image with the program of the display, off the screen's task, and the draft shows it as
 # `[Image N]`; the images go beside the text in the order of their tokens, the token of an image taken out of the draft
 # sends nothing, and the transcript shows `[Image: name]`.
