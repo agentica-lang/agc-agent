@@ -416,8 +416,22 @@ end
 def woken(app: State.Model, started: Protocol.TurnStarted) -> State.Model
   case started.source
     some(source) -> app.with(entries: Transcript.note(app.entries, Client.wake_note(source)))
-    none -> app.with(waiting: app.waiting.select { |w| w.id.some? or w.source.none? })
+    none -> said_elsewhere(app.with(waiting: app.waiting.select { |w| w.id.some? or w.source.none? }), started)
   end
+end
+
+## The messages of a turn that another client started. The turn is known already when this client sent its message or
+## read it in the history, and the messages of a queue are drawn as they are delivered.
+def said_elsewhere(app: State.Model, started: Protocol.TurnStarted) -> State.Model
+  known = app.yolo.own.include?(started.turn_id) or app.yolo.turn == some(started.turn_id)
+  return app if known or app.waiting.any? { |w| w.id.some? and w.source.none? }
+
+  entries = app.entries
+  for message in started.messages
+    entries = Transcript.add(entries, Transcript.Kind.User, Protocol.shown_text(message.text, message.images))
+  end
+
+  app.with(entries: entries)
 end
 
 ## Who sent the delivered message `id`, when its queueing named a wake; none for a user's own message or one whose
