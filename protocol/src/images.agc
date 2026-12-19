@@ -20,7 +20,8 @@ struct ImageInput
   name: Optional[String] = none
 end
 
-## What replies and events say of an image: never its bytes.
+## What replies and events say of an image: never its bytes. `digest` is the SHA-256 of its bytes (hex), which the
+## OpenCode compat layer names as `media:<digest>`; none from a server older than it, or a hand-built info.
 struct ImageInfo
   digest: Optional[String] = none
   media_type: String

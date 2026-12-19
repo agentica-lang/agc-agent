@@ -569,6 +569,7 @@ def encode_session(reply: Session) -> String
   JSON.encode(
     SessionWire(
       id: reply.id,
+      parent: reply.parent,
       cwd: reply.cwd,
       model: reply.model,
       last_event_id: reply.last_event_id,
@@ -611,6 +612,7 @@ def decode_session(text: String) -> Result[Session]
   ok(
     Session(
       id: wire.id,
+      parent: wire.parent,
       cwd: wire.cwd,
       model: wire.model,
       last_event_id: wire.last_event_id,
@@ -707,6 +709,7 @@ end
 
 struct SessionWire
   id: String
+  parent: Optional[String] = none
   cwd: String
   model: String
   last_event_id: Int
