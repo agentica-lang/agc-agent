@@ -319,6 +319,10 @@ def on_event(app: State.Model, id: Optional[Int], event: Protocol.Event) -> Stat
       woken(shown, started).with(turn: true, yolo: Yolo.running(shown.yolo, some(started.turn_id)), streamed: none)
     Protocol.Event.TurnFinished(done) ->
       ended = shown.with(turn: false, stopping: false, new_model: none, yolo: Yolo.running(shown.yolo, none))
+      if done.stop_reason == Protocol.StopReason.Cancelled
+        ended = ended.with(waiting: parked(ended.waiting))
+      end
+
       after = read_branch(Turn.after_turn(finished(ended, done), done.stop_reason))
       return AgentsPanel.refresh(after) if not State.running_agents(after.agents).empty?
 
@@ -375,7 +379,13 @@ def on_event(app: State.Model, id: Optional[Int], event: Protocol.Event) -> Stat
     Protocol.Event.Error(failure) ->
       failed = State.noted(shown.with(shell: false, new_model: none), "error: #{failure.kind}: #{failure.message}")
       if failure.kind == Protocol.KIND_QUEUE_DROPPED
-        failed = failed.with(waiting: [])
+        # The stop of a running turn drops only the user's messages.
+        left: List[State.Waiting] = []
+        if shown.turn
+          left = parked(shown.waiting)
+        end
+
+        failed = failed.with(waiting: left)
       end
 
       provider = shown.serving.split("/")[0]
@@ -407,6 +417,11 @@ def todos(list: List[Protocol.Todo]) -> String
   return "todos: none" if list.empty?
 
   (["todos:"] + Client.todo_lines(list)).join("\n")
+end
+
+## What still waits after a stop: the wakes, which park for the next user message.
+def parked(waiting: List[State.Waiting]) -> List[State.Waiting]
+  waiting.select { |w| w.source.some? }.map { |w| w.with(id: none) }
 end
 
 ## A turn that a wake starts is named, never shown as typed input; a user's turn takes the parked wakes (a source

@@ -1248,36 +1248,26 @@ def accompanied(state: Session.State) -> Optional[Int]
   alone
 end
 
-# Messages queued for a stopped turn are not sent; an `error` event says so.
+# The user's messages queued for a stopped turn are not sent; an `error` event says so. A wake (a child's answer, a
+# job's note) survives the stop, since nobody sends it again: it parks for the next user message. One that cannot be
+# saved stays queued.
 def dropped(state: Session.State) -> Session.State
   return state if state.queued.empty?
 
-  # A job's end note survives the stop: the jobs already marked it told, so this queued copy is the only one
-  # left. It parks (durable, taken by the next user message) instead of dropping with the user's queued
-  # messages, which keep today's drop-on-cancel semantics. A note that cannot be saved stays queued here.
   parked = state.parked
   kept: List[Session.Unread] = []
   lost = 0
   for waiting in state.queued
-    job_note = false
-    for source in option_list(waiting.source)
-      for _job in option_list(job_id_of(source))
-        job_note = true
-      end
-    end
+    case waiting.source
+      some(source) ->
+        case Stream.save(state, -> { Store.append_parked(state.setup.file, waiting.text, source) })
+          ok(_) -> parked = parked.push(Session.Parked(text: waiting.text, source: source))
+          error(e) ->
+            Logger.warning("the note of #{source} could not be parked: #{e.message}")
+            kept = kept.push(waiting)
+        end
 
-    if not job_note
-      lost = lost + 1
-      next
-    end
-
-    for source in option_list(waiting.source)
-      case Stream.save(state, -> { Store.append_parked(state.setup.file, waiting.text, source) })
-        ok(_) -> parked = parked.push(Session.Parked(text: waiting.text, source: source))
-        error(e) ->
-          Logger.warning("a finished job's note could not be parked: #{e.message}")
-          kept = kept.push(waiting)
-      end
+      none -> lost = lost + 1
     end
   end
 

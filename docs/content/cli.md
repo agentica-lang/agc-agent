@@ -137,7 +137,7 @@ The command runs as the `bash` tool would, with a timeout of 10 minutes. It neve
 
 ## Stop
 
-`/stop`, Esc (`finn`) or Ctrl+C (`finn chat`) stops the running turn or shell command. In `finn chat`, a second Ctrl+C leaves, and so does Ctrl+C when nothing runs.
+`/stop`, Esc (`finn`) or Ctrl+C (`finn chat`) stops the running turn or shell command. Your messages that waited in its queue are dropped; the answer of a subagent or the note of a job that waited there goes with your next message. In `finn chat`, a second Ctrl+C leaves, and so does Ctrl+C when nothing runs.
 
 ## The MCP panel
 

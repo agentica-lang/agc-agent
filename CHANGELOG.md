@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Stopping a turn keeps the answer of a subagent (or the note of an extension) that waited in its queue: it goes with your next message, as a job's note does. It was dropped with your own queued messages, so the model believed that the subagent still worked.
+
 ## [finn-20261219103124] - 2026-12-19
 
 - The OpenCode app can fetch attached images, list and open session files with a ticket, see subagent sessions under their parent and look up a pending approval by id. A machine file list now hides a name by the deny rules of every session folder that contains it, not only the innermost one's.
