@@ -258,7 +258,19 @@ def test_a_dropped_queue_leaves_the_prompt_area() -> Result[Void]
   dropped = App.update(waiting, App.Msg.Stream(1, [Client.Item.Event(some(2), Protocol.Event.Error(failure))])).model
   try Test.eq(dropped.waiting, [])
   try Test.assert(not rows(dropped).any? { |row| row.include?("queued: never read") }, rows(dropped).join("\n"))
-  Test.assert(rows(dropped).any? { |row| row.include?("queue_dropped") }, rows(dropped).join("\n"))
+  try Test.assert(rows(dropped).any? { |row| row.include?("queue_dropped") }, rows(dropped).join("\n"))
+
+  # A child's answer parks instead: it waits above the prompt until a user's turn takes it.
+  step = ->(m: App.Model, n: Int, e: Protocol.Event) {
+    App.update(m, App.Msg.Stream(m.generation, [Client.Item.Event(some(n), e)])).model
+  }
+
+  answer = Protocol.MessageQueued(turn_id: "t1", text: "done", message_id: some("t1.9"), source: some("child:s2"))
+  ended = Protocol.TurnFinished(turn_id: "t1", stop_reason: Protocol.StopReason.Cancelled)
+  both = step.call(waiting, 11, Protocol.Event.MessageQueued(answer))
+  stopped = step.call(step.call(both, 12, Protocol.Event.Error(failure)), 13, Protocol.Event.TurnFinished(ended))
+  try Test.eq(stopped.waiting.map { |w| w.text }, ["done"])
+  Test.eq(step.call(stopped, 14, Protocol.Event.TurnStarted(Protocol.TurnStarted(turn_id: "t2"))).waiting, [])
 end
 
 # The footer shows the model's output speed: estimated while a reply streams, exact from the call's usage, and kept

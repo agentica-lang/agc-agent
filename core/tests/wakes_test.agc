@@ -126,6 +126,42 @@ def test_a_stopped_parent_is_not_restarted_by_a_watcher() -> Result[Void]
   end
 end
 
+# A child's answer that waits in the queue of a turn that is stopped parks, and the next user message carries it; the
+# user's own queued message is dropped.
+def test_a_queued_child_answer_survives_the_stop_of_the_turn() -> Result[Void]
+  calls: Channel[Core.Call] = Channel.new(4)
+  replies = ["spawn.sse", "text.sse", "spawn.sse", "text.sse", "text.sse@hold", "text.sse"]
+  H.using(H.Setup(replies: replies, registry: some(with_spawn(calls)), approvals: false)) do |h|
+    parent = try H.new_session(h)
+    _ = try H.send(h, parent, "Go.")
+    _ = try H.idle(h, parent)
+    host = try host_of(calls)
+    child = try host.create.call(Core.NewChild())
+    _ = try host.send.call(child, "Say hi.")
+    _ = try H.idle(h, child)
+    child_host = try host_of_call(try calls.recv(5000))
+    for _i in 1..4
+      _ = try H.next_request(h)
+    end
+
+    _ = try H.send(h, parent, "Work.")
+    _ = try H.next_request(h)
+    queued = try child_host.send.call(parent, "the answer")
+    try Test.assert(queued.message_id.some?, "the answer was not queued")
+    _ = try H.send(h, parent, "Dropped.")
+    _ = try H.post(h, Protocol.stop_path(parent), "{}")
+    _ = try H.idle(h, parent)
+    H.release(h)
+    saved = try Store.load(Store.Ref(port: Store.disk(), path: H.session_file(h, parent)))
+    try Test.eq(saved.parked, [Store.Parked(text: "the answer", source: "child:#{child}")])
+    _ = try H.send(h, parent, "Hi.")
+    _ = try H.idle(h, parent)
+    body = (try H.next_request(h)).body
+    try Test.assert(body.include?("the answer") and body.include?("Hi."), "the answer was lost: #{body}")
+    Test.assert(not body.include?("Dropped."), "the user's dropped message came back: #{body}")
+  end
+end
+
 # With no cap every wake starts a turn; a bad value fails at start.
 def test_no_cap_wakes_without_limit_and_a_bad_value_fails() -> Result[Void]
   calls: Channel[Core.Call] = Channel.new(4)
