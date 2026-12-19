@@ -62,7 +62,9 @@ The app lists only the sessions whose folder exists: one whose folder was delete
 
 ## Open a project
 
-The app's folder picker works: it lists the folders of the machine, from the home folder to `/`, finds a folder by name under the project, and a session started in any of them is a Finn session there. Whoever has the password sees the names of the folders and files of the machine (never their contents, except [images](#see-an-image)), except those that a [deny rule](security.md#rules) of `read_file` hides; links are not shown, and what the picker finds by name under a folder leaves out hidden names and folders of dependencies and build output.
+The app's folder picker works: it lists the folders of the machine, from the home folder to `/`, finds a folder by name under the project, and a session started in any of them is a Finn session there. Whoever has the password sees the names of the folders and files of the machine (and can read [images](#see-an-image) and files in session folders), except those that a [deny rule](security.md#rules) of `read_file` hides; links are not shown, and what the picker finds by name under a folder leaves out hidden names and folders of dependencies and build output.
+
+You can rename or delete a session in the app and see subagent sessions nested under their parent. The app can show images attached to messages and list files in session folders. To open a file it needs a ticket, valid for five minutes for that path only. Views that try to read without a ticket cannot open the file.
 
 ## Answer an approval
 
@@ -84,8 +86,8 @@ Archiving a session in the app takes it out of the session lists of the app, on 
 
 ## What does not work yet
 
-- Files in a message of the app: an image attached to a message goes to a model that takes images, but the app shows it as a line `[Image: name]` in the message text, not as the image, and a file that you pick with `@` is only named in the text, which the model reads with its tools; a PDF or another file attached is refused. Which models take images is on [Sessions](sessions.md#images).
-- The steps of a subagent: the app shows only the call that started it, and its approvals.
+- A file picked with `@` is only named in the text, which the model reads with its tools. Attachments other than [images](sessions.md#images) are refused.
+- Opening the steps of a subagent directly from the tool call that started it.
 - Forking a session from the app.
 
 The routes, events and limits in detail are in [Server API and events](server.md#opencode-app-compatibility).

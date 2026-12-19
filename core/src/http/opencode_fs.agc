@@ -34,6 +34,11 @@ struct Entry
   directory: Bool
 end
 
+struct MachinePath
+  root: String
+  path: String
+end
+
 struct Image
   path: String
   media_type: String
@@ -42,7 +47,7 @@ end
 ## The direct children of `requested` (a path, absolute or relative to `location`; empty is the location itself):
 ## folders first, then files, each by name. A requested folder that a deny rule hides (by its spelling or its real
 ## path) is answered as missing, like one that does not exist.
-def list(sessions: Sessions.Sessions, location: String, requested: String) -> Result[Reply]
+def list(sessions: Sessions.Sessions, location: String, requested: String, machine: Bool = false) -> Result[Reply]
   return ok(no_location(location)) if not folder?(location)
 
   directory = resolved(location, requested)
@@ -75,7 +80,13 @@ def list(sessions: Sessions.Sessions, location: String, requested: String) -> Re
     end
   end
 
-  ok(answer(location, entries.sort_by { |entry| order_key(entry.path) }.take(MAX_ENTRIES)))
+  sorted = entries.sort_by { |entry| order_key(entry.path) }.take(MAX_ENTRIES)
+  if machine
+    shown = sorted.map { |entry| Wire.encode_fs_entry(resolved(location, entry.path), entry.directory) }
+    return ok(Reply(status: 200, body: "{\"data\":[#{shown.join(",")}]}"))
+  end
+
+  ok(answer(location, sorted))
 end
 
 ## The folders and files under `location` that match `query`, best first, at most `limit` (a number; empty for 50).
@@ -135,6 +146,26 @@ def image(sessions: Sessions.Sessions, location: String, requested: String) -> R
 
     _ -> ok(none)
   end
+end
+
+## Machine paths must stay under an existing session, both as named and after following links.
+## Prefer the innermost session so a broader one cannot bypass its deny rules.
+def machine_path(sessions: Sessions.Sessions, requested: String, directory: Bool) -> Result[MachinePath]
+  if not requested.start_with?("/") or segments(requested).include?("..") or requested.bytes.to_a.include?(0)
+    return error("invalid machine path")
+  end
+
+  path = resolved("/", requested)
+  real = try Path.real(path)
+  root = try Sessions.containing_folder(sessions, path, real)
+  return error("hidden file") if try Sessions.denied?(sessions, root, path, real)
+
+  info = try File.stat(real, STEP_MS)
+  return ok(MachinePath(path: path, root: root)) if directory and info.kind == "directory"
+
+  return error("not a file") if directory or info.kind != "file"
+
+  ok(MachinePath(path: real, root: root))
 end
 
 private

@@ -80,6 +80,17 @@ def test_a_prompt_with_images_reaches_the_model_and_reads_back() -> Result[Void]
     user = array_items(field(try JSON.parse(read.text), "data"))[0]
     try Test.eq(text_of(user, "text"), "Compare these.\n[Image: shot.png]\n[Image: image/gif]")
     try Test.assert(not read.text.include?(PNG), "the bytes of an image are in a read")
+    hash = OpenSSL.Digest.sha256_hexdigest(try Base64.strict_decode64(PNG))
+    attachment = array_items(field(user, "files"))[0]
+    try Test.eq(text_of(attachment, "uri"), "media:#{hash}")
+    route = "#{h.compat_url}/api/experimental/media/#{hash}"
+    got = try Exchange.whole("GET", route, "".bytes, [AUTH], HTTP.ClientOptions(timeout_ms: 5000))
+    try Test.eq(got.status, 200)
+    try Test.eq(HTTP.header_values(got.headers, "content-type"), ["image/png"])
+    try Test.eq(Base64.strict_encode64(got.body), PNG)
+    missing = try call(h, "GET", "/api/experimental/media/unknown", "")
+    try Test.eq(missing.status, 404)
+    try Test.eq(text_of(try JSON.parse(missing.text), "_tag"), "FileNotFoundError")
     path = "C:\\\\Users\\\\ana\\\\" + "deep/" * 60 + "shot.png"
     alone = try prompt(h, "", image("image/png", PNG, path), "msg_img00002")
     try Test.eq(alone.status, 200)

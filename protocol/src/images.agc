@@ -22,6 +22,7 @@ end
 
 ## What replies and events say of an image: never its bytes.
 struct ImageInfo
+  digest: Optional[String] = none
   media_type: String
   ## The bytes of the image, not of its base64.
   size: Int

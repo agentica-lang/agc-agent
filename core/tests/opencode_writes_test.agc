@@ -413,6 +413,13 @@ def test_a_prompt_is_detached_work_that_a_closed_phone_does_not_stop() -> Result
 
     phone = try H.until(try H.subscribe(h, "ses_phone", some(0)), Protocol.EventKind.ToolFinished)
     child = (try H.tool_output(phone)).strip()
+    children = array_items(field(try read(h, "/api/session?parentID=ses_phone"), "data"))
+    try Test.eq(children.map { |item| text_of(item, "parentID") }, ["ses_phone"])
+    child_id = text_of(children[0], "id")
+    try Test.eq(text_of(field(try read(h, "/api/session/#{child_id}"), "data"), "parentID"), "ses_phone")
+    roots = array_items(field(try read(h, "/api/session?parentID=null"), "data"))
+    try Test.eq(roots.map { |item| text_of(item, "id") }, ["ses_phone"])
+    try Test.eq(array_items(field(try read(h, "/api/session"), "data")).size, 2)
     running = (try H.session(h, child)).turn_id
     try Test.assert(running.some?, "the child's turn is not running")
     H.close(phone)

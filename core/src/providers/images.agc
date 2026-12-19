@@ -239,7 +239,16 @@ end
 
 ## What clients see of an image.
 def info(image: Attached) -> Protocol.ImageInfo
-  Protocol.ImageInfo(media_type: image.part.media_type, size: decoded_size(image.part.data), name: image.name)
+  Protocol.ImageInfo(
+    media_type: image.part.media_type,
+    size: decoded_size(image.part.data),
+    name: image.name,
+    digest: some(digest(image.part)),
+  )
+end
+
+def digest(image: LLM.ImagePart) -> String
+  OpenSSL.Digest.sha256_hexdigest(Base64.strict_decode64(image.data).unwrap_or("".bytes))
 end
 
 ## The bytes that `data`, base64, decodes to.

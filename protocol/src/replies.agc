@@ -134,6 +134,7 @@ end
 ## seconds), and `title` its first user message ("" before one).
 struct SessionSummary
   id: String
+  parent: Optional[String] = none
   cwd: String
   model: String
   api: String
@@ -337,6 +338,7 @@ end
 ## answers `resync`; a client that already drew part of the turn keeps using the last id it saw.
 struct Session
   id: String
+  parent: Optional[String] = none
   cwd: String
   model: String
   last_event_id: Int

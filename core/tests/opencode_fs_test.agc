@@ -42,6 +42,36 @@ def paths_of(reply: Reply) -> Result[List[String]]
   end
 end
 
+def test_machine_reads_require_a_ticket_for_a_visible_session_file() -> Result[Void]
+  H.using(H.Setup(replies: [], compat_password: "secret", deny: ["read_file(*.pem)"])) do |h|
+    body = "{\"location\":{\"directory\":\"#{h.work}\"}}"
+    _ = try call(h, "POST", "/api/session", body, [AUTH, JSON_TYPE])
+    try Dir.mkdir("#{h.work}/notes")
+    try touch("#{h.work}/notes/a.txt")
+    try touch("#{h.work}/notes/b.txt")
+    try touch("#{h.work}/notes/key.pem")
+    try touch("#{h.base}/outside.txt")
+    try File.symlink("#{h.base}/outside.txt", "#{h.work}/notes/link")
+    base = "/api/experimental/machine/file"
+    dir = "#{h.work}/notes"
+    listed = try get(h, "#{base}/list?path=#{dir}")
+    try Test.eq(try paths_of(listed), ["#{dir}/a.txt", "#{dir}/b.txt"])
+    issued = try call(h, "POST", "#{base}/ticket?path=#{dir}/a.txt", "", [AUTH])
+    grant = try JSON.get(try JSON.parse(issued.text), "data")
+    url = try JSON.string(try JSON.get(grant, "url"))
+    try Test.assert(try JSON.int(try JSON.get(grant, "expires")) > Time.now_ms, "ticket already expired")
+    try Test.eq((try call(h, "GET", url, "", [])).text, "x")
+    try Test.eq((try get(h, "#{base}/read?path=#{dir}/a.txt")).status, 401)
+    try Test.eq((try get(h, url.replace("a.txt", "b.txt"))).status, 401)
+    try Test.eq((try get(h, "#{url}bad")).status, 401)
+    for name in ["key.pem", "link", "../../outside.txt"]
+      try Test.eq((try call(h, "POST", "#{base}/ticket?path=#{dir}/#{name}", "", [AUTH])).status, 404)
+    end
+
+    ok()
+  end
+end
+
 # `fs/list`, as the folder picker of the app calls it: folders first, then files, each by name; a folder of the
 # location, one outside it (paths from the location, `..` included), a missing folder, a file named as a folder and a
 # missing location; what a deny rule hides, a link and a broken link are not listed; the password is needed. A folder

@@ -23,6 +23,7 @@ import Types from "opencode_types"
 import Wire from "opencode_wire"
 import Writes from "opencode_writes"
 
+MACHINE_READ = "/api/experimental/machine/file/read"
 FS_READ = "/api/fs/read/"
 CHALLENGE = "Basic realm=\"Secure Area\""
 UNAUTHORIZED_MESSAGE = "Authentication required"
@@ -44,6 +45,12 @@ MESSAGE_TYPES = [
   "idle",
 ]
 
+struct Ticket
+  requested: String
+  real: String
+  expires: Int
+end
+
 ## The routes: cross-site refusal, preflight and the password in `guard` (before), the CORS headers on
 ## every answer in `cors_headers` (after, which also runs for halted and 404 answers), then `/api/info`
 ## and, when sessions are given, the phase 2 reads.
@@ -64,6 +71,9 @@ def app(
     some(real) ->
       claims: ATS[String, String] = ATS.new()
       incarnations: ATS[String, Int] = ATS.new()
+      tickets: ATS[String, Ticket] = ATS.new()
+      built = built |> Bond.post("/api/experimental/machine/file/ticket", ->(conn) { ticket(real, tickets, conn) })
+      built = built |> Bond.get(MACHINE_READ, ->(conn) { machine_read(real, tickets, conn) })
       built = with_writes(with_reads(built, real, hub), real, claims, incarnations)
     none -> nil
   end
@@ -144,6 +154,7 @@ def with_reads(app: Bond.App, sessions: Sessions.Sessions, hub: Optional[Hub.Hub
     |> Bond.get("/api/session/:sessionID/message/:messageID", ->(conn) { get_message(sessions, hub, conn) })
     |> Bond.get("/api/session/:sessionID/inbox", ->(conn) { list_inbox(sessions, hub, conn) })
     |> Bond.get("/api/session/:sessionID/permission", ->(conn) { list_permissions(sessions, conn) })
+    |> Bond.get("/api/session/:sessionID/permission/:requestID", ->(conn) { list_permissions(sessions, conn) })
     |> Bond.get("/api/permission/request", ->(conn) { list_permission_requests(sessions, conn) })
     |> Bond.get("/api/form", ->(conn) { list_forms(conn) })
     |> Bond.get("/api/model", ->(conn) { list_models(sessions, conn) })
@@ -155,6 +166,8 @@ def with_reads(app: Bond.App, sessions: Sessions.Sessions, hub: Optional[Hub.Hub
     |> Bond.get("/api/location", ->(conn) { get_location(sessions, conn) })
     |> Bond.get("/api/project", ->(conn) { list_projects(sessions, conn) })
     |> Bond.get("/api/config", ->(conn) { get_config(sessions, conn) })
+    |> Bond.get("/api/experimental/machine/file/list", ->(conn) { machine_list(sessions, conn) })
+    |> Bond.get("/api/experimental/media/:hash", ->(conn) { media(sessions, conn) })
     |> Bond.get("/api/fs/list", ->(conn) { list_folder(sessions, conn) })
     |> Bond.get("/api/fs/find", ->(conn) { find_entries(sessions, conn) })
     |> Bond.get("/api/session/:sessionID/context", ->(conn) { session_context(sessions, hub, conn) })
@@ -265,9 +278,7 @@ def list_sessions(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.C
     return ok(invalid_request(conn, "archived must be true or false", "archived"))
   end
 
-  return ok(json(conn, 200, Wire.encode_session_list([], none, none))) if state.parent != "" and state.parent != "null"
-
-  case Sessions.list(sessions)
+  case Sessions.list(sessions, true)
     ok(listed) ->
       ordered = ordered_summaries(with_folder(listed), state)
       return ok(invalid_cursor(conn)) if state.start > 0 and state.start >= ordered.size
@@ -312,6 +323,8 @@ def filter_summaries(
   search = state.search.downcase
   filtered: List[Protocol.SessionSummary] = []
   for summary in summaries
+    parent = summary.parent.map { |id| Translate.session_id(id) }.unwrap_or("null")
+    next if not state.parent.empty? and parent != state.parent
     next if not directory_matches(summary, state.directory, state.project)
     next if not search_matches(summary, search) or not archive_matches(summary, state.archived)
 
@@ -450,7 +463,14 @@ def list_permissions(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bon
     ok(snapshot) ->
       return ok(session_not_found(conn, oc_id)) if not in_named_location(conn, snapshot.cwd)
 
-      ok(json(conn, 200, Permission.encode_list(oc_id, snapshot.pending_approvals)))
+      case Bond.param(conn, "requestID")
+        error(_) -> ok(json(conn, 200, Permission.encode_list(oc_id, snapshot.pending_approvals)))
+        ok(id) ->
+          case snapshot.pending_approvals.find { |request| Permission.request_id(request) == id }
+            ok(found) -> ok(json(conn, 200, "{\"data\":#{Permission.encode_request(oc_id, found)}}"))
+            error(_) -> ok(permission_missing(conn, id, "Permission not found"))
+          end
+      end
 
     error(e) -> ok(session_error(conn, oc_id, e))
   end
@@ -997,15 +1017,18 @@ def shell_list(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.Conn
   end
 end
 
+def permission_missing(conn: Bond.Conn, request: String, message: String) -> Bond.Conn
+  head = "{\"_tag\":\"PermissionNotFoundError\",\"requestID\":#{Wire.quoted(request)}"
+  json(conn, 404, "#{head},\"message\":#{Wire.quoted(message)}}")
+end
+
 ## The app's answer to a request: `204`; `404` for a request that does not wait in this session (or no longer).
 def reply_permission(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.Conn]
   oc_id = try Bond.param(conn, "sessionID")
   request = try Bond.param(conn, "requestID")
   case Permission.reply(sessions, Translate.finn_session_id(oc_id), request, text_of_body(conn))
     ok(_) -> ok(Bond.text(conn, 204, ""))
-    error(e) if e.kind == Permission.KIND_PERMISSION_NOT_FOUND ->
-      head = "{\"_tag\":\"PermissionNotFoundError\",\"requestID\":#{Wire.quoted(request)}"
-      ok(json(conn, 404, "#{head},\"message\":#{Wire.quoted(e.message)}}"))
+    error(e) if e.kind == Permission.KIND_PERMISSION_NOT_FOUND -> ok(permission_missing(conn, request, e.message))
 
     error(e) -> ok(write_failure(sessions, conn, oc_id, e))
   end
@@ -1241,6 +1264,75 @@ def list_projects(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.C
   end
 end
 
+def file_missing(conn: Bond.Conn, path: String) -> Bond.Conn
+  json(conn, 404, Wire.encode_file_not_found(path, "File not found: #{path}"))
+end
+
+def machine_list(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.Conn]
+  path = query_text(conn, "path")
+  case Fs.machine_path(sessions, path, true)
+    ok(dir) -> folder_reply(conn, Fs.list(sessions, dir.root, dir.path, true))
+    error(_) -> ok(file_missing(conn, path))
+  end
+end
+
+## Reusable for range requests. The listener owns the grants; restarting it revokes them all.
+def ticket(sessions: Sessions.Sessions, tickets: ATS[String, Ticket], conn: Bond.Conn) -> Result[Bond.Conn]
+  path = query_text(conn, "path")
+  checked = Fs.machine_path(sessions, path, false)
+  return ok(file_missing(conn, path)) if not checked.ok?
+
+  now = Time.now_ms
+  for key in ATS.keys(tickets)
+    case ATS.get(tickets, key)
+      ok(old) if old.expires <= now -> ATS.delete(tickets, key)
+      _ -> nil
+    end
+  end
+
+  token = OpenSSL.Random.hex(32)
+  expires = now + 300_000
+  ATS.put(tickets, token, Ticket(requested: path, real: checked.unwrap!.path, expires: expires))
+  url = "#{MACHINE_READ}?path=#{URI.encode_uri_component(path)}&ticket=#{token}"
+  ok(json(conn, 200, "{\"data\":{\"url\":#{Wire.quoted(url)},\"expires\":#{expires}}}"))
+end
+
+def machine_read(sessions: Sessions.Sessions, tickets: ATS[String, Ticket], conn: Bond.Conn) -> Result[Bond.Conn]
+  path = query_text(conn, "path")
+  case ATS.get(tickets, query_text(conn, "ticket"))
+    ok(grant) if grant.expires > Time.now_ms and grant.requested == path ->
+      case Fs.machine_path(sessions, path, false)
+        ok(file) if file.path == grant.real ->
+          case Bond.send_file(conn, file.path, some(""))
+            ok(sent) -> ok(sandboxed(sent))
+            error(_) -> ok(file_missing(conn, path))
+          end
+
+        _ -> ok(file_missing(conn, path))
+      end
+
+    _ -> ok(unauthorized(conn))
+  end
+end
+
+def sandboxed(conn: Bond.Conn) -> Bond.Conn
+  conn
+    |> Bond.header("content-security-policy", "default-src 'none'; sandbox")
+    |> Bond.header("x-content-type-options", "nosniff")
+    |> Bond.header("cache-control", "private, no-store")
+end
+
+def media(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.Conn]
+  hash = try Bond.param(conn, "hash")
+  case Sessions.media(sessions, hash)
+    ok(image) ->
+      sent = Bond.bytes(conn, 200, try Base64.strict_decode64(image.data))
+      ok(sandboxed(Bond.header(sent, "content-type", image.media_type)))
+
+    error(_) -> ok(file_missing(conn, hash))
+  end
+end
+
 ## `GET /api/fs/list`: the children of `path` (absolute, or from the location; the location by default).
 def list_folder(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.Conn]
   folder_reply(conn, Fs.list(sessions, directory_or_cwd(conn), query_text(conn, "path")))
@@ -1390,6 +1482,8 @@ def guard(password: String, cors: List[String], draining: Optional[Fn[Bool]], co
   end
 
   return Bond.halt(conn, 204, "") if preflight?(conn)
+  # A browser media element has only its ticket. The read handler requires it even with Basic auth.
+  return conn if conn.path == MACHINE_READ and ["GET", "HEAD"].include?(conn.method)
   return unauthorized(conn) if not Auth.authorized?(conn, password)
 
   if Auth.starts_work?(conn) and draining.map { |stopping| stopping.call() }.unwrap_or(false)
