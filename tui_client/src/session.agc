@@ -423,7 +423,8 @@ end
 ## The messages of a turn that another client started. The turn is known already when this client sent its message or
 ## read it in the history, and the messages of a queue are drawn as they are delivered.
 def said_elsewhere(app: State.Model, started: Protocol.TurnStarted) -> State.Model
-  return app if app.yolo.turn == some(started.turn_id) or app.waiting.any? { |w| w.id.some? }
+  known = app.yolo.own.include?(started.turn_id) or app.yolo.turn == some(started.turn_id)
+  return app if known or app.waiting.any? { |w| w.id.some? and w.source.none? }
 
   entries = app.entries
   for message in started.messages

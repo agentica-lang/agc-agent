@@ -355,10 +355,19 @@ def test_a_message_of_another_client_is_drawn_once() -> Result[Void]
   model = model_of(60, 12).with(generation: 1, id: "s1")
   try Test.eq(said.call(step.call(model, 1, started)), shown)
 
+  # The note of a job that a stop left waiting hides nothing.
+  note = Protocol.MessageQueued(turn_id: "t0", text: "done", message_id: some("t0.1"), source: some("job:j1"))
+  try Test.eq(said.call(step.call(step.call(model, 1, Protocol.Event.MessageQueued(note)), 2, started)), shown)
+
   sending = App.update(model.with(prompt: "mine"), enter()).model
   held = step.call(sending, 1, started)
   accepted = ok(Protocol.MessageAccepted(turn_id: "t1"))
   try Test.eq(said.call(App.update(held, App.Msg.Sent(0, State.Outgoing(text: "mine"), accepted)).model), ["mine"])
+
+  # The turn before it ends while the message is on its way.
+  ended = Protocol.TurnFinished(turn_id: "t0", stop_reason: Protocol.StopReason.EndTurn)
+  crossed = step.call(step.call(sending.with(turn: true), 1, Protocol.Event.TurnFinished(ended)), 2, started)
+  try Test.eq(said.call(App.update(crossed, App.Msg.Sent(0, State.Outgoing(text: "mine"), accepted)).model), ["mine"])
 
   session = Protocol.Session(
     id: "s1",
