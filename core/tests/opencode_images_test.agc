@@ -80,6 +80,17 @@ def test_a_prompt_with_images_reaches_the_model_and_reads_back() -> Result[Void]
     user = array_items(field(try JSON.parse(read.text), "data"))[0]
     try Test.eq(text_of(user, "text"), "Compare these.\n[Image: shot.png]\n[Image: image/gif]")
     try Test.assert(not read.text.include?(PNG), "the bytes of an image are in a read")
+    hash = OpenSSL.Digest.sha256_hexdigest(try Base64.strict_decode64(PNG))
+    attachment = array_items(field(user, "files"))[0]
+    try Test.eq(text_of(attachment, "uri"), "media:#{hash}")
+    route = "#{h.compat_url}/api/experimental/media/#{hash}"
+    got = try Exchange.whole("GET", route, "".bytes, [AUTH], HTTP.ClientOptions(timeout_ms: 5000))
+    try Test.eq(got.status, 200)
+    try Test.eq(HTTP.header_values(got.headers, "content-type"), ["image/png"])
+    try Test.eq(Base64.strict_encode64(got.body), PNG)
+    missing = try call(h, "GET", "/api/experimental/media/unknown", "")
+    try Test.eq(missing.status, 404)
+    try Test.eq(text_of(try JSON.parse(missing.text), "_tag"), "FileNotFoundError")
     path = "C:\\\\Users\\\\ana\\\\" + "deep/" * 60 + "shot.png"
     alone = try prompt(h, "", image("image/png", PNG, path), "msg_img00002")
     try Test.eq(alone.status, 200)
@@ -89,6 +100,35 @@ def test_a_prompt_with_images_reaches_the_model_and_reads_back() -> Result[Void]
     try Test.eq(users.map { |m| text_of(m, "text") }, [text_of(user, "text"), "[Image: shot.png]"])
     offered = (try models(h)).select { |model| text_of(model, "id") == MODEL }
     Test.eq(inputs(offered[0]), ["text", "image"])
+  end
+end
+
+# After a restart the media index is empty until the messages are read again: reading them rebuilds it from the
+# digests of their images, and the bytes are then served by hash as before.
+def test_media_serves_after_a_restart_once_the_messages_are_read() -> Result[Void]
+  setup = H.Setup(replies: ["text.sse"], compat_password: "secret", image_models: [MODEL])
+  H.using(setup) do |h|
+    _ = try call(h, "POST", "/api/session", "{\"id\":\"ses_img1\",\"location\":{\"directory\":\"#{h.work}\"}}")
+    sent = try prompt(h, "Compare these.", image("image/png", PNG, "shot.png"))
+    try Test.eq(sent.status, 200)
+    _ = try H.idle(h, "ses_img1")
+    hash = OpenSSL.Digest.sha256_hexdigest(try Base64.strict_decode64(PNG))
+    H.restarted(h, setup, "") do |r|
+      read = try call(r, "GET", "/api/session/ses_img1/message?order=asc", "")
+      try Test.eq(read.status, 200)
+      try Test.assert(read.text.include?("media:#{hash}"), "the read after the restart: #{read.text}")
+      got = try Exchange.whole(
+        "GET",
+        "#{r.compat_url}/api/experimental/media/#{hash}",
+        "".bytes,
+        [AUTH],
+        HTTP.ClientOptions(timeout_ms: 5000),
+      )
+
+      try Test.eq(got.status, 200)
+      try Test.eq(HTTP.header_values(got.headers, "content-type"), ["image/png"])
+      Test.eq(Base64.strict_encode64(got.body), PNG)
+    end
   end
 end
 

@@ -756,6 +756,21 @@ def load(file: Ref, leaf: Optional[Int] = none) -> Result[Saved]
   ok(whole)
 end
 
+## Only user attachments on the current branch, including those before a compaction. Do not replay
+## the whole session or refresh its side files just to serve an image.
+def user_image(file: Ref, digest: String) -> Result[LLM.ImagePart]
+  entries = try read_entries(file)
+  for record in branch(entries, entries.leaf)
+    next if record.kind != "user"
+
+    for image in attached_of(json_of(record))
+      return ok(image.part) if Images.digest(image.part) == some(digest)
+    end
+  end
+
+  error("image not found")
+end
+
 ## The records of the branch the file is on now, in order, as JSON.
 def branch_records(file: Ref) -> Result[List[JSON.Value]]
   entries = try read_entries(file)

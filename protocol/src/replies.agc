@@ -134,6 +134,7 @@ end
 ## seconds), and `title` its first user message ("" before one).
 struct SessionSummary
   id: String
+  parent: Optional[String] = none
   cwd: String
   model: String
   api: String
@@ -337,6 +338,7 @@ end
 ## answers `resync`; a client that already drew part of the turn keeps using the last id it saw.
 struct Session
   id: String
+  parent: Optional[String] = none
   cwd: String
   model: String
   last_event_id: Int
@@ -567,6 +569,7 @@ def encode_session(reply: Session) -> String
   JSON.encode(
     SessionWire(
       id: reply.id,
+      parent: reply.parent,
       cwd: reply.cwd,
       model: reply.model,
       last_event_id: reply.last_event_id,
@@ -609,6 +612,7 @@ def decode_session(text: String) -> Result[Session]
   ok(
     Session(
       id: wire.id,
+      parent: wire.parent,
       cwd: wire.cwd,
       model: wire.model,
       last_event_id: wire.last_event_id,
@@ -705,6 +709,7 @@ end
 
 struct SessionWire
   id: String
+  parent: Optional[String] = none
   cwd: String
   model: String
   last_event_id: Int

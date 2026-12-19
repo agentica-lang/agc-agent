@@ -46,6 +46,7 @@ JOB_FOOTER = "[output offset: "
 
 ## The registry, which owns the sessions.
 struct Sessions
+  media_index: ATS[String, Bool]
   registry: Actor.Ref[Registry, Msg]
   options: Config.Options
   dir: String
@@ -174,7 +175,9 @@ def start(given: Config.Options, store: Optional[Store.Port] = none) -> Sessions
     sweep_stop = some(stop_sweep)
   end
 
+  media_index: ATS[String, Bool] = ATS.new()
   Sessions(
+    media_index: media_index,
     registry: registry,
     options: options,
     dir: folder(options),
@@ -352,6 +355,15 @@ def profiles(sessions: Sessions, id: String) -> Result[Protocol.ProfileList]
   ok(Protocol.ProfileList(profiles: (shown + broken).sort_by { |p| p.name }))
 end
 
+## The innermost session folder that contains an absolute path, without loading or listing session files.
+def containing_folder(sessions: Sessions, path: String, real: String) -> Result[String]
+  roots = (try entries(sessions)).map { |entry| entry.summary.cwd }.uniq
+  root = try roots.sort_by { |dir| -dir.length }.find { |dir| Sandbox.inside?(dir, path) }
+  return error("outside session") if not Sandbox.inside?(try Path.real(root), real)
+
+  ok(root)
+end
+
 ## The folder of the session `id`, from the registry: the session is not loaded for it.
 def folder_of(sessions: Sessions, id: String) -> Result[String]
   found = (try entries(sessions)).select { |entry| entry.summary.id == id }
@@ -387,10 +399,11 @@ def mcp_reconnect(sessions: Sessions, root: String, name: String) -> Result[Prot
   error("no MCP server named #{name}", kind: Protocol.KIND_MCP_NOT_FOUND)
 end
 
-## The sessions, the last changed first, without the child sessions of extensions.
-def list(sessions: Sessions) -> Result[List[Protocol.SessionSummary]]
+## The sessions, the last changed first, by default without child sessions.
+def list(sessions: Sessions, children: Bool = false) -> Result[List[Protocol.SessionSummary]]
   registry = sessions.registry.address
-  read = (try entries(sessions)).select { |entry| entry.header.parent.none? }.map { |entry| cached(entry) }
+  all = try entries(sessions)
+  read = all.select { |entry| children or entry.header.parent.none? }.map { |entry| cached(entry) }
   _ = Actor.cast(registry, Msg.Listed(read), CALL_MS)
   ok(read.map { |found| summary_now(found) }.sort_by { |s| -s.updated_s })
 end
@@ -468,6 +481,14 @@ def always_asks?(tool: String, target: String) -> Bool = Approval.protected?(too
 
 def snapshot(sessions: Sessions, id: String) -> Result[Protocol.Session]
   own = try SessionActor.snapshot(try find(sessions, id))
+  for message in own.history
+    for image in message.images
+      for digest in option_list(image.digest)
+        ATS.put(sessions.media_index, "#{digest}:#{id}", true)
+      end
+    end
+  end
+
   ok(own.with(pending_approvals: own.pending_approvals + children_pending(sessions, id)))
 end
 
@@ -562,7 +583,30 @@ def send(
   options = Config.applied(sessions.options)
   attached = try Images.read(options.image_limits.unwrap_or(Images.Limits()), images)
 
-  SessionActor.send(try find(sessions, id), text, detached, message_id, attached)
+  sent = try SessionActor.send(try find(sessions, id), text, detached, message_id, attached)
+  for image in attached
+    for given in option_list(Images.digest(image.part))
+      ATS.put(sessions.media_index, "#{given}:#{id}", true)
+    end
+  end
+
+  ok(sent)
+end
+
+## Index only the owner, not a second copy of the bytes. Reading a session rebuilds its index after restart.
+def media(sessions: Sessions, digest: String) -> Result[LLM.ImagePart]
+  for entry in try entries(sessions)
+    key = "#{digest}:#{entry.summary.id}"
+    next if ATS.get(sessions.media_index, key) != ok(true)
+
+    case Store.user_image(entry.file, digest)
+      ok(image) -> return ok(image)
+      # The branch was rewritten under the index: evict the stale key so later requests 404 at once.
+      error(_) -> ATS.delete(sessions.media_index, key)
+    end
+  end
+
+  error("image not found")
 end
 
 def update(sessions: Sessions, id: String, change: Protocol.UpdateSession) -> Result[Void]
@@ -2113,6 +2157,7 @@ def summary_of(options: Config.Options, header: Store.Header) -> Protocol.Sessio
   chosen = chosen_of(options, header)
   Protocol.SessionSummary(
     id: header.id,
+    parent: header.parent,
     cwd: header.cwd,
     model: header.model,
     api: chosen.api,

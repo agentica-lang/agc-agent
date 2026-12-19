@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+- The OpenCode app can fetch attached images, list and open session files with a ticket, see subagent sessions under their parent and look up a pending approval by id. A machine file list now hides a name by the deny rules of every session folder that contains it, not only the innermost one's.
+- A session reply now carries its parent session id (`parent`, null for one that has none), and an image in a reply or event carries the SHA-256 of its bytes (`digest`, null when the server does not give one).
+
 - The TUI shows a message that another client sends to its session (the OpenCode app, say) as it arrives: it showed only the answer until the session was opened again.
 - Ask for an image and the OpenCode app shows it: the model writes it as a Markdown image with its path, and the compat listener serves the file (`GET /api/fs/read/PATH`) for PNG, JPEG, GIF and WebP files up to 20 MB, except those that a deny rule of `read_file` hides.
 - Sessions can be archived and restored from the OpenCode app (`PATCH /api/session/ID` with `archived`): an archived session leaves the lists of the app on every device, and those of Finn's own clients and web page, and still opens by its id.

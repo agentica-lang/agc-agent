@@ -74,8 +74,17 @@ def test_text_and_two_images_reach_the_model_in_order_and_survive_a_restart() ->
     try Test.eq(try user_content(h), expected)
     shown = (try H.session(h, id)).history
     infos = [
-      Protocol.ImageInfo(media_type: "image/png", size: 69, name: some("shot.png")),
-      Protocol.ImageInfo(media_type: "image/gif", size: 42),
+      Protocol.ImageInfo(
+        digest: some("b1ff9c8ea3a780bad09b346c423d2d0e46815926879b18e841d928376a946640"),
+        media_type: "image/png",
+        size: 69,
+        name: some("shot.png"),
+      ),
+      Protocol.ImageInfo(
+        digest: some("ef1955ae757c8b966c83248350331bd3a30f658ced11f387f8ebf05ab3368629"),
+        media_type: "image/gif",
+        size: 42,
+      ),
     ]
 
     try Test.eq(shown[0].images, infos)
@@ -195,7 +204,13 @@ def test_a_steered_message_with_an_image_reaches_the_model_and_is_shown() -> Res
     _ = try H.approve(h, id, (try H.approval(sub)).approval_id, Protocol.Decision.Allow)
     sub = try H.until(sub, Protocol.EventKind.TurnFinished)
     H.close(sub)
-    info = Protocol.ImageInfo(media_type: "image/png", size: 69, name: some("shot.png"))
+    info = Protocol.ImageInfo(
+      digest: some("b1ff9c8ea3a780bad09b346c423d2d0e46815926879b18e841d928376a946640"),
+      media_type: "image/png",
+      size: 69,
+      name: some("shot.png"),
+    )
+
     events = sub.seen.map { |s| s.event }
     try Test.eq(events.select { |e| delivered_images(e) == [info] }.size, 1)
     try Test.eq(events.select { |e| queued_images(e) == [info] }.size, 1)

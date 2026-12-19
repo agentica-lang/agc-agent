@@ -239,7 +239,21 @@ end
 
 ## What clients see of an image.
 def info(image: Attached) -> Protocol.ImageInfo
-  Protocol.ImageInfo(media_type: image.part.media_type, size: decoded_size(image.part.data), name: image.name)
+  Protocol.ImageInfo(
+    media_type: image.part.media_type,
+    size: decoded_size(image.part.data),
+    name: image.name,
+    digest: digest(image.part),
+  )
+end
+
+## The SHA-256 of the image bytes, or none when `data` is no strict base64: hashing "" instead would give every
+## undecodable part the digest of the empty image, and the compat layer would point its `media:` refs at it.
+def digest(image: LLM.ImagePart) -> Optional[String]
+  case Base64.strict_decode64(image.data)
+    ok(bytes) -> some(OpenSSL.Digest.sha256_hexdigest(bytes))
+    error(_) -> none
+  end
 end
 
 ## The bytes that `data`, base64, decodes to.

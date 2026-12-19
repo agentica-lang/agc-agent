@@ -5,6 +5,7 @@
 ## One session as the app reads it (`Session.Info`): ids already translated by the caller.
 struct SessionInfo
   id: String
+  parent: Optional[String] = none
   project_id: String
   cost: Float = 0.0
   tokens_input: Int = 0

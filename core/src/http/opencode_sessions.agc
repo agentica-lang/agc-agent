@@ -125,6 +125,7 @@ def session_info(summary: Protocol.SessionSummary, resolved_model: Optional[Stri
   provider = provider_of(summary.provider.unwrap_or(""), summary.api)
   Types.SessionInfo(
     id: session_id(summary.id),
+    parent: summary.parent.map(&session_id),
     project_id: project_id(summary.cwd),
     model_id: resolved_model,
     provider_id: provider_opt(provider),
@@ -148,6 +149,7 @@ def snapshot_info(
   tokens = tokens_of(snapshot)
   Types.SessionInfo(
     id: session_id(snapshot.id),
+    parent: snapshot.parent.map(&session_id),
     project_id: project_id(snapshot.cwd),
     model_id: resolved_model,
     provider_id: provider_opt(provider),
@@ -240,7 +242,8 @@ def encode_group(
 ) -> EncodedMessage
   id = id_of(group, session_key)
   if group.kind == "user"
-    return encode_user(id, Protocol.shown_text(group.items[0].text, group.items[0].images), fallback_ms)
+    user = group.items[0]
+    return encode_user(id, Protocol.shown_text(user.text, user.images), fallback_ms, user.images)
   end
 
   if group.kind == "idle"
@@ -298,8 +301,24 @@ def id_of(group: MessageGroup, session_key: String) -> String
   end
 end
 
-def encode_user(id: String, text: String, created_ms: Int) -> EncodedMessage
+def encode_user(id: String, text: String, created_ms: Int, images: List[Protocol.ImageInfo] = []) -> EncodedMessage
   body = "{\"id\":#{Wire.quoted(id)},\"time\":{\"created\":#{created_ms}}"
+  files: List[String] = []
+  for image in images
+    for digest in option_list(image.digest)
+      ref = "{\"uri\":\"media:#{digest}\",\"mime\":#{Wire.quoted(image.media_type)}"
+      for name in option_list(image.name)
+        ref = "#{ref},\"name\":#{Wire.quoted(name)}"
+      end
+
+      files = files.push("#{ref}}")
+    end
+  end
+
+  if not files.empty?
+    body = "#{body},\"files\":[#{files.join(",")}]"
+  end
+
   EncodedMessage(text: "#{body},\"text\":#{Wire.quoted(text)},\"type\":\"user\"}")
 end
 

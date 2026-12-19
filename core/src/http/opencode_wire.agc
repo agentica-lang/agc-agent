@@ -90,6 +90,7 @@ def encode_session_info(info: Types.SessionInfo) -> String
   time = "#{time}#{opt_int_field("archived", info.archived_ms)}}"
   base = "{\"id\":#{quoted(info.id)},\"projectID\":#{quoted(info.project_id)}"
   base = "#{base}#{opt_string_field("agent", info.agent)}#{model_text}#{opt_string_field("outcome", info.outcome)}"
+  base = "#{base}#{opt_string_field("parentID", info.parent)}"
   rest = ",\"cost\":#{info.cost},\"tokens\":#{tokens},\"time\":#{time}"
   rest = "#{rest}#{opt_string_field("title", info.title)},\"location\":{\"directory\":#{quoted(info.directory)}}}"
   "#{base}#{rest}"

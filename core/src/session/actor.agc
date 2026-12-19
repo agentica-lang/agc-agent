@@ -574,6 +574,7 @@ end
 def session(state: Session.State) -> Protocol.Session
   Protocol.Session(
     id: state.setup.id,
+    parent: state.setup.parent,
     cwd: state.setup.cwd,
     model: state.setup.model,
     last_event_id: state.counter,
