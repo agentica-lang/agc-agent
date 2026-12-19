@@ -103,6 +103,35 @@ def test_a_prompt_with_images_reaches_the_model_and_reads_back() -> Result[Void]
   end
 end
 
+# After a restart the media index is empty until the messages are read again: reading them rebuilds it from the
+# digests of their images, and the bytes are then served by hash as before.
+def test_media_serves_after_a_restart_once_the_messages_are_read() -> Result[Void]
+  setup = H.Setup(replies: ["text.sse"], compat_password: "secret", image_models: [MODEL])
+  H.using(setup) do |h|
+    _ = try call(h, "POST", "/api/session", "{\"id\":\"ses_img1\",\"location\":{\"directory\":\"#{h.work}\"}}")
+    sent = try prompt(h, "Compare these.", image("image/png", PNG, "shot.png"))
+    try Test.eq(sent.status, 200)
+    _ = try H.idle(h, "ses_img1")
+    hash = OpenSSL.Digest.sha256_hexdigest(try Base64.strict_decode64(PNG))
+    H.restarted(h, setup, "") do |r|
+      read = try call(r, "GET", "/api/session/ses_img1/message?order=asc", "")
+      try Test.eq(read.status, 200)
+      try Test.assert(read.text.include?("media:#{hash}"), "the read after the restart: #{read.text}")
+      got = try Exchange.whole(
+        "GET",
+        "#{r.compat_url}/api/experimental/media/#{hash}",
+        "".bytes,
+        [AUTH],
+        HTTP.ClientOptions(timeout_ms: 5000),
+      )
+
+      try Test.eq(got.status, 200)
+      try Test.eq(HTTP.header_values(got.headers, "content-type"), ["image/png"])
+      Test.eq(Base64.strict_encode64(got.body), PNG)
+    end
+  end
+end
+
 # What Finn cannot give the model is a `400` that says why, and nothing of it is stored: a model that takes no images,
 # an image over a limit, a data URL that is no base64, a PDF and a `media:` reference.
 def test_attachments_that_cannot_reach_the_model_are_refused_with_their_reason() -> Result[Void]

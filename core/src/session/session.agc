@@ -585,7 +585,9 @@ def send(
 
   sent = try SessionActor.send(try find(sessions, id), text, detached, message_id, attached)
   for image in attached
-    ATS.put(sessions.media_index, "#{Images.digest(image.part)}:#{id}", true)
+    for given in option_list(Images.digest(image.part))
+      ATS.put(sessions.media_index, "#{given}:#{id}", true)
+    end
   end
 
   ok(sent)
@@ -594,11 +596,13 @@ end
 ## Index only the owner, not a second copy of the bytes. Reading a session rebuilds its index after restart.
 def media(sessions: Sessions, digest: String) -> Result[LLM.ImagePart]
   for entry in try entries(sessions)
-    next if ATS.get(sessions.media_index, "#{digest}:#{entry.summary.id}") != ok(true)
+    key = "#{digest}:#{entry.summary.id}"
+    next if ATS.get(sessions.media_index, key) != ok(true)
 
     case Store.user_image(entry.file, digest)
       ok(image) -> return ok(image)
-      error(_) -> nil
+      # The branch was rewritten under the index: evict the stale key so later requests 404 at once.
+      error(_) -> ATS.delete(sessions.media_index, key)
     end
   end
 

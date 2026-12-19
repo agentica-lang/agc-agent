@@ -365,6 +365,7 @@ def start_compat(
           some(sessions),
           some(-> { flag?(control, "draining") }),
           hub,
+          options.compat_ticket_ms,
         ),
         options.compat_host,
         options.compat_port,

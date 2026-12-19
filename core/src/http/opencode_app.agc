@@ -61,6 +61,7 @@ def app(
   sessions: Optional[Sessions.Sessions] = none,
   draining: Optional[Fn[Bool]] = none,
   hub: Optional[Hub.Hub] = none,
+  ticket_ms: Int = 300_000,
 ) -> Bond.App
   built = Bond.app()
   built = built |> Bond.before(->(conn) { ok(guard(password, cors, draining, conn)) })
@@ -72,7 +73,9 @@ def app(
       claims: ATS[String, String] = ATS.new()
       incarnations: ATS[String, Int] = ATS.new()
       tickets: ATS[String, Ticket] = ATS.new()
-      built = built |> Bond.post("/api/experimental/machine/file/ticket", ->(conn) { ticket(real, tickets, conn) })
+      built = built
+        |> Bond.post("/api/experimental/machine/file/ticket", ->(conn) { ticket(real, tickets, ticket_ms, conn) })
+
       built = built |> Bond.get(MACHINE_READ, ->(conn) { machine_read(real, tickets, conn) })
       built = with_writes(with_reads(built, real, hub), real, claims, incarnations)
     none -> nil
@@ -1277,7 +1280,12 @@ def machine_list(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.Co
 end
 
 ## Reusable for range requests. The listener owns the grants; restarting it revokes them all.
-def ticket(sessions: Sessions.Sessions, tickets: ATS[String, Ticket], conn: Bond.Conn) -> Result[Bond.Conn]
+def ticket(
+  sessions: Sessions.Sessions,
+  tickets: ATS[String, Ticket],
+  ticket_ms: Int,
+  conn: Bond.Conn,
+) -> Result[Bond.Conn]
   path = query_text(conn, "path")
   checked = Fs.machine_path(sessions, path, false)
   return ok(file_missing(conn, path)) if not checked.ok?
@@ -1291,7 +1299,7 @@ def ticket(sessions: Sessions.Sessions, tickets: ATS[String, Ticket], conn: Bond
   end
 
   token = OpenSSL.Random.hex(32)
-  expires = now + 300_000
+  expires = now + ticket_ms
   ATS.put(tickets, token, Ticket(requested: path, real: checked.unwrap!.path, expires: expires))
   url = "#{MACHINE_READ}?path=#{URI.encode_uri_component(path)}&ticket=#{token}"
   ok(json(conn, 200, "{\"data\":{\"url\":#{Wire.quoted(url)},\"expires\":#{expires}}}"))
@@ -1303,9 +1311,18 @@ def machine_read(sessions: Sessions.Sessions, tickets: ATS[String, Ticket], conn
     ok(grant) if grant.expires > Time.now_ms and grant.requested == path ->
       case Fs.machine_path(sessions, path, false)
         ok(file) if file.path == grant.real ->
-          case Bond.send_file(conn, file.path, some(""))
-            ok(sent) -> ok(sandboxed(sent))
-            error(_) -> ok(file_missing(conn, path))
+          # Bond sends by pathname only (there is no fd-based send), so re-run the check immediately before
+          # `send_file` opens the path again: a swap to an escaping link in between is then refused. The race
+          # between this recheck and that open remains; it needs write access inside a session folder in the
+          # same instant, and is accepted under the single-password model of this listener.
+          case Fs.machine_path(sessions, path, false)
+            ok(again) if again.path == grant.real ->
+              case Bond.send_file(conn, again.path, some(""))
+                ok(sent) -> ok(sandboxed(sent))
+                error(_) -> ok(file_missing(conn, path))
+              end
+
+            _ -> ok(file_missing(conn, path))
           end
 
         _ -> ok(file_missing(conn, path))

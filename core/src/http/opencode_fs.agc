@@ -69,11 +69,19 @@ def list(sessions: Sessions.Sessions, location: String, requested: String, machi
 
     child = joined(directory, name)
     real_child = joined(real_directory, name)
+    # A machine listing names absolute paths, so a child is hidden by the deny rules of every session folder that
+    # contains it (`denied?`, as `machine_path` judges it), not only by `location`'s: a broader folder's rules
+    # would otherwise leak the names of files the ticketed read refuses.
+    shown = visible?(hidden, child, real_child)
+    if machine and shown
+      shown = not Sessions.denied?(sessions, location, child, real_child).unwrap_or(true)
+    end
+
     case File.lstat(child, STEP_MS)
-      ok(info) if info.kind == "directory" and visible?(hidden, child, real_child) ->
+      ok(info) if info.kind == "directory" and shown ->
         entries = entries.push(Entry(path: "#{relative(location, child)}/", directory: true))
 
-      ok(info) if info.kind == "file" and visible?(hidden, child, real_child) ->
+      ok(info) if info.kind == "file" and shown ->
         entries = entries.push(Entry(path: relative(location, child), directory: false))
 
       _ -> nil

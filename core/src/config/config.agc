@@ -125,6 +125,8 @@ struct Options
   compat_heartbeat_ms: Int = 15_000
   compat_queue: Int = 4096
   compat_streams_max: Int = 64
+  ## How long a machine-file ticket of the compat listener lives; a test sets it to 0 to hold an expired one.
+  compat_ticket_ms: Int = 300_000
   keep_events: Int = 1000
   approval_timeout_ms: Int = 90000
   ## How long a stop of the server waits for the running turns before it cancels them.

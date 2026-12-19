@@ -764,7 +764,7 @@ def user_image(file: Ref, digest: String) -> Result[LLM.ImagePart]
     next if record.kind != "user"
 
     for image in attached_of(json_of(record))
-      return ok(image.part) if Images.digest(image.part) == digest
+      return ok(image.part) if Images.digest(image.part) == some(digest)
     end
   end
 

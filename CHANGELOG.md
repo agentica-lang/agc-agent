@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-- The OpenCode app can fetch attached images, list and open session files with a ticket, see subagent sessions under their parent and look up a pending approval by id.
+- The OpenCode app can fetch attached images, list and open session files with a ticket, see subagent sessions under their parent and look up a pending approval by id. A machine file list now hides a name by the deny rules of every session folder that contains it, not only the innermost one's.
 - A session reply now carries its parent session id (`parent`, null for one that has none), and an image in a reply or event carries the SHA-256 of its bytes (`digest`, null when the server does not give one).
 
 - The TUI shows a message that another client sends to its session (the OpenCode app, say) as it arrives: it showed only the answer until the session was opened again.
