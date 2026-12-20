@@ -31,6 +31,10 @@ def fake_jobs() -> Spec.Jobs
     wait: ->(_session, _id, _ms) { error("unused") },
     kill: ->(_session, _id) { error("unused") },
     forget: ->(_session) { ok() },
+    close: ->(_sessions) {
+    },
+    reopen: ->(_sessions) {
+    },
     stop_all: -> {
     },
   )
@@ -71,9 +75,9 @@ def test_session_jobs_walks_descendants_and_skips_a_failing_child() -> Result[Vo
   Test.eq(failed.ok?, false)
 end
 
-# A child still works while its parent is deleted: the job that it starts after the jobs of the family were forgotten,
-# here as the file of the parent goes, ends with the child.
-def test_a_job_that_a_child_starts_during_the_delete_ends_with_it() -> Result[Void]
+# A child still works while its parent is deleted: once the jobs of the family were forgotten, here as the file of the
+# parent goes, it starts no other.
+def test_a_child_starts_no_job_while_its_parent_is_deleted() -> Result[Void]
   tmp = System.env("TMPDIR").unwrap_or("/tmp")
   base = "#{tmp}/agc-session-jobs-#{Random.int(0, 999999999)}"
   try Dir.mkdir_private(base)
@@ -114,21 +118,14 @@ def test_a_job_that_a_child_starts_during_the_delete_ends_with_it() -> Result[Vo
   parent = Store.Header(id: "p1", cwd: "/", model: "m", created_ms: 0)
   _ = try Store.create(port, dir, parent)
   _ = try Store.create(port, dir, parent.with(id: "c1", parent: some("p1"), retained: true))
-  tasks = Task.pending_count()
   sessions = Sessions.start(options, some(port))
   jobs = sessions.options.jobs.unwrap!
   _ = boards.send(jobs, 0)
   try Sessions.delete(sessions, "p1")
-  try Test.assert((try started.recv(0)).ok?, "the job did not start")
+  refused = try started.recv(0)
   left = (try jobs.list.call("c1")).total
   Sessions.stop(sessions)
-  # The watcher of the killed job ends a beat later, with nothing that tells it: nothing comes on `started` any more.
-  for _try in 1..500
-    break if Task.pending_count() <= tasks
-
-    _ = started.recv(10)
-  end
-
   _ = Path.remove(base)
+  try Test.assert(not refused.ok?, "the job started: #{refused.inspect}")
   Test.eq(left, 0)
 end

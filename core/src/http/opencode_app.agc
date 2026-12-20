@@ -946,17 +946,20 @@ def job_list(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.Conn]
   named = directory_of(conn)
   if not session_text.empty?
     target = some(Translate.finn_session_id(session_text))
-    # A location that is not the session's folder does not see it, as on the other session reads.
-    case Sessions.folder_of(sessions, Translate.finn_session_id(session_text))
-      ok(folder) -> return ok(session_not_found(conn, session_text)) if not named.empty? and folder != named
+    # A location that the session is not in does not see it, as on the other session reads.
+    case Sessions.summaries_by_id(sessions)
+      ok(index) ->
+        if not session_in?(index, Translate.finn_session_id(session_text), named)
+          return ok(session_not_found(conn, session_text))
+        end
 
       error(e) -> return ok(session_error(conn, session_text, e))
     end
   end
 
-  case Sessions.session_jobs(sessions, target, descendants_text == "true")
+  case jobs_listed(sessions, conn, target, descendants_text == "true")
     ok(entries) ->
-      shown = entries.select { |entry| job_shown?(entry, kind, status) and (named.empty? or entry.folder == named) }
+      shown = entries.select { |entry| job_shown?(entry, kind, status) }
       items = shown.map { |entry| Wire.encode_job(Translate.job_info(entry)) }
       ok(json(conn, 200, "{\"data\":[#{items.join(",")}]}"))
 
@@ -978,10 +981,9 @@ end
 ## The shell commands still running in the location (everywhere when none is named), from the running
 ## background jobs of the sessions in it.
 def shell_list(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.Conn]
-  named = directory_of(conn)
-  case Sessions.session_jobs(sessions, none, false)
+  case jobs_listed(sessions, conn, none, false)
     ok(entries) ->
-      items = entries.select { |entry| entry.state == "running" and (named.empty? or entry.folder == named) }
+      items = entries.select { |entry| entry.state == "running" }
         .map { |entry| Wire.encode_shell(Translate.shell_info(entry)) }
 
       ok(json(conn, 200, Wire.encode_location_response(directory_or_cwd(conn), "[#{items.join(",")}]")))
@@ -1024,20 +1026,41 @@ def job_named(sessions: Sessions.Sessions, id: String) -> Result[Optional[Sessio
   ok(none)
 end
 
-## `job_named` within the location that the request names, the folder of the session or of its root.
+## `job_named` within the location that the request names.
 def shell_named(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Optional[Sessions.JobEntry]]
-  named = directory_of(conn)
   found = try job_named(sessions, try Bond.param(conn, "id"))
-  return ok(found) if named.empty?
-
-  for job in option_list(found)
-    index = try Sessions.summaries_by_id(sessions)
-    for summary in option_list(index.get(job.session))
-      return ok(found) if directory_matches(summary, index, named, "")
-    end
+  for job in try in_location(sessions, conn, option_list(found))
+    return ok(some(job))
   end
 
   ok(none)
+end
+
+## The jobs of the sessions in the location that the request names, by their folder or the one of their root session;
+## all of them when it names none.
+def in_location(
+  sessions: Sessions.Sessions,
+  conn: Bond.Conn,
+  jobs: List[Sessions.JobEntry],
+) -> Result[List[Sessions.JobEntry]]
+  named = directory_of(conn)
+  return ok(jobs) if named.empty? or jobs.empty?
+
+  index = try Sessions.summaries_by_id(sessions)
+  ok(jobs.select { |job| session_in?(index, job.session, named) })
+end
+
+def session_in?(index: Map[String, Protocol.SessionSummary], id: String, directory: String) -> Bool
+  option_list(index.get(id)).any? { |summary| directory_matches(summary, index, directory, "") }
+end
+
+def jobs_listed(
+  sessions: Sessions.Sessions,
+  conn: Bond.Conn,
+  target: Optional[String],
+  descendants: Bool,
+) -> Result[List[Sessions.JobEntry]]
+  in_location(sessions, conn, try Sessions.session_jobs(sessions, target, descendants))
 end
 
 def shell_gone?(e: Error) -> Bool = [Protocol.KIND_SESSION_NOT_FOUND, Protocol.KIND_JOB_NOT_FOUND].include?(e.kind)

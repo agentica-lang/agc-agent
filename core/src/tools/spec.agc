@@ -129,6 +129,9 @@ struct Jobs
   wait: Fn[String, String, Int, Result[String]]
   kill: Fn[String, String, Result[String]]
   forget: Fn[String, Result[Void]]
+  ## Refuses new jobs of these sessions while they are deleted, and takes them again after it.
+  close: Fn[List[String], Void]
+  reopen: Fn[List[String], Void]
   stop_all: Fn[Void]
 end
 

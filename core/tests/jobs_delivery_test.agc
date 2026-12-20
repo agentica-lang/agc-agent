@@ -127,7 +127,7 @@ def test_a_job_note_never_wakes_a_session_made_again_under_the_same_id() -> Resu
     try Test.eq((try H.call(h, "DELETE", Protocol.session_path("again-1"), "", H.auth(h))).status, 200)
     made = try H.post(h, Protocol.SESSIONS_PATH, body)
     try Test.assert(made.status < 300, made.text)
-    try Test.eq(kind_of(wake.call("again-1", "old note", "job:job-1")), Protocol.KIND_SESSION_NOT_FOUND)
+    try Test.eq(kind_of(wake.call("again-1", "old note", "job:job-1")), Protocol.KIND_JOB_NOT_FOUND)
     Test.eq((try H.session(h, "again-1")).history.size, 0)
   end
 end

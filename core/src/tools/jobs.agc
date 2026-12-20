@@ -100,6 +100,8 @@ def handle(ref: Ref, dir: String) -> Spec.Jobs
     wait: ->(session: String, id: String, ms: Int) { checked_wait(ref, dir, session, id, ms) },
     kill: ->(session: String, id: String) { checked_kill(ref, session, id) },
     forget: ->(session: String) { checked_forget(ref, session) },
+    close: ->(sessions: List[String]) { _ = Actor.cast(ref.address, Msg.Close(sessions), CALL_MS) },
+    reopen: ->(sessions: List[String]) { _ = Actor.cast(ref.address, Msg.Reopen(sessions), CALL_MS) },
     stop_all: -> { stop(ref) },
   )
 end
@@ -259,6 +261,8 @@ struct Board
   grace_ms: Int = GRACE_MS
   ## Told a session and a job id once that job's record is on disk as notified (see `start`).
   told: Optional[Fn[String, String, Void]] = none
+  ## The sessions that are being deleted, which start no job.
+  closed: List[String] = []
   ## Told a job that started or ended, with its session and folder (see `start`).
   changed: Optional[Fn[String, String, Spec.JobInfo, Void]] = none
 end
@@ -281,6 +285,8 @@ enum Msg
   RetryStopped
   Attach(Fn[String, String, String, Result[Void]])
   Forget(String, Actor.Reply[Result[Void]])
+  Close(List[String])
+  Reopen(List[String])
 end
 
 def handled(board: Board, msg: Msg) -> Actor.Step[Board]
@@ -323,6 +329,8 @@ def handled(board: Board, msg: Msg) -> Actor.Step[Board]
       _ = Task.spawn(&replay, Replay(at: inbox.address, dir: board.dir, records: board.awaiting, notifier: notifier))
       Actor.continue(board)
     Msg.Forget(session, reply) -> Actor.continue(forgotten(board, session, reply))
+    Msg.Close(sessions) -> Actor.continue(board.with(closed: board.closed + sessions))
+    Msg.Reopen(sessions) -> Actor.continue(board.with(closed: board.closed.select { |id| not sessions.include?(id) }))
   end
 end
 
@@ -343,6 +351,11 @@ def started(board: Board, s: Spec.JobStart, reply: Actor.Reply[Result[String]]) 
     error(e) ->
       Actor.reply(reply, error(e.message, kind: e.kind))
       return board
+  end
+
+  if board.closed.include?(s.session)
+    Actor.reply(reply, error("cannot start the background job: the session is being deleted"))
+    return board
   end
 
   number = board.counters.get(s.session).unwrap_or(0) + 1

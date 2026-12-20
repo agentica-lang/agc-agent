@@ -194,6 +194,15 @@ def test_an_extension_wake_past_the_grace_starts_a_turn() -> Result[Void]
     try Test.assert(not accepted.turn_id.empty?, "the extension's wake parked")
     try Test.assert((try H.next_request(h)).body.include?("A note."), "the wake's turn did not read it")
     _ = try H.idle(h, parent)
+    # The note of a job wakes its session only while the record of the job is there.
+    jobs_dir = "#{H.sessions(h)}/jobs/#{parent}"
+    try Dir.mkdir(jobs_dir)
+    meta = (
+      "{\"id\": \"job-1\", \"command\": \"true\", \"state\": \"exited\", \"status\": \"exit 0\", " +
+      "\"started_ms\": 1000, \"ended_ms\": 2000}"
+    )
+
+    try File.write_text("#{jobs_dir}/job-1.json", meta)
     noted = try (try host.wake.to_result("no wake")).call(parent, "Job done.", "job:job-1")
     try Test.assert(not noted.turn_id.empty?, "the job's note parked")
     try Test.assert((try H.next_request(h)).body.include?("Job done."), "the note's turn did not read it")

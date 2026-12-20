@@ -733,7 +733,8 @@ def option_list[T](value: Optional[T]) -> List[T]
 end
 
 # A retained child's background job is a descendant job of its parent: without `descendants` the parent's list
-# is empty, with it the child's job appears (still a shell job, owned by the child session).
+# is empty, with it the child's job appears (still a shell job, owned by the child session). The child works in another
+# folder: the location of the parent lists its job and its shell too.
 def test_the_jobs_of_a_child_appear_only_as_descendants() -> Result[Void]
   calls: Channel[Core.Call] = Channel.new(4)
   replies = ["spawn.sse", "text.sse", "bg_bash.sse", "text.sse", "text.sse"]
@@ -745,7 +746,8 @@ def test_the_jobs_of_a_child_appear_only_as_descendants() -> Result[Void]
     sub = try H.until(sub, Protocol.EventKind.TurnFinished)
     H.close(sub)
     host = try host_of(calls)
-    child = try host.create.call(Core.NewChild(retain: some(true)))
+    try Dir.mkdir("#{h.work}/sub")
+    child = try host.create.call(Core.NewChild(retain: some(true), cwd: some("#{h.work}/sub")))
     _ = try host.send.call(child, "Run it in the background.")
     csub = try H.subscribe(h, child)
     csub = try H.until(csub, Protocol.EventKind.TurnFinished)
@@ -759,8 +761,12 @@ def test_the_jobs_of_a_child_appear_only_as_descendants() -> Result[Void]
     try Test.eq(descendants.size, 1)
     try Test.eq(text_of(descendants[0], "status"), "running")
     try Test.eq(text_of(descendants[0], "sessionID"), oc_session(child))
+    for path in ["/api/experimental/job", "/api/shell"]
+      listed = items_of(try data_of(try get(h, located(h, path))))
+      try Test.eq(listed.map { |item| text_of(item, "id") }, [text_of(descendants[0], "shellID")])
+    end
 
-    try File.write_text("#{h.work}/go", "")
+    try File.write_text("#{h.work}/sub/go", "")
     csub = try H.until(csub, Protocol.EventKind.TurnFinished)
     H.close(csub)
     ok()

@@ -43,6 +43,8 @@ KIND_UNKNOWN_API = "core.unknown_api"
 MAX_WAITING = 64
 ## The first line the offset footer of a `job` reply starts with (see `without_footer`).
 JOB_FOOTER = "[output offset: "
+## The start of the source of a wake with the note of a job, before its id.
+JOB_SOURCE = "job:"
 ## How long a stop of a job waits for its process group to end.
 KILL_WAIT_MS = 3000
 
@@ -160,9 +162,8 @@ def start(given: Config.Options, store: Optional[Store.Port] = none) -> Sessions
   registry = Actor.start(Actor.Behaviour(init: init, handle: &handle, terminate: some(&terminate)))
   # The jobs' startup replay tells the sessions that ended a job unnotified, through this registry.
   Jobs.attach(jobs_ref) do |session, id, text|
-    started = (try jobs.info.call(session, id)).started_ms
-    address = try find_same(registry.address, session) do |created| created <= started end
-    woke = SessionActor.wake(address, text, "job:#{id}")
+    address = try find_owner(registry.address, some(jobs), session, id)
+    woke = SessionActor.wake(address, text, "#{JOB_SOURCE}#{id}")
     case woke
       ok(_) -> ok()
       error(e) -> error(e.message, kind: e.kind)
@@ -1231,8 +1232,7 @@ end
 struct Reach
   at: Address[Msg]
   session: String
-  ## When the session was made: it tells the session from a later one under the same id.
-  created_ms: Int
+  jobs: Optional[Spec.Jobs]
   ## The session that started this one; none for a session of its own. A child wakes it with its answers.
   parent: Optional[String] = none
 end
@@ -1539,7 +1539,22 @@ def handle(registry: Registry, msg: Msg) -> Actor.Step[Registry]
   end
 end
 
+# A child can work until it is stopped, so the family starts no job from the first one forgotten on.
 def delete_entry(registry: Registry, target: Entry, reply: Actor.Reply[Result[Void]]) -> Actor.Step[Registry]
+  family = family_of(registry, target).map { |entry| entry.summary.id }
+  for jobs in option_list(registry.options.jobs)
+    jobs.close.call(family)
+  end
+
+  step = delete_closed(registry, target, reply)
+  for jobs in option_list(registry.options.jobs)
+    jobs.reopen.call(family)
+  end
+
+  step
+end
+
+def delete_closed(registry: Registry, target: Entry, reply: Actor.Reply[Result[Void]]) -> Actor.Step[Registry]
   case ended(target)
     ok(entry) ->
       # The jobs of the session and its children go first: if they cannot be removed the delete fails, the
@@ -1551,11 +1566,6 @@ def delete_entry(registry: Registry, target: Entry, reply: Actor.Reply[Result[Vo
           sessions = registry.sessions.map { |e| replaced(e, entry) }
           if removed.ok?
             sessions = without_session(registry.with(sessions: sessions), entry, "deleted")
-            # A child worked until now, so it can have started a job after the first pass.
-            case forget_jobs(registry, family_of(registry, entry))
-              ok(_) -> nil
-              error(e) -> Logger.warning("jobs of the deleted session #{entry.summary.id} are left: #{e.message}")
-            end
           end
 
           Actor.reply(reply, removed)
@@ -2561,14 +2571,18 @@ def find_at(at: Address[Msg], id: String) -> Result[Address[SessionActor.Msg]]
   resolve_found(found, id)
 end
 
-## `find_at`, refused when `same` does not take the time at which the session was made. The time is read after the
-## address: a session is only ever replaced by a later one, so the address is not of one later than the time read.
-def find_same(at: Address[Msg], id: String, same: Fn[Int, Bool]) -> Result[Address[SessionActor.Msg]]
+## The address of the session that started `job`, for its note. The record of the job is read after the address: a delete
+## forgets the jobs first, so a record that is still there says that no later session took the id.
+def find_owner(
+  at: Address[Msg],
+  jobs: Optional[Spec.Jobs],
+  id: String,
+  job: String,
+) -> Result[Address[SessionActor.Msg]]
+  port = try jobs.to_result("background jobs unavailable")
   address = try find_at(at, id)
-  all: List[Entry] = try Actor.call(at, CALL_MS) do |reply| Msg.List(reply) end
-  return ok(address) if all.any? { |entry| entry.summary.id == id and same.call(entry.header.created_ms) }
-
-  error("no session #{id}", kind: Protocol.KIND_SESSION_NOT_FOUND)
+  _ = try port.info.call(id, job)
+  ok(address)
 end
 
 ## The address `found` resolved to: ready at once, or the channel that gets it once its load ends.
@@ -2649,7 +2663,7 @@ end
 
 # The handle of the session of `header` on itself and its children (`Core.Host`), through the registry at `at`.
 def host_of(at: Address[Msg], options: Config.Options, header: Store.Header) -> Extensions.Host
-  reach = Reach(at: at, session: header.id, created_ms: header.created_ms, parent: header.parent)
+  reach = Reach(at: at, session: header.id, jobs: options.jobs, parent: header.parent)
   Extensions.Host(
     create: ->(child: Extensions.NewChild) { child_created(at, options, header, child) },
     send: ->(id: String, text: String) { host_send(reach, id, text) },
@@ -2677,8 +2691,12 @@ end
 # are refused, as `host_send` refuses them.
 def host_wake(reach: Reach, id: String, text: String, source: String) -> Result[Protocol.MessageAccepted]
   if id == reach.session
-    address = try find_same(reach.at, id) do |created| created == reach.created_ms end
-    return SessionActor.wake(address, text, source)
+    if source.start_with?(JOB_SOURCE)
+      job = source.slice(JOB_SOURCE.length, source.length - JOB_SOURCE.length)
+      return SessionActor.wake(try find_owner(reach.at, reach.jobs, id, job), text, source)
+    end
+
+    return SessionActor.wake(try find_at(reach.at, id), text, source)
   end
 
   for parent in option_list(reach.parent)
