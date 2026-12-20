@@ -363,10 +363,9 @@ def archive_matches(summary: Protocol.SessionSummary, archived: String) -> Bool
 end
 
 def active_sessions(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.Conn]
-  case Sessions.running_ids(sessions)
+  case running_in_location(sessions, conn)
     ok(ids) ->
-      kept = running_in_location(sessions, conn, ids)
-      entries = kept.map { |id| "#{Wire.quoted(Translate.session_id(id))}:{\"type\":\"running\"}" }
+      entries = ids.map { |id| "#{Wire.quoted(Translate.session_id(id))}:{\"type\":\"running\"}" }
       ok(json(conn, 200, "{\"data\":{#{entries.join(",")}}}"))
 
     error(_) -> ok(unknown_error(conn))
@@ -374,11 +373,12 @@ def active_sessions(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond
 end
 
 ## The running ids in the location a read names; an unscoped read is global, as the phase 0 captures are.
-def running_in_location(sessions: Sessions.Sessions, conn: Bond.Conn, ids: List[String]) -> List[String]
+def running_in_location(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[List[String]]
+  ids = try Sessions.running_ids(sessions)
   named = directory_of(conn)
-  return ids if ids.empty? or named.empty?
+  return ok(ids) if ids.empty? or named.empty?
 
-  index = Sessions.summaries_by_id(sessions)
+  index = try Sessions.summaries_by_id(sessions)
   kept: List[String] = []
   for id in ids
     for summary in option_list(index.get(id))
@@ -388,7 +388,7 @@ def running_in_location(sessions: Sessions.Sessions, conn: Bond.Conn, ids: List[
     end
   end
 
-  kept
+  ok(kept)
 end
 
 ## Whether a session of `directory` is in the location a read names; unscoped reads are global.
@@ -418,12 +418,16 @@ def with_named_session(
 ) -> Result[Bond.Conn]
   case Sessions.snapshot(sessions, Translate.finn_session_id(oc_id))
     ok(snapshot) ->
-      project = project_folder(sessions, snapshot)
-      if not in_named_location(conn, snapshot.cwd) and not in_named_location(conn, project)
-        return ok(session_not_found(conn, oc_id))
-      end
+      case project_folder(sessions, snapshot)
+        ok(project) ->
+          if not in_named_location(conn, snapshot.cwd) and not in_named_location(conn, project)
+            return ok(session_not_found(conn, oc_id))
+          end
 
-      act.call(oc_id, snapshot, project)
+          act.call(oc_id, snapshot, project)
+
+        error(e) -> ok(session_error(conn, oc_id, e))
+      end
 
     error(e) -> ok(session_error(conn, oc_id, e))
   end
@@ -435,10 +439,10 @@ def get_session(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.Con
   end
 end
 
-def project_folder(sessions: Sessions.Sessions, snapshot: Protocol.Session) -> String
-  return snapshot.cwd if snapshot.parent.none?
+def project_folder(sessions: Sessions.Sessions, snapshot: Protocol.Session) -> Result[String]
+  return ok(snapshot.cwd) if snapshot.parent.none?
 
-  Sessions.root_folder(Sessions.summaries_by_id(sessions), snapshot.parent, snapshot.cwd)
+  ok(Sessions.root_folder(try Sessions.summaries_by_id(sessions), snapshot.parent, snapshot.cwd))
 end
 
 def session_data(sessions: Sessions.Sessions, snapshot: Protocol.Session, project: String) -> String
@@ -1371,7 +1375,12 @@ def create_session(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.
   case Writes.create(sessions, text, server_folder())
     ok(created) ->
       case Sessions.snapshot(sessions, created.id)
-        ok(snapshot) -> ok(json(conn, 200, session_data(sessions, snapshot, project_folder(sessions, snapshot))))
+        ok(snapshot) ->
+          case project_folder(sessions, snapshot)
+            ok(project) -> ok(json(conn, 200, session_data(sessions, snapshot, project)))
+            error(e) -> ok(write_failure(sessions, conn, Translate.session_id(created.id), e))
+          end
+
         error(e) -> ok(write_failure(sessions, conn, Translate.session_id(created.id), e))
       end
 

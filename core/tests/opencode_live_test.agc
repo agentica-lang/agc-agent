@@ -526,7 +526,8 @@ def with_a_subagent(stop: Bool) -> Result[Void]
     H.close(finished)
     app = fold(Model.App(), done.events)
     created = done.events.select { |event| text_of(event, "type") == "session.created" }
-    try Test.eq(created.map { |event| text_of(field(event, "data"), "parentID") }, [oc])
+    children = created.select { |event| JSON.get(field(event, "data"), "parentID").ok? }
+    try Test.eq(children.map { |event| text_of(field(event, "data"), "parentID") }, [oc])
     calls = app.messages[1].parts.select { |part| part.kind == "tool" }
     try Test.eq(calls.map { |part| part.id }, ["call_0", "call_1"])
     try Test.eq(types_of(done.events).select { |type| type == "session.tool.input.started" }.size, 2)

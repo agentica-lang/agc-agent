@@ -373,9 +373,9 @@ def by_id(summaries: List[Protocol.SessionSummary]) -> Map[String, Protocol.Sess
   index
 end
 
-def summaries_by_id(sessions: Sessions) -> Map[String, Protocol.SessionSummary]
-  all: List[Entry] = entries(sessions).unwrap_or([])
-  by_id(all.map { |item| item.summary })
+def summaries_by_id(sessions: Sessions) -> Result[Map[String, Protocol.SessionSummary]]
+  all = try entries(sessions)
+  ok(by_id(all.map { |item| item.summary }))
 end
 
 def root_folder(index: Map[String, Protocol.SessionSummary], parent: Optional[String], cwd: String) -> String
