@@ -162,7 +162,7 @@ def fresh_project(work: String, repository: String) -> Result[String]
     "#{project}/agentica.toml",
     <<~TOML,
     name = "fresh"
-    agentica = "0.45.2"
+    agentica = "0.46.1"
 
     [dependencies]
     bash = { git = "#{REPOSITORY}", subdir = "bash", tag = "#{TAG}" }
