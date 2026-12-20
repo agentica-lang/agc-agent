@@ -29,6 +29,8 @@ CHALLENGE = "Basic realm=\"Secure Area\""
 UNAUTHORIZED_MESSAGE = "Authentication required"
 ## How long a read of a running turn waits for the frames of its view to reach the sockets (see `Hub.flushed`).
 FLUSH_MS = 50
+## The bytes of a page of shell output when the request names no limit.
+SHELL_PAGE = 65_536
 JOB_KINDS = ["shell", "subagent", "image", "video", "codemode"]
 JOB_STATUSES = ["running", "completed", "error", "cancelled"]
 MESSAGE_TYPES = [
@@ -184,6 +186,8 @@ def with_reads(app: Bond.App, sessions: Sessions.Sessions, hub: Optional[Hub.Hub
     |> Bond.get("/api/experimental/push", ->(conn) { push_info(conn) })
     |> Bond.get("/api/experimental/job", ->(conn) { job_list(sessions, conn) })
     |> Bond.get("/api/shell", ->(conn) { shell_list(sessions, conn) })
+    |> Bond.get("/api/shell/:id", ->(conn) { get_shell(sessions, conn) })
+    |> Bond.get("/api/shell/:id/output", ->(conn) { shell_output(sessions, conn) })
 end
 
 ## The writes of a chat: create, prompt, interrupt, compact, rename, delete, the agent and model switches, and the
@@ -208,6 +212,8 @@ def with_writes(
     |> Bond.post("#{one}/view", ->(conn) { settle_session(sessions, conn) })
     |> Bond.post("#{one}/background", ->(conn) { settle_session(sessions, conn) })
     |> Bond.delete("#{one}/inbox/:inboxID", ->(conn) { settle_session(sessions, conn) })
+    |> Bond.delete("/api/shell/:id", ->(conn) { remove_shell(sessions, conn) })
+    |> Bond.post("/api/experimental/job/:id/cancel", ->(conn) { cancel_job(sessions, conn) })
     |> Bond.post("/api/rpc/:rpcID/:method", ->(conn) { rpc_call(conn) })
 end
 
@@ -951,7 +957,7 @@ def job_list(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.Conn]
   case Sessions.session_jobs(sessions, target, descendants_text == "true")
     ok(entries) ->
       shown = entries.select { |entry| job_shown?(entry, kind, status) and (named.empty? or entry.folder == named) }
-      items = shown.map { |entry| Wire.encode_job(job_of(entry)) }
+      items = shown.map { |entry| Wire.encode_job(Translate.job_info(entry)) }
       ok(json(conn, 200, "{\"data\":[#{items.join(",")}]}"))
 
     error(e) ->
@@ -969,47 +975,131 @@ def job_shown?(entry: Sessions.JobEntry, kind: String, status: String) -> Bool
   status.empty? or Translate.job_status(entry.state, entry.status) == status
 end
 
-def job_of(entry: Sessions.JobEntry) -> Types.JobInfo
-  completed = entry.ended_ms
-  if completed.none?
-    completed = entry.lost_ms
-  end
-
-  Types.JobInfo(
-    id: entry.id,
-    session_id: Translate.session_id(entry.session),
-    status: Translate.job_status(entry.state, entry.status),
-    shell_id: "sh_#{entry.id}",
-    command: entry.command,
-    started_ms: entry.started_ms,
-    completed_ms: completed,
-  )
-end
-
 ## The shell commands still running in the location (everywhere when none is named), from the running
 ## background jobs of the sessions in it.
 def shell_list(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.Conn]
-  directory = directory_or_cwd(conn)
   named = directory_of(conn)
   case Sessions.session_jobs(sessions, none, false)
     ok(entries) ->
       items = entries.select { |entry| entry.state == "running" and (named.empty? or entry.folder == named) }
-        .map do |entry|
-          Wire.encode_shell(
-            Types.ShellInfo(
-              id: "sh_#{entry.id}",
-              command: entry.command,
-              cwd: entry.folder,
-              session_id: Translate.session_id(entry.session),
-              started_ms: entry.started_ms,
-            ),
-          )
-        end
+        .map { |entry| Wire.encode_shell(Translate.shell_info(entry)) }
 
-      ok(json(conn, 200, Wire.encode_location_response(directory, "[#{items.join(",")}]")))
+      ok(json(conn, 200, Wire.encode_location_response(directory_or_cwd(conn), "[#{items.join(",")}]")))
 
     error(_) -> ok(unknown_error(conn))
   end
+end
+
+## The job that a shell id names; none when the id, its session or its job is not known.
+def job_named(sessions: Sessions.Sessions, id: String) -> Result[Optional[Sessions.JobEntry]]
+  for ref in option_list(Translate.shell_ref(id))
+    case Sessions.session_jobs(sessions, some(ref.session), false)
+      ok(entries) ->
+        for entry in entries.select { |job| job.id == ref.job }
+          return ok(some(entry))
+        end
+
+      error(e) if e.kind == Protocol.KIND_SESSION_NOT_FOUND -> return ok(none)
+      error(e) -> return error(e.message, kind: e.kind)
+    end
+  end
+
+  ok(none)
+end
+
+## `job_named` within the location that the request names, the folder of the session or of its root.
+def shell_named(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Optional[Sessions.JobEntry]]
+  named = directory_of(conn)
+  found = try job_named(sessions, try Bond.param(conn, "id"))
+  return ok(found) if named.empty?
+
+  for job in option_list(found)
+    index = try Sessions.summaries_by_id(sessions)
+    for summary in option_list(index.get(job.session))
+      return ok(found) if directory_matches(summary, index, named, "")
+    end
+  end
+
+  ok(none)
+end
+
+def shell_missing(conn: Bond.Conn) -> Result[Bond.Conn]
+  ok(json(conn, 404, Wire.encode_shell_not_found(try Bond.param(conn, "id"))))
+end
+
+def get_shell(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.Conn]
+  case shell_named(sessions, conn)
+    ok(some(job)) ->
+      data = Wire.encode_shell(Translate.shell_info(job))
+      ok(json(conn, 200, Wire.encode_location_response(directory_or_cwd(conn), data)))
+
+    ok(none) -> shell_missing(conn)
+    error(_) -> ok(unknown_error(conn))
+  end
+end
+
+def shell_output(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.Conn]
+  cursor = count_of(conn, "cursor", 0)
+  return ok(invalid_request(conn, "cursor must be a number from 0", "cursor")) if cursor.none?
+
+  limit = count_of(conn, "limit", SHELL_PAGE)
+  return ok(invalid_request(conn, "limit must be a number from 0", "limit")) if limit.none?
+
+  case shell_named(sessions, conn)
+    ok(some(job)) ->
+      case Sessions.job_page(sessions, job, cursor.unwrap!, limit.unwrap!)
+        ok(page) ->
+          data = Wire.encode_shell_output(page.text, page.cursor, page.size)
+          ok(json(conn, 200, Wire.encode_location_response(directory_or_cwd(conn), data)))
+
+        error(e) if e.kind == Protocol.KIND_JOB_NOT_FOUND -> shell_missing(conn)
+        error(_) -> ok(unknown_error(conn))
+      end
+
+    ok(none) -> shell_missing(conn)
+    error(_) -> ok(unknown_error(conn))
+  end
+end
+
+## The number from 0 of a query parameter, `missing` without one; none when it is something else.
+def count_of(conn: Bond.Conn, name: String, missing: Int) -> Optional[Int]
+  text = query_text(conn, name)
+  return some(missing) if text.empty?
+
+  case text.to_i
+    ok(count) if count >= 0 -> some(count)
+    _ -> none
+  end
+end
+
+def remove_shell(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.Conn]
+  ended(sessions, conn, shell_named(sessions, conn))
+end
+
+def cancel_job(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.Conn]
+  ended(sessions, conn, job_named(sessions, try Bond.param(conn, "id")))
+end
+
+## Ends the job when it runs. As in OpenCode, one that ended already and one that is not known are a `204` too. The
+## record and the output of the job stay, as the model can still read them.
+def ended(
+  sessions: Sessions.Sessions,
+  conn: Bond.Conn,
+  found: Result[Optional[Sessions.JobEntry]],
+) -> Result[Bond.Conn]
+  return ok(unknown_error(conn)) if not found.ok?
+
+  for job in option_list(found.unwrap!)
+    next if job.state != "running"
+
+    case Sessions.end_job(sessions, job.session, job.id)
+      ok(_) -> nil
+      error(e) if e.kind == Protocol.KIND_JOB_NOT_FOUND or e.kind == Protocol.KIND_SESSION_NOT_FOUND -> nil
+      error(_) -> return ok(unknown_error(conn))
+    end
+  end
+
+  ok(Bond.text(conn, 204, ""))
 end
 
 def permission_missing(conn: Bond.Conn, request: String, message: String) -> Bond.Conn

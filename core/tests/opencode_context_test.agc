@@ -421,7 +421,8 @@ def test_the_background_jobs_answer_the_job_and_shell_lists() -> Result[Void]
     try Test.eq(text_of(job, "kind"), "shell")
     try Test.eq(text_of(job, "status"), "running")
     try Test.eq(text_of(job, "sessionID"), oc_id)
-    try Test.eq(text_of(job, "shellID"), "sh_#{text_of(job, "id")}")
+    try Test.eq(text_of(job, "shellID"), "sh_#{id}_job-1")
+    try Test.eq(text_of(job, "id"), text_of(job, "shellID"))
     try Test.assert(text_of(job, "command").include?("while"), "the job command: #{JSON.encode(job)}")
     try Test.assert(int_of(field(job, "time"), "started") > 0, "the job start: #{JSON.encode(job)}")
     try Test.eq(JSON.get(field(job, "time"), "completed").ok?, false)
@@ -443,7 +444,7 @@ def test_the_background_jobs_answer_the_job_and_shell_lists() -> Result[Void]
     shells = items_of(try data_of(try get(h, located(h, "/api/shell"))))
     try Test.eq(shells.size, 1)
     shell = shells[0]
-    try Test.eq(text_of(shell, "id"), "sh_#{text_of(job, "id")}")
+    try Test.eq(text_of(shell, "id"), text_of(job, "shellID"))
     try Test.eq(text_of(shell, "status"), "running")
     try Test.eq(text_of(shell, "command"), text_of(job, "command"))
     try Test.eq(text_of(shell, "cwd"), h.work)
@@ -471,6 +472,70 @@ def test_the_background_jobs_answer_the_job_and_shell_lists() -> Result[Void]
   end
 end
 
+# Two sessions each run their first job: the app reads the output of one, page by page, and stops it, and the other
+# goes on until it is cancelled as a job. What ended keeps its output; an id that names nothing is the shell error.
+def test_the_app_reads_and_stops_the_shell_of_one_session() -> Result[Void]
+  replies = ["bg_bash.sse", "text.sse", "bg_bash.sse", "text.sse", "text.sse", "text.sse"]
+  H.using(H.Setup(replies: replies, compat_password: "secret", approvals: false)) do |h|
+    shells: List[String] = []
+    subs: List[H.Sub] = []
+    for _turn in 1..2
+      id = try H.new_session(h)
+      sub = try H.subscribe(h, id)
+      _ = try H.send(h, id, "Run it in the background.")
+      subs = subs.push(try H.until(sub, Protocol.EventKind.TurnFinished))
+      shells = shells.push("sh_#{id}_job-1")
+    end
+
+    first = "/api/shell/#{shells[0]}"
+    second = "/api/shell/#{shells[1]}"
+    running = try data_of(try get(h, located(h, first)))
+    try Test.eq(text_of(running, "id"), shells[0])
+    try Test.eq(text_of(running, "status"), "running")
+
+    out = "#{H.sessions(h)}/jobs/#{shells[0].slice(3, shells[0].length - 9)}/job-1.out"
+    try File.write_text(out, "begun\nañ€")
+    page = try data_of(try get(h, "#{first}/output?limit=7"))
+    try Test.eq(text_of(page, "output"), "begun\na")
+    try Test.eq([int_of(page, "cursor"), int_of(page, "size")], [7, 12])
+    rest = try data_of(try get(h, "#{first}/output?cursor=7"))
+    try Test.eq(text_of(rest, "output"), "ñ€")
+    try Test.eq(int_of(rest, "cursor"), 12)
+    try Test.eq(int_of(try data_of(try get(h, "#{first}/output?cursor=99")), "cursor"), 12)
+    try Test.eq((try get(h, "#{first}/output?cursor=-1")).status, 400)
+
+    elsewhere = "#{first}?location%5Bdirectory%5D=#{h.base}"
+    try Test.eq((try get(h, elsewhere)).status, 404)
+    try Test.eq((try call(h, "DELETE", elsewhere, "")).status, 204)
+    try Test.eq(text_of(try data_of(try get(h, first)), "status"), "running")
+
+    try Test.eq((try call(h, "DELETE", located(h, first), "")).status, 204)
+    killed = try data_of(try get(h, first))
+    try Test.eq(text_of(killed, "status"), "killed")
+    try Test.assert(int_of(field(killed, "time"), "completed") > 0, "the end: #{JSON.encode(killed)}")
+    try Test.eq(text_of(try data_of(try get(h, "#{first}/output?cursor=7")), "output"), "ñ€")
+    left = items_of(try data_of(try get(h, located(h, "/api/shell"))))
+    try Test.eq(left.map { |shell| text_of(shell, "id") }, [shells[1]])
+
+    try Test.eq((try post(h, "/api/experimental/job/#{shells[1]}/cancel", "")).status, 204)
+    try Test.eq(text_of(try data_of(try get(h, second)), "status"), "killed")
+    try Test.eq((try call(h, "DELETE", second, "")).status, 204)
+
+    for unknown in ["sh_nope", "sh_s9-nope_job-1", shells[0].replace("job-1", "job-7")]
+      missing = try get(h, "/api/shell/#{unknown}/output")
+      try Test.eq(missing.status, 404)
+      try Test.eq(text_of(try JSON.parse(missing.text), "_tag"), "ShellNotFoundError")
+      try Test.eq((try call(h, "DELETE", "/api/shell/#{unknown}", "")).status, 204)
+    end
+
+    for sub in subs
+      H.close(try H.until(sub, Protocol.EventKind.TurnFinished))
+    end
+
+    ok()
+  end
+end
+
 # The status a Finn job line maps to, case by case: running stays, a clean exit completed, a nonzero exit is an
 # error, killed and timed out were cancelled, and a job a restart lost is an error.
 def test_the_job_status_mapping() -> Result[Void]
@@ -479,7 +544,12 @@ def test_the_job_status_mapping() -> Result[Void]
   try Test.eq(Translate.job_status("exited", "exit 3"), "error")
   try Test.eq(Translate.job_status("exited", "killed"), "cancelled")
   try Test.eq(Translate.job_status("exited", "timed out after 1s and was killed"), "cancelled")
-  Test.eq(Translate.job_status("lost", "lost when the server restarted"), "error")
+  try Test.eq(Translate.job_status("lost", "lost when the server restarted"), "error")
+  try Test.eq(Translate.shell_status("exited", "exit 3"), "exited")
+  try Test.eq(Translate.exit_code("exit 3"), some(3))
+  try Test.eq(Translate.shell_status("exited", "killed"), "killed")
+  try Test.eq(Translate.shell_status("exited", "timed out after 1s and was killed"), "timeout")
+  Test.eq(Translate.shell_status("lost", "lost when the server restarted"), "killed")
 end
 
 # A manual fold between turns folds everything before it: until the next message the context is empty (and the

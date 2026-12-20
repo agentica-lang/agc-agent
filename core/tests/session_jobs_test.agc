@@ -26,6 +26,7 @@ def fake_jobs() -> Spec.Jobs
     start: ->(_s) { error("unused") },
     list: ->(session) { listing_of(session) },
     output: ->(_session, _id, _offset) { error("unused") },
+    page: ->(_session, _id, _read) { error("unused") },
     wait: ->(_session, _id, _ms) { error("unused") },
     kill: ->(_session, _id) { error("unused") },
     forget: ->(_session) { ok() },

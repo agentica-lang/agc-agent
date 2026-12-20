@@ -320,24 +320,33 @@ end
 
 ## `Job.Shell`, the one background job kind Finn answers.
 def encode_job(job: Types.JobInfo) -> String
-  completed_text = ""
-  case job.completed_ms
-    some(completed) -> completed_text = ",\"completed\":#{completed}"
-    none -> nil
-  end
-
-  time = "{\"started\":#{job.started_ms}#{completed_text}}"
   base = "{\"kind\":\"shell\",\"id\":#{quoted(job.id)},\"sessionID\":#{quoted(job.session_id)}"
   base = "#{base},\"status\":#{quoted(job.status)},\"shellID\":#{quoted(job.shell_id)}"
-  "#{base},\"command\":#{quoted(job.command)},\"time\":#{time}}"
+  "#{base},\"command\":#{quoted(job.command)},\"time\":#{encode_span(job.started_ms, job.completed_ms)}}"
 end
 
-## `Shell.Info` of a running background job: no captured file and no pid (Finn keeps neither per job).
+## `Shell.Info` of a background job: no path of its output file and no pid (Finn gives neither).
 def encode_shell(shell: Types.ShellInfo) -> String
-  base = "{\"id\":#{quoted(shell.id)},\"status\":\"running\",\"command\":#{quoted(shell.command)}"
-  base = "#{base},\"cwd\":#{quoted(shell.cwd)},\"shell\":\"bash\",\"file\":\"\""
-  base = "#{base},\"metadata\":{\"sessionID\":#{quoted(shell.session_id)}},\"time\":{\"started\":#{shell.started_ms}}}"
-  base
+  base = "{\"id\":#{quoted(shell.id)},\"status\":#{quoted(shell.status)},\"command\":#{quoted(shell.command)}"
+  base = "#{base},\"cwd\":#{quoted(shell.cwd)},\"shell\":\"bash\",\"file\":\"\"#{opt_int_field("exit", shell.exit)}"
+  base = "#{base},\"metadata\":{\"sessionID\":#{quoted(shell.session_id)}}"
+  "#{base},\"time\":#{encode_span(shell.started_ms, shell.completed_ms)}}"
+end
+
+## The data of `shell.exited`.
+def encode_shell_exited(shell: Types.ShellInfo) -> String
+  "{\"id\":#{quoted(shell.id)}#{opt_int_field("exit", shell.exit)},\"status\":#{quoted(shell.status)}}"
+end
+
+## `Shell.Output`: one page of the output of a shell command.
+def encode_shell_output(text: String, cursor: Int, size: Int) -> String
+  "{\"output\":#{quoted(text)},\"cursor\":#{cursor},\"size\":#{size},\"truncated\":false}"
+end
+
+## `ShellNotFoundError`.
+def encode_shell_not_found(id: String) -> String
+  base = "{\"_tag\":\"ShellNotFoundError\",\"id\":#{quoted(id)}"
+  "#{base},\"message\":#{quoted("Shell command not found: #{id}")}}"
 end
 
 def opt_string_field(name: String, value: Optional[String]) -> String
@@ -348,6 +357,10 @@ def opt_string_field(name: String, value: Optional[String]) -> String
 end
 
 private
+
+def encode_span(started_ms: Int, completed_ms: Optional[Int]) -> String
+  "{\"started\":#{started_ms}#{opt_int_field("completed", completed_ms)}}"
+end
 
 def opt_int_field(name: String, value: Optional[Int]) -> String
   case value

@@ -48,6 +48,8 @@ MAX_BACKOFF_MS = 1000
 MAX_COMPLETED = 100
 LIST_MAX = 50
 COMMAND_MAX = 200
+## The bytes one page of output holds at most.
+PAGE_MAX = 1_048_576
 
 NAME = "job"
 
@@ -65,9 +67,15 @@ type Ref = Actor.Ref[Board, Msg]
 ## and reserving the id of every `job-N` file found, meta or orphan output alike. `grace_ms` is the cleanup grace of
 ## a job's group after its leader ended (the server takes the default; a test widens it so its own kill is the only
 ## thing that can end the group), and `told` gets a session and a job id once that job's record is on disk as
-## notified (a test watches the flag this way instead of polling the file).
-def start(dir: String, grace_ms: Int = GRACE_MS, told: Optional[Fn[String, String, Void]] = none) -> Ref
-  found = scan(dir).with(grace_ms: grace_ms, told: told)
+## notified (a test watches the flag this way instead of polling the file). `changed` gets the session, its folder and
+## the job when one starts and when it ends; it runs in the actor, so it must not wait.
+def start(
+  dir: String,
+  grace_ms: Int = GRACE_MS,
+  told: Optional[Fn[String, String, Void]] = none,
+  changed: Optional[Fn[String, String, Spec.JobInfo, Void]] = none,
+) -> Ref
+  found = scan(dir).with(grace_ms: grace_ms, told: told, changed: changed)
   Actor.start(Actor.Behaviour(init: -> { found }, handle: &handled, terminate: some(&terminate)))
 end
 
@@ -85,6 +93,7 @@ def handle(ref: Ref, dir: String) -> Spec.Jobs
     start: ->(s: Spec.JobStart) { checked_start(ref, s) },
     list: ->(session: String) { checked_list(ref, session) },
     output: ->(session: String, id: String, offset: Optional[Int]) { job_output(dir, session, id, offset) },
+    page: ->(session: String, id: String, read: Spec.PageRead) { job_page(dir, session, id, read) },
     wait: ->(session: String, id: String, ms: Int) { checked_wait(ref, dir, session, id, ms) },
     kill: ->(session: String, id: String) { checked_kill(ref, session, id) },
     forget: ->(session: String) { checked_forget(ref, session) },
@@ -148,6 +157,8 @@ end
 
 struct Record
   session: String
+  ## The session folder, known only to the run that started the job.
+  root: String = ""
   id: String
   command: String
   started_ms: Int
@@ -224,6 +235,11 @@ end
 ## Key the resident records by session first: a footer poll reads only that session's history.
 type SessionJobs = Map[String, Record]
 
+struct OutputFile
+  path: String
+  size: Int
+end
+
 struct Board
   dir: String
   jobs: Map[String, SessionJobs] = {}
@@ -240,6 +256,8 @@ struct Board
   grace_ms: Int = GRACE_MS
   ## Told a session and a job id once that job's record is on disk as notified (see `start`).
   told: Optional[Fn[String, String, Void]] = none
+  ## Told a job that started or ended, with its session and folder (see `start`).
+  changed: Optional[Fn[String, String, Spec.JobInfo, Void]] = none
 end
 
 enum Msg
@@ -347,6 +365,7 @@ def started(board: Board, s: Spec.JobStart, reply: Actor.Reply[Result[String]]) 
       _ = Process.close_stdin(process, 1000)
       record = Record(
         session: s.session,
+        root: s.root,
         id: id,
         command: s.command,
         started_ms: Time.now_ms,
@@ -387,6 +406,7 @@ def started(board: Board, s: Spec.JobStart, reply: Actor.Reply[Result[String]]) 
       )
 
       Actor.reply(reply, ok(id))
+      tell_changed(board, record)
       stored(counted, record).with(
         totals: counted.totals.put(s.session, counted.totals.get(s.session).unwrap_or(0) + 1),
       )
@@ -465,10 +485,17 @@ def done(board: Board, session: String, id: String, waited: Waited, reply: Actor
       end
 
       Actor.reply(reply, ok(info))
+      tell_changed(board, ended)
       evict(stored(board, ended), session)
     none ->
       Actor.reply(reply, error("no such job #{id}"))
       board
+  end
+end
+
+def tell_changed(board: Board, record: Record) -> Void
+  for changed in option_list(board.changed)
+    changed.call(record.session, record.root, info_of(record))
   end
 end
 
@@ -885,26 +912,42 @@ def asked[T](ref: Ref, make: Fn[Actor.Reply[Result[T]], Msg]) -> Result[T]
   end
 end
 
-def job_output(dir: String, session: String, id: String, offset: Optional[Int]) -> Result[String]
+def output_file(dir: String, session: String, id: String) -> Result[OutputFile]
   try check_session(session)
   return error("invalid job id #{id.inspect}", kind: Protocol.KIND_INVALID) if not valid_id?(id)
 
   path = "#{dir}/#{session}/#{id}.out"
-  return error("no such job #{id}", kind: Protocol.KIND_JOB_NOT_FOUND) if not safe_directory?(dir)
-  return error("no such job #{id}", kind: Protocol.KIND_JOB_NOT_FOUND) if not safe_directory?("#{dir}/#{session}")
-  return error("no such job #{id}", kind: Protocol.KIND_JOB_NOT_FOUND) if not regular_file?(path)
-
-  size = 0
-  found = false
-  case File.stat(path, CALL_MS)
-    ok(info) ->
-      size = info.size_bytes
-      found = true
-    error(_) -> nil
+  if safe_directory?(dir) and safe_directory?("#{dir}/#{session}") and regular_file?(path)
+    case File.stat(path, CALL_MS)
+      ok(info) -> return ok(OutputFile(path: path, size: info.size_bytes))
+      error(_) -> nil
+    end
   end
 
-  return error("no such job #{id}", kind: Protocol.KIND_JOB_NOT_FOUND) if not found
+  error("no such job #{id}", kind: Protocol.KIND_JOB_NOT_FOUND)
+end
 
+# A character that the end of the page cuts is left for the next one, and a page has room for a whole character, so
+# the cursor moves. At the end of the file it waits for its other bytes, unless the job ended and they never come.
+def job_page(dir: String, session: String, id: String, read: Spec.PageRead) -> Result[Spec.JobPage]
+  file = try output_file(dir, session, id)
+  return ok(Spec.JobPage(text: "", cursor: file.size, size: file.size)) if read.cursor >= file.size
+
+  return ok(Spec.JobPage(text: "", cursor: read.cursor, size: file.size)) if read.limit < 1
+
+  room = [[read.limit, 4].max.unwrap!, PAGE_MAX].min.unwrap!
+  data = try read_part(file.path, read.cursor, room)
+  if not read.ended or read.cursor + data.size < file.size
+    data = data.take(data.size - data.incomplete_utf8_length)
+  end
+
+  ok(Spec.JobPage(text: data.scrub, cursor: read.cursor + data.size, size: file.size))
+end
+
+def job_output(dir: String, session: String, id: String, offset: Optional[Int]) -> Result[String]
+  file = try output_file(dir, session, id)
+  path = file.path
+  size = file.size
   # The cap `Spec.output` applies to this result is OUTPUT_BUDGET characters; the footer rides at its end, so
   # its exact length (from the final offset's digits, at most the file size's) is reserved before reading.
   reserve = 18 + digits(size) + 1

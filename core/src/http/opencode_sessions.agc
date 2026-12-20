@@ -3,11 +3,13 @@
 
 import Config from "../config/config"
 import Protocol from "pkg/protocol/protocol"
+import Sessions from "../session/session"
 import Types from "opencode_types"
 import Wire from "opencode_wire"
 
 MSG_PREFIX = "msg_"
 PRJ_PREFIX = "prj_"
+SHELL_PREFIX = "sh_"
 
 ## The tool names the app renders, for the Finn tools that have one; any other tool keeps its own name.
 TOOL_NAMES = {
@@ -692,6 +694,71 @@ def job_status(state: String, status: String) -> String
   end
 
   "error"
+end
+
+## The status of `Shell.Info` for a Finn job.
+def shell_status(state: String, status: String) -> String
+  return "running" if state == "running"
+  return "killed" if state == "lost" or status == "killed"
+  return "timeout" if status.start_with?("timed out")
+
+  "exited"
+end
+
+## The exit code that the status of a Finn job tells.
+def exit_code(status: String) -> Optional[Int]
+  return none if not status.start_with?("exit ")
+
+  case status.slice(5, status.length - 5).strip.to_i
+    ok(code) -> some(code)
+    error(_) -> none
+  end
+end
+
+## The id of a background job for the app, as a job and as a shell. Finn numbers the jobs of each session from 1, so
+## the id also names the session.
+def shell_id(session: String, job: String) -> String = "#{SHELL_PREFIX}#{session}_#{job}"
+
+## The job that an id of `shell_id` names.
+def shell_ref(id: String) -> Optional[Types.ShellRef]
+  return none if not id.start_with?(SHELL_PREFIX)
+
+  parts = id.slice(SHELL_PREFIX.length, id.length - SHELL_PREFIX.length).split("_")
+  return none if parts.size < 2
+
+  some(Types.ShellRef(session: parts.take(parts.size - 1).join("_"), job: parts.last))
+end
+
+def job_end(job: Sessions.JobEntry) -> Optional[Int]
+  return job.ended_ms if job.ended_ms.some?
+
+  job.lost_ms
+end
+
+def job_info(job: Sessions.JobEntry) -> Types.JobInfo
+  id = shell_id(job.session, job.id)
+  Types.JobInfo(
+    id: id,
+    session_id: session_id(job.session),
+    status: job_status(job.state, job.status),
+    shell_id: id,
+    command: job.command,
+    started_ms: job.started_ms,
+    completed_ms: job_end(job),
+  )
+end
+
+def shell_info(job: Sessions.JobEntry) -> Types.ShellInfo
+  Types.ShellInfo(
+    id: shell_id(job.session, job.id),
+    status: shell_status(job.state, job.status),
+    command: job.command,
+    cwd: job.folder,
+    session_id: session_id(job.session),
+    started_ms: job.started_ms,
+    exit: exit_code(job.status),
+    completed_ms: job_end(job),
+  )
 end
 
 def first_user_text(history: List[Protocol.Message]) -> String

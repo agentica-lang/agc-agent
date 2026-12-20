@@ -43,6 +43,8 @@ KIND_UNKNOWN_API = "core.unknown_api"
 MAX_WAITING = 64
 ## The first line the offset footer of a `job` reply starts with (see `without_footer`).
 JOB_FOOTER = "[output offset: "
+## How long a stop of a job waits for its process group to end.
+KILL_WAIT_MS = 3000
 
 ## The registry, which owns the sessions.
 struct Sessions
@@ -136,7 +138,11 @@ def folder(options: Config.Options) -> String = "#{options.data_dir}/#{SESSIONS_
 def start(given: Config.Options, store: Optional[Store.Port] = none) -> Sessions
   observers = given.observers + given.registry.map { |served| Extensions.observe(served.registry) }.unwrap_or([])
   jobs_dir = "#{folder(given)}/jobs"
-  jobs_ref = Jobs.start(jobs_dir, Jobs.GRACE_MS, given.job_told)
+  changed = ->(session: String, root: String, job: Spec.JobInfo) {
+    Extensions.publish(observers, job_seen(session, root, job))
+  }
+
+  jobs_ref = Jobs.start(jobs_dir, Jobs.GRACE_MS, given.job_told, some(changed))
   jobs = Jobs.handle(jobs_ref, jobs_dir)
   options = given.with(
     logins: some(Logins.start(given.providers, given.login)),
@@ -747,19 +753,7 @@ def session_jobs(sessions: Sessions, id: Optional[String], descendants: Bool) ->
         end
 
         for job in every
-          out = out.push(
-            JobEntry(
-              session: entry.summary.id,
-              folder: entry.summary.cwd,
-              id: job.id,
-              command: job.command,
-              state: job.state,
-              status: job.status,
-              started_ms: job.started_ms,
-              ended_ms: job.ended_ms,
-              lost_ms: job.lost_ms,
-            ),
-          )
+          out = out.push(job_entry(entry.summary.id, entry.summary.cwd, job))
         end
       end
     end
@@ -806,6 +800,20 @@ end
 def kill_job(sessions: Sessions, id: String, job: String) -> Result[Protocol.JobText]
   port = try jobs_of(sessions, id)
   ok(Protocol.JobText(text: try port.kill.call(id, job)))
+end
+
+## Kills a job and waits a little for its end, so that a list read after it does not show the job running.
+def end_job(sessions: Sessions, id: String, job: String) -> Result[Void]
+  port = try jobs_of(sessions, id)
+  _ = try port.kill.call(id, job)
+  _ = port.wait.call(id, job, KILL_WAIT_MS)
+  ok()
+end
+
+## The page of at most `limit` bytes from the byte `cursor` of a job's output.
+def job_page(sessions: Sessions, job: JobEntry, cursor: Int, limit: Int) -> Result[Spec.JobPage]
+  port = try jobs_of(sessions, job.session)
+  port.page.call(job.session, job.id, Spec.PageRead(cursor: cursor, limit: limit, ended: job.state != "running"))
 end
 
 ## Lists the direct child subagents of `id`, oldest first, including both retained and ephemeral children.
@@ -1372,6 +1380,25 @@ end
 def settle[T](waiter: Channel[T], value: T) -> Void
   _ = waiter.send(value, 0)
   waiter.close
+end
+
+def job_entry(session: String, folder: String, job: Spec.JobInfo) -> JobEntry
+  JobEntry(
+    session: session,
+    folder: folder,
+    id: job.id,
+    command: job.command,
+    state: job.state,
+    status: job.status,
+    started_ms: job.started_ms,
+    ended_ms: job.ended_ms,
+    lost_ms: job.lost_ms,
+  )
+end
+
+def job_seen(session: String, root: String, job: Spec.JobInfo) -> Extensions.Seen
+  data = JobEntry.codec.from(job_entry(session, root, job))
+  Extensions.Seen(session: session, root: root, name: "job_changed", data: data)
 end
 
 def ended_seen(entry: Entry, reason: String) -> Extensions.Seen
