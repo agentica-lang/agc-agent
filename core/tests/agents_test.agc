@@ -11,6 +11,7 @@ import H from "support/harness"
 ANSWER = "Hello! It's a pleasure to meet you."
 
 FAIL_STOP = "fail-stop"
+FAILED_TURN = "failed-turn"
 
 HOLD_STOP = "hold-stop"
 
@@ -387,6 +388,28 @@ def test_a_timeout_stops_the_child_turn_and_keeps_a_partial_answer() -> Result[V
     _ = try H.next_request(h)
     body = (try H.next_request(h)).body
     Test.assert(body.include?("timed out after 500 ms"), "the wake names no timeout")
+  end
+end
+
+# The wake of a child whose turn failed says why, and that the child works no more.
+def test_a_failed_child_turn_wakes_the_parent_with_its_error() -> Result[Void]
+  setup = H.Setup(
+    replies: ["agent_one.sse", "400:bad_request.json", "text.sse"],
+    approvals: false,
+    max_rounds: some(1),
+  )
+
+  H.using(setup) do |h|
+    parent = try H.new_session(h)
+    a = try H.subscribe(h, parent)
+    _ = try H.send(h, parent, "Go.")
+    a = try H.until(a, Protocol.EventKind.TurnFinished)
+    a = try H.until(a, Protocol.EventKind.TurnFinished)
+    H.close(a)
+    texts = (try H.session(h, parent)).history.map { |m| m.text }
+    wake = texts.select { |t| t.include?("[subagent ") }.join("\n")
+    try Test.assert(wake.include?("(llm.invalid_request: "), "the wake names no error: #{wake}")
+    Test.assert(wake.include?("The subagent is idle"), "the wake does not say that the child ended: #{wake}")
   end
 end
 
@@ -1338,6 +1361,21 @@ def test_a_failed_stop_keeps_the_turn_tracked() -> Result[Void]
   Test.eq(setup.rig.turns.get("child-1").unwrap_or(""), "turn-1")
 end
 
+# A wake whose reason is only `ended` still says that its turn failed, and never takes the failure of an older one.
+def test_a_lost_finish_of_a_failed_turn_names_its_error() -> Result[Void]
+  for failed in ["turn-1", "turn-0"]
+    setup = timing_rig(100)
+    setup.running.put(FAILED_TURN, failed)
+    try Test.eq(try setup.rig.tools[0].run.call(setup.rig.ctx, try start_input()), "child-1")
+    setup.running.put("child-1", "")
+    woke = try setup.rig.woken.recv(5000)
+    try Test.assert(woke.text.include?("build (local/m): ended"), "not the lost finish: #{woke.text}")
+    try Test.eq(woke.text.include?("(llm.rate_limit: the usage limit). The subagent is idle"), failed == "turn-1")
+  end
+
+  ok()
+end
+
 # A turn whose finish never comes still wakes once at its deadline, as `ended`, with nothing to stop.
 def test_a_lost_finish_wakes_at_the_deadline() -> Result[Void]
   setup = timing_rig(100)
@@ -1683,6 +1721,15 @@ def start_input() -> Result[JSON.Value] = JSON.parse("{\"tasks\": [{\"prompt\": 
 
 def send_input() -> Result[JSON.Value] = JSON.parse("{\"id\": \"child-1\", \"text\": \"Again.\"}")
 
+def failed_stop(turn: String) -> Protocol.Message
+  Protocol.Message(
+    role: Protocol.Role.Assistant,
+    text: "",
+    stop: some(Protocol.TurnFinished(turn_id: turn, stop_reason: Protocol.StopReason.Other("error"))),
+    failure: some(Protocol.Failure(kind: "llm.rate_limit", message: "the usage limit")),
+  )
+end
+
 # A child whose turns run until a test finishes them or a stop ends them: a send to an idle child starts the next
 # turn (`turn-1`, `turn-2`, ..., firing its `turn_started` to the watcher) and one to a busy child queues into its
 # running turn, as a session does; a stop records the turn it stopped, and a stop of a turn ends only that turn
@@ -1767,7 +1814,11 @@ def timing_host(
         turn = running.get(id).unwrap_or("")
         return ok(running_child(id, turn)) if not turn.empty?
 
-        return ok(running_child(id, "").with(turn_id: none))
+        idle = running_child(id, "").with(turn_id: none)
+        case running.get(FAILED_TURN)
+          ok(failed) -> return ok(idle.with(history: idle.history.push(failed_stop(failed))))
+          error(_) -> return ok(idle)
+        end
       end
 
       ok(immediate_parent(id))
