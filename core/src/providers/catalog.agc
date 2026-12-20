@@ -265,10 +265,11 @@ def handle(state: State, msg: Msg) -> Actor.Step[State]
       _ = Actor.reply(reply, true)
       Actor.continue(state.with(task: none))
     Msg.Loaded(result) ->
-      # The JSON of a fetch takes many times what is kept of it.
-      GC.start
       case result
-        ok(models) -> Actor.continue(state.with(models: models, loaded: true, loading: false))
+        ok(models) ->
+          # The JSON of a fetch takes many times what is kept of it.
+          GC.start
+          Actor.continue(state.with(models: models, loaded: true, loading: false))
         error(_) -> Actor.continue(state.with(loading: false, failed_ms: Time.monotonic_ms()))
       end
 
