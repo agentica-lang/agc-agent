@@ -85,7 +85,7 @@ def request_body(request: Types.Request) -> Result[String]
     body = body.put("cache_control", ephemeral())
   end
 
-  for effort in option_list(request.effort)
+  for effort in Body.option_list(request.effort)
     body = body.put("output_config", JSON.object({"effort": JSON.from(effort)}))
   end
 
@@ -101,9 +101,9 @@ def take(turn: Turn, data: String) -> Result[Types.Fold[Turn]]
     "content_block_start" -> ok(start_block(turn, json))
     "content_block_delta" -> ok(add_delta(turn, json))
     "message_delta" -> ok(end_message(turn, json))
-    "message_stop" -> ok(fold(turn.with(stopped: true), []))
+    "message_stop" -> ok(Body.fold(turn.with(stopped: true), []))
     "error" -> api_error(json)
-    _ -> ok(fold(turn, []))
+    _ -> ok(Body.fold(turn, []))
   end
 end
 
@@ -118,17 +118,8 @@ end
 
 private
 
-def fold(turn: Turn, events: List[Types.Event]) -> Types.Fold[Turn] = Types.Fold(state: turn, events: events)
-
-def option_list[T](value: Optional[T]) -> List[T]
-  case value
-    some(x) -> [x]
-    none -> []
-  end
-end
-
 def int_at(json: JSON.Value, key: String) -> Optional[Int]
-  for value in option_list(Body.json_at(json, key))
+  for value in Body.option_list(Body.json_at(json, key))
     case JSON.int(value)
       ok(n) -> return some(n)
       error(_) -> nil
@@ -221,7 +212,7 @@ def block_json(block: Types.Block) -> List[JSON.Value]
   case block
     Types.Block.Text(part) if part.text.empty? -> []
     Types.Block.Text(part) -> [text_json(part.text)]
-    Types.Block.Thinking(part) -> option_list(part.replay).select { |r| own_thinking?(r) }
+    Types.Block.Thinking(part) -> Body.option_list(part.replay).select { |r| own_thinking?(r) }
     Types.Block.ToolUse(call) -> [call_json(call)]
     Types.Block.ToolResult(_) -> []
     Types.Block.Image(part) -> [image_json(part)]
@@ -261,8 +252,8 @@ end
 def start_message(turn: Turn, message: JSON.Value) -> Types.Fold[Turn]
   started = turn.with(id: Body.text_at(message, "id"))
   case Body.json_at(message, "usage")
-    some(usage) -> fold(started.with(usage: to_usage(turn.usage, usage)), [])
-    none -> fold(started, [])
+    some(usage) -> Body.fold(started.with(usage: to_usage(turn.usage, usage)), [])
+    none -> Body.fold(started, [])
   end
 end
 
@@ -279,10 +270,10 @@ def start_block(turn: Turn, json: JSON.Value) -> Types.Fold[Turn]
   started = turn.with(parts: turn.parts.push(part))
   case part.kind
     PartKind.Call ->
-      fold(started, [Types.Event.ToolUseStart(Types.ToolStart(index: index, id: part.id, name: part.name))])
+      Body.fold(started, [Types.Event.ToolUseStart(Types.ToolStart(index: index, id: part.id, name: part.name))])
     PartKind.Text -> add_text(started, part.index, Body.text_at(content, "text"), "text_delta")
     PartKind.Thinking -> add_text(started, part.index, Body.text_at(content, "thinking"), "thinking_delta")
-    _ -> fold(started, [])
+    _ -> Body.fold(started, [])
   end
 end
 
@@ -305,7 +296,7 @@ def add_delta(turn: Turn, json: JSON.Value) -> Types.Fold[Turn]
     "thinking_delta" -> add_text(turn, index, Body.text_at(delta, "thinking"), kind)
     "input_json_delta" -> add_text(turn, index, Body.text_at(delta, "partial_json"), kind)
     "signature_delta" -> add_signature(turn, index, Body.text_at(delta, "signature"))
-    _ -> fold(turn, [])
+    _ -> Body.fold(turn, [])
   end
 end
 
@@ -322,8 +313,8 @@ def add_text(turn: Turn, index: Int, text: String, kind: String) -> Types.Fold[T
         _ -> nil
       end
 
-      fold(turn.with(parts: turn.parts.set(at, part.with(pieces: part.pieces.push(text)))), [event])
-    _ -> fold(turn, [])
+      Body.fold(turn.with(parts: turn.parts.set(at, part.with(pieces: part.pieces.push(text)))), [event])
+    _ -> Body.fold(turn, [])
   end
 end
 
@@ -331,8 +322,8 @@ def add_signature(turn: Turn, index: Int, signature: String) -> Types.Fold[Turn]
   case turn.parts.find_index { |p| p.index == index }
     some(at) ->
       part = turn.parts[at]
-      fold(turn.with(parts: turn.parts.set(at, part.with(signature: part.signature + signature))), [])
-    none -> fold(turn, [])
+      Body.fold(turn.with(parts: turn.parts.set(at, part.with(signature: part.signature + signature))), [])
+    none -> Body.fold(turn, [])
   end
 end
 
@@ -342,8 +333,8 @@ def end_message(turn: Turn, json: JSON.Value) -> Types.Fold[Turn]
   case Body.json_at(json, "usage")
     some(usage) ->
       used = to_usage(turn.usage, usage)
-      fold(ended.with(usage: used), [Types.Event.UsageUpdate(used)])
-    none -> fold(ended, [])
+      Body.fold(ended.with(usage: used), [Types.Event.UsageUpdate(used)])
+    none -> Body.fold(ended, [])
   end
 end
 

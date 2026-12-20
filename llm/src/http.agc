@@ -5,6 +5,7 @@ import HTTP from "std/http"
 import Client from "pkg/http-client/http_client"
 import SSE from "pkg/sse/sse"
 import Api from "api"
+import Body from "body"
 import Errors from "errors"
 import Types from "types"
 
@@ -183,6 +184,24 @@ def provider[S](name: String, config: Config, wire: Wire[S]) -> Api.Provider
   )
 end
 
+## A provider with bearer auth on the streamed `POST` of `path`, at `base_url`: the wire of `body`, `begin`,
+## `take`, `ended` and `finish`, and the default listing of its models.
+def provider_at[S](
+  name: String,
+  path: String,
+  base_url: String,
+  api_key: String,
+  options: Options,
+  body: Fn[Types.Request, Result[String]],
+  begin: Fn[S],
+  take: Fn[S, String, Result[Types.Fold[S]]],
+  ended: Fn[S, Bool],
+  finish: Fn[S, Result[Types.Response]],
+) -> Api.Provider
+  wire = Wire(path: path, headers: &bearer, body: body, begin: begin, take: take, ended: ended, finish: finish)
+  provider(name, Config(base_url: base_url.strip, api_key: api_key, options: options), wire)
+end
+
 private
 
 struct Job[S]
@@ -288,7 +307,7 @@ end
 def stop[S](job: Job[S], lease: Lease, reader: Task[Result[Types.Response]]) -> Void
   job.stopped.put(STOPPED_KEY, true)
   Task.cancel(reader)
-  for http in option_list(current_stream(job))
+  for http in Body.option_list(current_stream(job))
     Client.cancel(http)
   end
 
@@ -296,7 +315,7 @@ def stop[S](job: Job[S], lease: Lease, reader: Task[Result[Types.Response]]) -> 
   _ = Task.await(reader)
   # The reader is gone, so it cannot publish again: cancel what it left in `current`, even if it opened that
   # stream after the look-up above (its `stopped` check also refuses such a stream, this is the belt to that).
-  for http in option_list(current_stream(job))
+  for http in Body.option_list(current_stream(job))
     cancel_unread(http)
   end
 
@@ -307,12 +326,12 @@ def read[S](job: Job[S], lease: Lease) -> Result[Types.Response]
   result = read_events(job)
   job.events.close
   if result.ok?
-    for http in option_list(current_stream(job))
+    for http in Body.option_list(current_stream(job))
       _ = drain(http, TAIL_WAIT_MS)
     end
   end
 
-  for http in option_list(current_stream(job))
+  for http in Body.option_list(current_stream(job))
     cancel_unread(http)
   end
 
@@ -504,7 +523,7 @@ def gzip_piece(body: Bytes, start: Int) -> Bytes = body.slice(start, [GZIP_PIECE
 def state_of[S](wire: Wire[S], http: Client.Stream, sent: Map[String, String]) -> String
   return "" if wire.state_header.empty?
 
-  for state in option_list(sent.get(wire.state_header))
+  for state in Body.option_list(sent.get(wire.state_header))
     return state
   end
 
@@ -545,7 +564,7 @@ def list_models[S](config: Config, wire: Wire[S]) -> Result[List[Types.Model]]
   close_lease(lease)
   response = try result
   text = try protocol_text(response.body)
-  for parse in option_list(wire.models_of)
+  for parse in Body.option_list(wire.models_of)
     return parse.call(text)
   end
 
@@ -595,7 +614,7 @@ end
 
 def acquire(config: Config) -> Result[Lease]
   options = config.options
-  for shared in option_list(options.transport)
+  for shared in Body.option_list(options.transport)
     return ok(leased(shared, config.base_url, options, false))
   end
 
@@ -713,22 +732,8 @@ end
 # The models of `GET /models`, with the context of llama.cpp (`meta.n_ctx`), `context_length` or Anthropic's
 # `max_input_tokens` when given.
 def models(body: String) -> Result[List[Types.Model]]
-  list = try decoded(JSON.decode(body, ModelList))
+  list = try Body.protocol(JSON.decode(body, ModelList))
   ok(list.data.map { |m| Types.Model(id: m.id, context: context_of(m)) })
-end
-
-def option_list[T](value: Optional[T]) -> List[T]
-  case value
-    some(v) -> [v]
-    none -> []
-  end
-end
-
-def decoded[T](result: Result[T]) -> Result[T]
-  case result
-    ok(value) -> ok(value)
-    error(e) -> error("llm: bad JSON from the API: #{e.message}", kind: "llm.protocol", cause: e)
-  end
 end
 
 def context_of(model: WireModel) -> Optional[Int]

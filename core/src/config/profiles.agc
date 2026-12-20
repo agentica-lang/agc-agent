@@ -19,6 +19,7 @@ import Protocol from "pkg/protocol/protocol"
 import Approval from "../approval/approval"
 import Extensions from "registry"
 import Sandbox from "../tools/sandbox"
+import Spec from "../tools/spec"
 import Tools from "../tools/tools"
 import Xdg from "../xdg"
 
@@ -155,7 +156,7 @@ end
 
 ## A profile from its file: front matter between `---` lines, then the text for the system prompt.
 def parse(path: String, name: String, text: String) -> Result[Profile]
-  lines = without_bom(text).split("\n").map { |line| without_cr(line) }
+  lines = without_bom(text).split("\n").map { |line| Spec.without_cr(line) }
   return error("#{path}: the front matter starts with a --- line") if lines.empty? or lines[0].strip != "---"
 
   end_at = 0
@@ -313,12 +314,6 @@ def unquoted(text: String) -> String
   return text.slice(1, text.length - 2) if text.length >= 2 and text.start_with?("'") and text.end_with?("'")
 
   text
-end
-
-def without_cr(line: String) -> String
-  return line.slice(0, line.length - 1) if line.end_with?("\r")
-
-  line
 end
 
 def option_list[T](value: Optional[T]) -> List[T]

@@ -100,31 +100,19 @@ def send(
   id: Optional[String] = none,
   images: List[Images.Attached] = [],
 ) -> Result[Protocol.MessageAccepted]
-  sent: Result[Result[Protocol.MessageAccepted]] = Actor.call(address, Session.CALL_MS) do |reply|
-    Session.Msg.Send(text, images, detached, id, reply)
-  end
-
-  ok(try try sent)
+  called(address) do |reply| Session.Msg.Send(text, images, detached, id, reply) end
 end
 
 ## Queues the message into the running turn while it is `expected`, as `send` does; otherwise an empty `turn_id`,
 ## and then nothing was sent, so it never starts a turn.
 def steer(address: Address[Session.Msg], text: String, expected: String) -> Result[Protocol.MessageAccepted]
-  sent: Result[Result[Protocol.MessageAccepted]] = Actor.call(address, Session.CALL_MS) do |reply|
-    Session.Msg.Steer(text, expected, reply)
-  end
-
-  ok(try try sent)
+  called(address) do |reply| Session.Msg.Steer(text, expected, reply) end
 end
 
 ## Wakes the session with `text` from `source` (`child:ID` for a child's answer, `extension` otherwise): it starts a
 ## turn unless the stop window is open or the cap is reached, when it parks for the next user message.
 def wake(address: Address[Session.Msg], text: String, source: String) -> Result[Protocol.MessageAccepted]
-  sent: Result[Result[Protocol.MessageAccepted]] = Actor.call(address, Session.CALL_MS) do |reply|
-    Session.Msg.Wake(text, source, reply)
-  end
-
-  ok(try try sent)
+  called(address) do |reply| Session.Msg.Wake(text, source, reply) end
 end
 
 ## Wakes the session with the answer `text` of the `turn` of its child `child`: a wake from `child:ID` that also lets a child kept by
@@ -135,11 +123,7 @@ def child_answer(
   turn: String,
   text: String,
 ) -> Result[Protocol.MessageAccepted]
-  sent: Result[Result[Protocol.MessageAccepted]] = Actor.call(address, Session.CALL_MS) do |reply|
-    Session.Msg.ChildAnswer(child, turn, text, reply)
-  end
-
-  ok(try try sent)
+  called(address) do |reply| Session.Msg.ChildAnswer(child, turn, text, reply) end
 end
 
 ## Gives the session's events of `names` to `handler` until the session stops; watching the same names again keeps the
@@ -157,36 +141,23 @@ def adopted(address: Address[Session.Msg], parent: Address[Session.Msg]) -> Void
 end
 
 def answer(address: Address[Session.Msg], approval_id: String, decision: Protocol.Decision) -> Result[Void]
-  answered: Result[Result[Void]] = Actor.call(address, Session.CALL_MS) do |reply|
-    Session.Msg.Answer(approval_id, decision, reply)
-  end
-
-  try try answered
-  ok()
+  called_void(address) do |reply| Session.Msg.Answer(approval_id, decision, reply) end
 end
 
 ## Ends the session when no turn runs; `session.busy` while one does.
 def end_session(address: Address[Session.Msg]) -> Result[Void]
-  closed: Result[Result[Void]] = Actor.call(address, Session.CALL_MS) do |reply| Session.Msg.Close(reply) end
-  try try closed
-  ok()
+  called_void(address) do |reply| Session.Msg.Close(reply) end
 end
 
 ## Changes the model or the thinking level from the next turn on, and keeps them in the session's file.
 def update(address: Address[Session.Msg], change: Protocol.UpdateSession) -> Result[Void]
-  updated: Result[Result[Void]] = Actor.call(address, Session.CALL_MS) do |reply| Session.Msg.Update(change, reply) end
-  try try updated
-  ok()
+  called_void(address) do |reply| Session.Msg.Update(change, reply) end
 end
 
 ## Reads the session's system prompt (`AGENTS.md` and the skills), extensions and approval again. A turn that runs keeps
 ## what it started with: the next one uses them.
 def reload(address: Address[Session.Msg]) -> Result[Session.Reloaded]
-  reloaded: Result[Result[Session.Reloaded]] = Actor.call(address, Session.CALL_MS) do |reply|
-    Session.Msg.Reload(reply)
-  end
-
-  ok(try try reloaded)
+  called(address) do |reply| Session.Msg.Reload(reply) end
 end
 
 ## `setup` on `endpoint`, with its default model.
@@ -252,8 +223,7 @@ end
 ## `session.busy` while a turn or another compaction runs. The summary is asked outside the session, which only
 ## refuses new turns meanwhile.
 def compact_now(address: Address[Session.Msg]) -> Result[Bool]
-  taken: Result[Result[Session.Fold]] = Actor.call(address, Session.CALL_MS) do |reply| Session.Msg.Fold(reply) end
-  fold = try try taken
+  fold = try called(address) do |reply| Session.Msg.Fold(reply) end
   summary: Result[Optional[Compaction.Compaction]] = ok(none)
   for span in option_list(fold.span)
     renewal = Agent.with_token(
@@ -284,11 +254,7 @@ end
 ## rule refuses it (the user typed it, so a rule that asks does not ask), `session.busy` while a turn, a compaction or
 ## another command runs. Its output comes in `shell_finished`.
 def shell(address: Address[Session.Msg], request: Protocol.RunShell) -> Result[Protocol.ShellAccepted]
-  run: Result[Result[Protocol.ShellAccepted]] = Actor.call(address, Session.CALL_MS) do |reply|
-    Session.Msg.Shell(request, reply)
-  end
-
-  ok(try try run)
+  called(address) do |reply| Session.Msg.Shell(request, reply) end
 end
 
 ## Stops the running turn or command, with `turn_id` only that turn while it runs; whether one ran.
@@ -309,39 +275,23 @@ end
 
 ## The user messages of every branch of the session.
 def tree(address: Address[Session.Msg]) -> Result[Protocol.SessionTree]
-  read: Result[Result[Protocol.SessionTree]] = Actor.call(address, Session.CALL_MS) do |reply|
-    Session.Msg.Tree(reply)
-  end
-
-  ok(try try read)
+  called(address) do |reply| Session.Msg.Tree(reply) end
 end
 
 ## The branch the session is on, for a file.
 def exported(address: Address[Session.Msg]) -> Result[Protocol.SessionExport]
-  read: Result[Result[Protocol.SessionExport]] = Actor.call(address, Session.CALL_MS) do |reply|
-    Session.Msg.Exported(reply)
-  end
-
-  ok(try try read)
+  called(address) do |reply| Session.Msg.Exported(reply) end
 end
 
 ## Goes on from `entry` of the tree; `session.busy` while a turn or a compaction runs. The clients get `resync`.
 def branch(address: Address[Session.Msg], entry: Int) -> Result[Protocol.Branched]
-  moved: Result[Result[Protocol.Branched]] = Actor.call(address, Session.CALL_MS) do |reply|
-    Session.Msg.Branch(entry, reply)
-  end
-
-  ok(try try moved)
+  called(address) do |reply| Session.Msg.Branch(entry, reply) end
 end
 
 ## Writes a new session file with the history up to `entry` (as `branch`), all of it when none; `session.busy` while a
 ## turn or a compaction runs.
 def copy(address: Address[Session.Msg], entry: Optional[Int], to: Session.Copying) -> Result[Session.Copied]
-  copied: Result[Result[Session.Copied]] = Actor.call(address, Session.CALL_MS) do |reply|
-    Session.Msg.Copy(entry, to, reply)
-  end
-
-  ok(try try copied)
+  called(address) do |reply| Session.Msg.Copy(entry, to, reply) end
 end
 
 private
@@ -355,6 +305,19 @@ end
 # A stop for a turn that is no longer the running one stops nothing.
 def stops?(state: Session.State, turn_id: Optional[String]) -> Bool
   turn_id.none? or state.turn.map { |turn| turn.id } == turn_id
+end
+
+## Calls the session with the message `make` builds of its reply, whose answer is itself a `Result`: the call
+## error and the answer error both come back.
+def called[T](address: Address[Session.Msg], make: Fn[Actor.Reply[Result[T]], Session.Msg]) -> Result[T]
+  sent: Result[Result[T]] = Actor.call(address, Session.CALL_MS) do |reply| make.call(reply) end
+  ok(try try sent)
+end
+
+## `called` for a message whose answer says only whether it worked.
+def called_void(address: Address[Session.Msg], make: Fn[Actor.Reply[Result[Void]], Session.Msg]) -> Result[Void]
+  try called(address, make)
+  ok()
 end
 
 def handle(state: Session.State, msg: Session.Msg) -> Actor.Step[Session.State]

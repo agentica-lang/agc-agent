@@ -941,31 +941,37 @@ end
 def bound_sessions(store: Store) -> Void
   return if ATS.keys(store.cells).size < MAX_SESSIONS
 
-  soonest_key: Optional[String] = none
-  soonest_expiry = 0
-  for key in ATS.keys(store.cells)
-    expiry = 0
-    for stored in option_list(stored_in(store.cells, key))
-      expiry = session_expiry(stored)
+  evict_earliest(store.cells, &session_expiry)
+end
+
+## Out of `cells`, the entry whose stored value scores earliest (`score_of` reads it; a missing entry scores 0);
+## the key itself breaks ties, deterministically.
+def evict_earliest(cells: ATS[String, String], score_of: Fn[String, Int]) -> Void
+  chosen_key: Optional[String] = none
+  chosen_score = 0
+  for key in ATS.keys(cells)
+    score = 0
+    for stored in option_list(stored_in(cells, key))
+      score = score_of.call(stored)
     end
 
-    evict = soonest_key.none?
-    if expiry < soonest_expiry
+    evict = chosen_key.none?
+    if score < chosen_score
       evict = true
-    elsif expiry == soonest_expiry
-      for current in option_list(soonest_key)
+    elsif score == chosen_score
+      for current in option_list(chosen_key)
         evict = key.compare(current) < 0
       end
     end
 
     if evict
-      soonest_key = some(key)
-      soonest_expiry = expiry
+      chosen_key = some(key)
+      chosen_score = score
     end
   end
 
-  for key in option_list(soonest_key)
-    ATS.delete(store.cells, key)
+  for key in option_list(chosen_key)
+    ATS.delete(cells, key)
   end
 end
 
@@ -1053,10 +1059,7 @@ end
 def login_at(store: Store, conn: Bond.Conn, path: String, username: String, password: String) -> Result[Bond.Conn]
   case Users.snapshot(path)
     ok(before) -> login_loaded(store, conn, path, before, username, password)
-    error(e) ->
-      Logger.warning("webui login: the users file did not load: #{e.message}")
-      audit(username, "users-unavailable")
-      ok(users_unavailable(conn))
+    error(e) -> load_failed(conn, username, e)
   end
 end
 
@@ -1070,10 +1073,7 @@ def login_loaded(
 ) -> Result[Bond.Conn]
   case Users.load(path)
     ok(accounts) -> login_recheck(store, conn, path, accounts, before, username, password)
-    error(e) ->
-      Logger.warning("webui login: the users file did not load: #{e.message}")
-      audit(username, "users-unavailable")
-      ok(users_unavailable(conn))
+    error(e) -> load_failed(conn, username, e)
   end
 end
 
@@ -1101,11 +1101,15 @@ def login_recheck(
       # Missing at both snapshots: no account can match, but the failure still pays the nobody verify.
       Password.verify_nobody()
       failed_login(store, conn, username)
-    error(e) ->
-      Logger.warning("webui login: the users file did not load: #{e.message}")
-      audit(username, "users-unavailable")
-      ok(users_unavailable(conn))
+    error(e) -> load_failed(conn, username, e)
   end
+end
+
+## The users file did not load: warn, audit and answer as unavailable.
+def load_failed(conn: Bond.Conn, username: String, e: Error) -> Result[Bond.Conn]
+  Logger.warning("webui login: the users file did not load: #{e.message}")
+  audit(username, "users-unavailable")
+  ok(users_unavailable(conn))
 end
 
 def snap_changed?(before: Optional[Users.FileSnap], after: Optional[Users.FileSnap]) -> Bool
@@ -1240,32 +1244,7 @@ end
 
 # The one entry with the oldest last failure (the name itself breaks ties, deterministically).
 def evict_oldest_failure(store: Store) -> Void
-  oldest_key: Optional[String] = none
-  oldest_last = 0
-  for key in ATS.keys(store.failures)
-    last = 0
-    for stored in option_list(stored_in(store.failures, key))
-      last = failure_last(stored)
-    end
-
-    evict = oldest_key.none?
-    if last < oldest_last
-      evict = true
-    elsif last == oldest_last
-      for current in option_list(oldest_key)
-        evict = key.compare(current) < 0
-      end
-    end
-
-    if evict
-      oldest_key = some(key)
-      oldest_last = last
-    end
-  end
-
-  for key in option_list(oldest_key)
-    ATS.delete(store.failures, key)
-  end
+  evict_earliest(store.failures, &failure_last)
 end
 
 def clear_failure_entry(store: Store, username: String) -> Void

@@ -96,6 +96,17 @@ def no_custom_tools(provider: String, request: Types.Request) -> Result[Void]
   ok()
 end
 
+## The value of `value` as a list: itself when present, empty when absent.
+def option_list[T](value: Optional[T]) -> List[T]
+  case value
+    some(v) -> [v]
+    none -> []
+  end
+end
+
+## A fold of `events` over the turn `turn`.
+def fold[S](turn: S, events: List[Types.Event]) -> Types.Fold[S] = Types.Fold(state: turn, events: events)
+
 private
 
 def unsupported(provider: String, name: String) -> Result[Void]

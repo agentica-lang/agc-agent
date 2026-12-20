@@ -109,7 +109,7 @@ A package is added by the phase that needs it, never as an empty folder.
   `tools/jscpd/package-lock.json` and installed with `npm ci`, so it needs Node): `.agc` files under `src/`
   only, read through the ruby tokenizer (`formatsExts`; jscpd 5.x loads no external tree-sitter grammar),
   renamed clones and similar functions on, and a threshold that holds the measured baseline duplication
-  (3.38% when added). Ratchet it down as clones are refactored away; a PR that must add a clone refactors
+  (2.73% when it was last ratcheted down). Ratchet it down as clones are refactored away; a PR that must add a clone refactors
   first, or raises the threshold with the reason in its body. `check` runs it whole regardless of `PACKAGES`,
   so the core-check and packages CI jobs each scan once. Part of `check`, so CI gates on it.
 - `make smoke-llama`: fetches llama.cpp and Qwen2.5-0.5B (pinned in

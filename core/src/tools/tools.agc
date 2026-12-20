@@ -222,7 +222,7 @@ end
 
 ## The first lines of a result for the clients, none when it has one line at most (its summary shows it).
 def shown_output(text: String) -> Optional[String]
-  lines = text.strip.split("\n").map { |line| without_cr(line) }
+  lines = text.strip.split("\n").map { |line| Spec.without_cr(line) }
   return none if lines.size <= 1
 
   shown = lines.take(OUTPUT_LINES)
@@ -280,12 +280,6 @@ def edited(text: String, old: String, new: String, all: Bool) -> String
   return shown if not all or more <= 0 or shown == ""
 
   "#{shown}\n... and #{more} more"
-end
-
-def without_cr(line: String) -> String
-  return line.slice(0, line.length - 1) if line.end_with?("\r")
-
-  line
 end
 
 def nonempty(text: String) -> Optional[String]

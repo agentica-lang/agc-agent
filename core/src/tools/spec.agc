@@ -193,6 +193,13 @@ end
 ## `null` for a required field or for `path`, so a `null` path is no "default path". A `null` for another optional
 ## field is the same as leaving it out.
 ## The background jobs of `ctx`, or why there are none.
+## `line` without a trailing CR (a line of a CRLF text).
+def without_cr(line: String) -> String
+  return line.slice(0, line.length - 1) if line.end_with?("\r")
+
+  line
+end
+
 def jobs_of(ctx: Context) -> Result[Jobs]
   case ctx.jobs
     some(found) -> ok(found)

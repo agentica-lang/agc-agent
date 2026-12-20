@@ -57,19 +57,19 @@ def request_body(request: Types.Request) -> Result[String]
     body = body.put("tool_choice", JSON.from(tool_choice(request.tool_choice)))
   end
 
-  for limit in option_list(request.max_tokens)
+  for limit in Body.option_list(request.max_tokens)
     body = body.put("max_tokens", JSON.from(limit))
   end
 
-  for effort in option_list(request.effort)
+  for effort in Body.option_list(request.effort)
     body = body.put("reasoning_effort", JSON.from(effort))
   end
 
-  for temperature in option_list(request.temperature)
+  for temperature in Body.option_list(request.temperature)
     body = body.put("temperature", JSON.from(temperature))
   end
 
-  for seed in option_list(request.seed)
+  for seed in Body.option_list(request.seed)
     body = body.put("seed", JSON.from(seed))
   end
 
@@ -161,7 +161,7 @@ def take_step(turn: Turn, data: String) -> Result[Step]
     step = take_choice(step, choice)
   end
 
-  for usage in option_list(chunk.usage)
+  for usage in Body.option_list(chunk.usage)
     used = to_usage(usage)
     step = Step(turn: step.turn.with(usage: used), events: step.events.push(Types.Event.UsageUpdate(used)))
   end
@@ -176,13 +176,6 @@ def stop_reason(name: String) -> StopReason
     "length" -> StopReason.MaxTokens
     "content_filter" -> StopReason.Refusal
     _ -> StopReason.Other(name)
-  end
-end
-
-def option_list[T](value: Optional[T]) -> List[T]
-  case value
-    some(x) -> [x]
-    none -> []
   end
 end
 
@@ -320,12 +313,12 @@ end
 
 def take_choice(step: Step, choice: Choice) -> Step
   result = step
-  for delta in option_list(choice.delta)
-    for text in option_list(delta.reasoning_content)
+  for delta in Body.option_list(choice.delta)
+    for text in Body.option_list(delta.reasoning_content)
       result = take_text(result, PartKind.Thinking, text)
     end
 
-    for text in option_list(delta.content)
+    for text in Body.option_list(delta.content)
       result = take_text(result, PartKind.Text, text)
     end
 
@@ -334,7 +327,7 @@ def take_choice(step: Step, choice: Choice) -> Step
     end
   end
 
-  for reason in option_list(choice.finish_reason)
+  for reason in Body.option_list(choice.finish_reason)
     result = result.with(turn: result.turn.with(finish: some(reason)))
   end
 
@@ -413,12 +406,12 @@ end
 
 def to_usage(usage: WireUsage) -> Types.Usage
   cached = 0
-  for details in option_list(usage.prompt_tokens_details)
+  for details in Body.option_list(usage.prompt_tokens_details)
     cached = details.cached_tokens.unwrap_or(0)
   end
 
   reasoning = 0
-  for details in option_list(usage.completion_tokens_details)
+  for details in Body.option_list(usage.completion_tokens_details)
     reasoning = details.reasoning_tokens.unwrap_or(0)
   end
 

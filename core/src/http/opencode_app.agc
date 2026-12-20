@@ -255,15 +255,14 @@ def list_sessions(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.C
     parent: query_text(conn, "parentID"),
   )
 
-  directory_param = query_text(conn, "directory")
-  if not directory_param.empty?
-    state = state.with(directory: canonical_directory(directory_param))
-  end
+  state = with_query(
+    state,
+    conn,
+    "directory",
+    ->(s: Types.SessionCursor, v: String) { s.with(directory: canonical_directory(v)) },
+  )
 
-  order_param = query_text(conn, "order")
-  if not order_param.empty?
-    state = state.with(order: order_param)
-  end
+  state = with_query(state, conn, "order", ->(s: Types.SessionCursor, v: String) { s.with(order: v) })
 
   cursor = query_text(conn, "cursor")
   if not cursor.empty?
@@ -293,8 +292,8 @@ def list_sessions(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.C
         )
       }
 
-      previous = cursor_at(state, previous_start(state.start, limit))
-      next = cursor_at(state, next_start(state.start, limit, ordered.size))
+      previous = cursor_at(state, previous_start(state.start, limit), &session_moved, &encode_session_cursor)
+      next = cursor_at(state, next_start(state.start, limit, ordered.size), &session_moved, &encode_session_cursor)
       ok(json(conn, 200, Wire.encode_session_list(page, previous, next)))
 
     error(_) -> ok(unknown_error(conn))
@@ -388,16 +387,35 @@ def in_named_location(conn: Bond.Conn, directory: String) -> Bool
   named.empty? or directory == named
 end
 
-def get_session(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.Conn]
-  oc_id = try Bond.param(conn, "sessionID")
+## The block over the session `sessionID` names, in its named location: the not-found and snapshot-error answers
+## are `session_not_found` and `session_error`, as the session reads of this app have always answered.
+def with_session(
+  sessions: Sessions.Sessions,
+  conn: Bond.Conn,
+  act: Fn[String, Protocol.Session, Result[Bond.Conn]],
+) -> Result[Bond.Conn]
+  with_named_session(sessions, conn, try Bond.param(conn, "sessionID"), act)
+end
+
+## `with_session` over a session id the handler already read (because another parameter comes first).
+def with_named_session(
+  sessions: Sessions.Sessions,
+  conn: Bond.Conn,
+  oc_id: String,
+  act: Fn[String, Protocol.Session, Result[Bond.Conn]],
+) -> Result[Bond.Conn]
   case Sessions.snapshot(sessions, Translate.finn_session_id(oc_id))
     ok(snapshot) ->
       return ok(session_not_found(conn, oc_id)) if not in_named_location(conn, snapshot.cwd)
 
-      ok(json(conn, 200, session_data(sessions, snapshot)))
+      act.call(oc_id, snapshot)
 
     error(e) -> ok(session_error(conn, oc_id, e))
   end
+end
+
+def get_session(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.Conn]
+  with_session(sessions, conn) do |_oc_id, snapshot| ok(json(conn, 200, session_data(sessions, snapshot))) end
 end
 
 def session_data(sessions: Sessions.Sessions, snapshot: Protocol.Session) -> String
@@ -412,31 +430,18 @@ def session_data(sessions: Sessions.Sessions, snapshot: Protocol.Session) -> Str
 end
 
 def list_messages(sessions: Sessions.Sessions, hub: Optional[Hub.Hub], conn: Bond.Conn) -> Result[Bond.Conn]
-  oc_id = try Bond.param(conn, "sessionID")
-  case Sessions.snapshot(sessions, Translate.finn_session_id(oc_id))
-    ok(snapshot) ->
-      return ok(session_not_found(conn, oc_id)) if not in_named_location(conn, snapshot.cwd)
-
-      ok(messages_answer(sessions, hub, conn, snapshot))
-
-    error(e) -> ok(session_error(conn, oc_id, e))
-  end
+  with_session(sessions, conn) do |_oc_id, snapshot| ok(messages_answer(sessions, hub, conn, snapshot)) end
 end
 
 def get_message(sessions: Sessions.Sessions, hub: Optional[Hub.Hub], conn: Bond.Conn) -> Result[Bond.Conn]
   oc_id = try Bond.param(conn, "sessionID")
   message_id = try Bond.param(conn, "messageID")
-  case Sessions.snapshot(sessions, Translate.finn_session_id(oc_id))
-    ok(snapshot) ->
-      return ok(session_not_found(conn, oc_id)) if not in_named_location(conn, snapshot.cwd)
+  with_named_session(sessions, conn, oc_id) do |_oc_id, snapshot|
+    groups = groups_with_turn(sessions, hub, snapshot)
+    found = groups.select { |group| Translate.id_of(group, snapshot.id) == message_id }
+    return ok(json(conn, 404, Wire.encode_message_not_found(oc_id, message_id))) if found.empty?
 
-      groups = groups_with_turn(sessions, hub, snapshot)
-      found = groups.select { |group| Translate.id_of(group, snapshot.id) == message_id }
-      return ok(json(conn, 404, Wire.encode_message_not_found(oc_id, message_id))) if found.empty?
-
-      ok(json(conn, 200, "{\"data\":#{encoded_groups(sessions, snapshot, found)[0]}}"))
-
-    error(e) -> ok(session_error(conn, oc_id, e))
+    ok(json(conn, 200, "{\"data\":#{encoded_groups(sessions, snapshot, found)[0]}}"))
   end
 end
 
@@ -444,38 +449,29 @@ end
 ## it: the inbox is what the event hub has told the app waits (`session.inbox.enqueued` and not yet delivered or
 ## cancelled), so it is empty for a message that the hub did not see.
 def list_inbox(sessions: Sessions.Sessions, hub: Optional[Hub.Hub], conn: Bond.Conn) -> Result[Bond.Conn]
-  oc_id = try Bond.param(conn, "sessionID")
-  case Sessions.snapshot(sessions, Translate.finn_session_id(oc_id))
-    ok(snapshot) ->
-      return ok(session_not_found(conn, oc_id)) if not in_named_location(conn, snapshot.cwd)
-
-      created = updated_s_of(sessions, snapshot.id) * 1000
-      items = in_flight(hub, snapshot.id).map { |track| Events.waiting_texts(track) }.unwrap_or([])
-      body = items.map { |item| Wire.encode_inbox_item(item[0], oc_id, item[1], created) }.join(",")
-      ok(json(conn, 200, "{\"data\":[#{body}]}"))
-
-    error(e) -> ok(session_error(conn, oc_id, e))
+  with_session(sessions, conn) do |oc_id, snapshot|
+    created = updated_s_of(sessions, snapshot.id) * 1000
+    items = in_flight(hub, snapshot.id).map { |track| Events.waiting_texts(track) }.unwrap_or([])
+    body = items.map { |item| Wire.encode_inbox_item(item[0], oc_id, item[1], created) }.join(",")
+    ok(json(conn, 200, "{\"data\":[#{body}]}"))
   end
 end
 
 ## The approvals that wait in the session, a child's included: from the session itself, so the list is right after a
 ## reconnect or a restart of the app, as the stream only tells the ones that come.
 def list_permissions(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.Conn]
-  oc_id = try Bond.param(conn, "sessionID")
-  case Sessions.snapshot(sessions, Translate.finn_session_id(oc_id))
-    ok(snapshot) ->
-      return ok(session_not_found(conn, oc_id)) if not in_named_location(conn, snapshot.cwd)
+  with_session(sessions, conn) do |oc_id, snapshot| permission_answer(conn, oc_id, snapshot) end
+end
 
-      case Bond.param(conn, "requestID")
-        error(_) -> ok(json(conn, 200, Permission.encode_list(oc_id, snapshot.pending_approvals)))
-        ok(id) ->
-          case snapshot.pending_approvals.find { |request| Permission.request_id(request) == id }
-            ok(found) -> ok(json(conn, 200, "{\"data\":#{Permission.encode_request(oc_id, found)}}"))
-            error(_) -> ok(permission_missing(conn, id, "Permission not found"))
-          end
+## The approvals of the session with the `requestID` the query names, or all of them without one.
+def permission_answer(conn: Bond.Conn, oc_id: String, snapshot: Protocol.Session) -> Result[Bond.Conn]
+  case Bond.param(conn, "requestID")
+    error(_) -> ok(json(conn, 200, Permission.encode_list(oc_id, snapshot.pending_approvals)))
+    ok(id) ->
+      case snapshot.pending_approvals.find { |request| Permission.request_id(request) == id }
+        ok(found) -> ok(json(conn, 200, "{\"data\":#{Permission.encode_request(oc_id, found)}}"))
+        error(_) -> ok(permission_missing(conn, id, "Permission not found"))
       end
-
-    error(e) -> ok(session_error(conn, oc_id, e))
   end
 end
 
@@ -502,15 +498,7 @@ end
 ## A session's forms: the same empty list, in the session shape (`{data}` with no location wrapper), once the
 ## session is known to exist.
 def session_forms(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.Conn]
-  oc_id = try Bond.param(conn, "sessionID")
-  case Sessions.snapshot(sessions, Translate.finn_session_id(oc_id))
-    ok(snapshot) ->
-      return ok(session_not_found(conn, oc_id)) if not in_named_location(conn, snapshot.cwd)
-
-      ok(json(conn, 200, "{\"data\":[]}"))
-
-    error(e) -> ok(session_error(conn, oc_id, e))
-  end
+  with_session(sessions, conn) do |_oc_id, _snapshot| ok(json(conn, 200, "{\"data\":[]}")) end
 end
 
 ## The compaction facts of a session, from its records: the display history is never folded, so a snapshot
@@ -533,16 +521,10 @@ end
 ## The messages the model would read next: the public messages after the last compaction (the whole
 ## history when there is none), encoded as `list_messages` encodes them, with no paging.
 def session_context(sessions: Sessions.Sessions, hub: Optional[Hub.Hub], conn: Bond.Conn) -> Result[Bond.Conn]
-  oc_id = try Bond.param(conn, "sessionID")
-  case Sessions.snapshot(sessions, Translate.finn_session_id(oc_id))
-    ok(snapshot) ->
-      return ok(session_not_found(conn, oc_id)) if not in_named_location(conn, snapshot.cwd)
-
-      groups = try context_groups_of(sessions, hub, snapshot)
-      encoded = encoded_groups(sessions, snapshot, groups)
-      ok(json(conn, 200, "{\"data\":[#{encoded.join(",")}]}"))
-
-    error(e) -> ok(session_error(conn, oc_id, e))
+  with_session(sessions, conn) do |_oc_id, snapshot|
+    groups = try context_groups_of(sessions, hub, snapshot)
+    encoded = encoded_groups(sessions, snapshot, groups)
+    ok(json(conn, 200, "{\"data\":[#{encoded.join(",")}]}"))
   end
 end
 
@@ -555,89 +537,80 @@ end
 ## read); only the steps series is the one retained call (see `steps_of`); the prompt parts
 ## and buckets are not mounted, so the source is `estimated`; the one step is that last call.
 def context_usage(sessions: Sessions.Sessions, hub: Optional[Hub.Hub], conn: Bond.Conn) -> Result[Bond.Conn]
-  oc_id = try Bond.param(conn, "sessionID")
-  case Sessions.snapshot(sessions, Translate.finn_session_id(oc_id))
-    ok(snapshot) ->
-      return ok(session_not_found(conn, oc_id)) if not in_named_location(conn, snapshot.cwd)
-
-      facts = try facts_of(sessions, snapshot)
-      groups = Translate.context_groups(groups_with_turn(sessions, hub, snapshot), facts.drop_turns)
-      # The estimate is over the real text of the context groups (idle rows are not prompt messages).
-      steps = steps_of(snapshot, facts.drop_turns, groups)
-      estimated = 0
-      for group in groups
-        if group.kind != "idle"
-          estimated = estimated + Translate.estimated_count(Translate.group_chars(group))
-        end
+  with_session(sessions, conn) do |_oc_id, snapshot|
+    facts = try facts_of(sessions, snapshot)
+    groups = Translate.context_groups(groups_with_turn(sessions, hub, snapshot), facts.drop_turns)
+    # The estimate is over the real text of the context groups (idle rows are not prompt messages).
+    steps = steps_of(snapshot, facts.drop_turns, groups)
+    estimated = 0
+    for group in groups
+      if group.kind != "idle"
+        estimated = estimated + Translate.estimated_count(Translate.group_chars(group))
       end
+    end
 
-      # The measured prompt is the last call's, or 0 when Finn measured none; the estimate above stays the
-      # estimated total either way (the reference separates the two the same way).
-      measured = 0
-      last_output = 0
-      last_reasoning = 0
-      for usage in option_list(snapshot.usage)
-        measured = usage.context
-        last_output = usage.call_answer.unwrap_or(usage.call_output.unwrap_or(0))
-        last_reasoning = usage.call_reasoning.unwrap_or(0)
-      end
+    # The measured prompt is the last call's, or 0 when Finn measured none; the estimate above stays the
+    # estimated total either way (the reference separates the two the same way).
+    measured = 0
+    last_output = 0
+    last_reasoning = 0
+    for usage in option_list(snapshot.usage)
+      measured = usage.context
+      last_output = usage.call_answer.unwrap_or(usage.call_output.unwrap_or(0))
+      last_reasoning = usage.call_reasoning.unwrap_or(0)
+    end
 
-      # Media counts the images of the context groups, not of the whole (unfolded) history.
-      images = groups.flat_map { |group| group.items.flat_map { |item| item.images } }
-      media_bytes = 0
-      for image in images
-        media_bytes = media_bytes + image.size
-      end
+    # Media counts the images of the context groups, not of the whole (unfolded) history.
+    images = groups.flat_map { |group| group.items.flat_map { |item| item.images } }
+    media_bytes = 0
+    for image in images
+      media_bytes = media_bytes + image.size
+    end
 
-      # Session cache sums and misses are over every counted call the branch records persist after the last
-      # compaction (in the same facts read, by the reference rule: a miss is a call after the first whose
-      # cache read is under half its prompt) — not over the one call the snapshot retains.
-      session_input = facts.usage_input
-      session_read = facts.usage_cache_read
-      session_write = facts.usage_cache_write
-      misses = facts.usage_misses
+    # Session cache sums and misses are over every counted call the branch records persist after the last
+    # compaction (in the same facts read, by the reference rule: a miss is a call after the first whose
+    # cache read is under half its prompt) — not over the one call the snapshot retains.
+    session_input = facts.usage_input
+    session_read = facts.usage_cache_read
+    session_write = facts.usage_cache_write
+    misses = facts.usage_misses
 
-      last_step_input = 0
-      last_step_read = 0
-      last_step_write = 0
-      for step in steps
-        last_step_input = step.input
-        last_step_read = step.cache_read
-        last_step_write = step.cache_write
-      end
+    last_step_input = 0
+    last_step_read = 0
+    last_step_write = 0
+    for step in steps
+      last_step_input = step.input
+      last_step_read = step.cache_read
+      last_step_write = step.cache_write
+    end
 
-      through_seq = 0
-      if snapshot.history.size > 0
-        through_seq = snapshot.history.size - 1
-      end
+    through_seq = through_seq_of(snapshot)
 
-      info = Types.ContextUsageInfo(
-        session_id: Translate.session_id(snapshot.id),
-        through_seq: through_seq,
-        compacted: facts.count > 0,
-        compaction_count: facts.count,
-        estimated_total: estimated,
-        window_measured: measured,
-        window_limit: window_limit(sessions, snapshot),
-        window_last_output: last_output,
-        window_last_reasoning: last_reasoning,
-        window_model_id: resolved_model_id(sessions, snapshot.model, snapshot.provider, snapshot.api),
-        window_provider_id: Translate.provider_of(snapshot.provider, snapshot.api),
-        cache_last_input: last_step_input,
-        cache_last_read: last_step_read,
-        cache_last_write: last_step_write,
-        cache_session_input: session_input,
-        cache_session_read: session_read,
-        cache_session_write: session_write,
-        cache_misses: misses,
-        media_count: images.size,
-        media_bytes: media_bytes,
-        steps: steps,
-      )
+    info = Types.ContextUsageInfo(
+      session_id: Translate.session_id(snapshot.id),
+      through_seq: through_seq,
+      compacted: facts.count > 0,
+      compaction_count: facts.count,
+      estimated_total: estimated,
+      window_measured: measured,
+      window_limit: window_limit(sessions, snapshot),
+      window_last_output: last_output,
+      window_last_reasoning: last_reasoning,
+      window_model_id: resolved_model_id(sessions, snapshot.model, snapshot.provider, snapshot.api),
+      window_provider_id: Translate.provider_of(snapshot.provider, snapshot.api),
+      cache_last_input: last_step_input,
+      cache_last_read: last_step_read,
+      cache_last_write: last_step_write,
+      cache_session_input: session_input,
+      cache_session_read: session_read,
+      cache_session_write: session_write,
+      cache_misses: misses,
+      media_count: images.size,
+      media_bytes: media_bytes,
+      steps: steps,
+    )
 
-      ok(json(conn, 200, "{\"data\":#{Wire.encode_context_usage(info)}}"))
-
-    error(e) -> ok(session_error(conn, oc_id, e))
+    ok(json(conn, 200, "{\"data\":#{Wire.encode_context_usage(info)}}"))
   end
 end
 
@@ -750,64 +723,55 @@ end
 ## last call's measured prompt, or 0 when none was measured — never the estimate, which the parts carry.
 ## Each part is titled by the id the app knows it by.
 def context_raw(sessions: Sessions.Sessions, hub: Optional[Hub.Hub], conn: Bond.Conn) -> Result[Bond.Conn]
-  oc_id = try Bond.param(conn, "sessionID")
-  case Sessions.snapshot(sessions, Translate.finn_session_id(oc_id))
-    ok(snapshot) ->
-      return ok(session_not_found(conn, oc_id)) if not in_named_location(conn, snapshot.cwd)
+  with_session(sessions, conn) do |_oc_id, snapshot|
+    groups = try context_groups_of(sessions, hub, snapshot)
+    parts: List[Types.RawPart] = []
+    offset = 0
+    position = 0
+    for group in groups
+      at = position
+      position = position + 1
+      next if group.kind == "idle"
 
-      groups = try context_groups_of(sessions, hub, snapshot)
-      parts: List[Types.RawPart] = []
-      offset = 0
-      position = 0
-      for group in groups
-        at = position
-        position = position + 1
-        next if group.kind == "idle"
-
-        role = "assistant"
-        if group.kind == "user"
-          role = "user"
-        end
-
-        chars = Translate.group_chars(group)
-        tokens = Translate.estimated_count(chars)
-        parts = parts.push(
-          Types.RawPart(
-            index: parts.size,
-            wire: "messages[#{at}]",
-            role: role,
-            title: Translate.id_of(group, snapshot.id),
-            chars: chars,
-            tokens: tokens,
-            offset_tokens: offset,
-          ),
-        )
-
-        offset = offset + tokens
+      role = "assistant"
+      if group.kind == "user"
+        role = "user"
       end
 
-      measured = 0
-      for usage in option_list(snapshot.usage)
-        measured = usage.context
-      end
-
-      through_seq = 0
-      if snapshot.history.size > 0
-        through_seq = snapshot.history.size - 1
-      end
-
-      info = Types.RawInfo(
-        session_id: Translate.session_id(snapshot.id),
-        through_seq: through_seq,
-        measured_prompt: measured,
-        parts: parts,
-        model_id: resolved_model_id(sessions, snapshot.model, snapshot.provider, snapshot.api),
-        provider_id: Translate.provider_of(snapshot.provider, snapshot.api),
+      chars = Translate.group_chars(group)
+      tokens = Translate.estimated_count(chars)
+      parts = parts.push(
+        Types.RawPart(
+          index: parts.size,
+          wire: "messages[#{at}]",
+          role: role,
+          title: Translate.id_of(group, snapshot.id),
+          chars: chars,
+          tokens: tokens,
+          offset_tokens: offset,
+        ),
       )
 
-      ok(json(conn, 200, "{\"data\":#{Wire.encode_raw_info(info)}}"))
+      offset = offset + tokens
+    end
 
-    error(e) -> ok(session_error(conn, oc_id, e))
+    measured = 0
+    for usage in option_list(snapshot.usage)
+      measured = usage.context
+    end
+
+    through_seq = through_seq_of(snapshot)
+
+    info = Types.RawInfo(
+      session_id: Translate.session_id(snapshot.id),
+      through_seq: through_seq,
+      measured_prompt: measured,
+      parts: parts,
+      model_id: resolved_model_id(sessions, snapshot.model, snapshot.provider, snapshot.api),
+      provider_id: Translate.provider_of(snapshot.provider, snapshot.api),
+    )
+
+    ok(json(conn, 200, "{\"data\":#{Wire.encode_raw_info(info)}}"))
   end
 end
 
@@ -1053,10 +1017,7 @@ def messages_answer(
   end
 
   state = Types.MessagesCursor(order: "desc", start: 0, kind: query_text(conn, "type"))
-  order_param = query_text(conn, "order")
-  if not order_param.empty?
-    state = state.with(order: order_param)
-  end
+  state = with_query(state, conn, "order", ->(s: Types.MessagesCursor, v: String) { s.with(order: v) })
 
   cursor = query_text(conn, "cursor")
   if not cursor.empty?
@@ -1083,8 +1044,9 @@ def messages_answer(
 
   page = encoded_groups(sessions, snapshot, page_of(ordered, state.start, limit))
 
-  previous = messages_cursor_at(state, previous_start(state.start, limit))
-  next = messages_cursor_at(state, next_start(state.start, limit, ordered.size))
+  previous = cursor_at(state, previous_start(state.start, limit), &messages_moved, &encode_messages_cursor)
+  next = cursor_at(state, next_start(state.start, limit, ordered.size), &messages_moved, &encode_messages_cursor)
+
   json(conn, 200, "{\"data\":[#{page.join(",")}],\"cursor\":#{Wire.encode_cursor(previous, next)}}")
 end
 
@@ -1714,21 +1676,45 @@ def resolved_model_id(
   end
 end
 
+## The last history row a context answer covers: the history's size less one, or 0 when it is empty.
+def through_seq_of(snapshot: Protocol.Session) -> Int
+  seq = 0
+  if snapshot.history.size > 0
+    seq = snapshot.history.size - 1
+  end
+
+  seq
+end
+
+## `state` with the query parameter `name` applied by `apply` when it is present, else `state`.
+def with_query[T](state: T, conn: Bond.Conn, name: String, apply: Fn[T, String, T]) -> T
+  text = query_text(conn, name)
+  return state if text.empty?
+
+  apply.call(state, text)
+end
+
+## The fields of a cursor `text` of `size` fields, its order (`asc`/`desc`) first: every other shape is invalid.
+def cursor_parts(text: String, size: Int) -> Result[List[String]]
+  parts = text.split("|")
+  return error("the cursor is not valid") if parts.size != size
+  return error("the cursor is not valid") if parts[0] != "asc" and parts[0] != "desc"
+
+  ok(parts)
+end
+
 ## The cursors carry their page's order and filters (upstream's contract), so following one needs no
 ## other parameter: a present cursor replaces the query's order and filters entirely.
-def cursor_at(state: Types.SessionCursor, start: Optional[Int]) -> Optional[String]
+def cursor_at[T](state: T, start: Optional[Int], moved: Fn[T, Int, T], encode: Fn[T, String]) -> Optional[String]
   case start
-    some(offset) -> some(encode_session_cursor(state.with(start: offset)))
+    some(offset) -> some(encode.call(moved.call(state, offset)))
     none -> none
   end
 end
 
-def messages_cursor_at(state: Types.MessagesCursor, start: Optional[Int]) -> Optional[String]
-  case start
-    some(offset) -> some(encode_messages_cursor(state.with(start: offset)))
-    none -> none
-  end
-end
+def session_moved(state: Types.SessionCursor, start: Int) -> Types.SessionCursor = state.with(start: start)
+
+def messages_moved(state: Types.MessagesCursor, start: Int) -> Types.MessagesCursor = state.with(start: start)
 
 def previous_start(start: Int, limit: Int) -> Optional[Int]
   return none if start == 0
@@ -1760,10 +1746,7 @@ def encode_session_cursor(state: Types.SessionCursor) -> String
 end
 
 def decode_session_cursor(text: String) -> Result[Types.SessionCursor]
-  parts = text.split("|")
-  return error("the cursor is not valid") if parts.size != 7
-
-  return error("the cursor is not valid") if parts[0] != "asc" and parts[0] != "desc"
+  parts = try cursor_parts(text, 7)
 
   case parts[1].to_i
     ok(start) if start >= 0 ->
@@ -1788,10 +1771,7 @@ def encode_messages_cursor(state: Types.MessagesCursor) -> String
 end
 
 def decode_messages_cursor(text: String) -> Result[Types.MessagesCursor]
-  parts = text.split("|")
-  return error("the cursor is not valid") if parts.size != 3
-
-  return error("the cursor is not valid") if parts[0] != "asc" and parts[0] != "desc"
+  parts = try cursor_parts(text, 3)
 
   case parts[1].to_i
     ok(start) if start >= 0 -> ok(Types.MessagesCursor(order: parts[0], start: start, kind: unescape_field(parts[2])))

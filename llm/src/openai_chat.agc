@@ -8,15 +8,16 @@ import Wire from "openai_chat_wire"
 ## The provider for an API at `base_url` (such as `http://127.0.0.1:8080/v1`). An empty `api_key` sends no
 ## `Authorization` header.
 def openai_chat(base_url: String, api_key: String = "", options: Http.Options = Http.Options()) -> Api.Provider
-  wire = Http.Wire(
-    path: "/chat/completions",
-    headers: &Http.bearer,
-    body: &Wire.request_body,
-    begin: &Wire.new_turn,
-    take: &Wire.take,
-    ended: &Wire.ended?,
-    finish: &Wire.finish,
+  Http.provider_at(
+    "openai_chat",
+    "/chat/completions",
+    base_url,
+    api_key,
+    options,
+    &Wire.request_body,
+    &Wire.new_turn,
+    &Wire.take,
+    &Wire.ended?,
+    &Wire.finish,
   )
-
-  Http.provider("openai_chat", Http.Config(base_url: base_url.strip, api_key: api_key, options: options), wire)
 end
