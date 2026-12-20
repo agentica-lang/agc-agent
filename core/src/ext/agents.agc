@@ -1603,7 +1603,7 @@ def wake_now(
       body = deliver(answer, saving)
     end
 
-    text = "#{head(display, session.provider, session.model, reason)}\n#{body}"
+    text = ([head(display, session.provider, session.model, reason)] + unfinished(session, reason) + [body]).join("\n")
     # The answer names its child's id for `agent_send` and `agent_delete`, since two children of one profile share
     # a head; a retained child's id also stays for `agent_list` after a restart.
     kept: List[String] = host.retained.call().unwrap_or([])
@@ -1616,6 +1616,21 @@ def wake_now(
 
     _ = answer_with(host, own, child, turn, text)
   end
+end
+
+# What the wake of a turn that did not end as asked says before the child's last text, which reads as progress of a
+# child that still works: why the turn ended, and that nothing more comes by itself.
+def unfinished(session: Protocol.Session, reason: String) -> List[String]
+  return [] if ["end_turn", "ended"].include?(reason) or session.turn_id.some? or session.history.empty?
+
+  last = session.history.last
+  return [] if last.stop.none?
+
+  why = last.failure.map { |failure| " (#{failure.kind}: #{failure.message})" }.unwrap_or("")
+  [
+    "The turn ended before the task was done#{why}. The subagent is idle and sends nothing more by itself: " +
+    "continue it with agent_send, or give the task to another. Its last text, not a final report:",
+  ]
 end
 
 # The parent's wake with a child's answer, through the most specific door the handle has.

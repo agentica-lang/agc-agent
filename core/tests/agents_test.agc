@@ -390,6 +390,28 @@ def test_a_timeout_stops_the_child_turn_and_keeps_a_partial_answer() -> Result[V
   end
 end
 
+# The wake of a child whose turn failed says why, and that the child works no more.
+def test_a_failed_child_turn_wakes_the_parent_with_its_error() -> Result[Void]
+  setup = H.Setup(
+    replies: ["agent_one.sse", "400:bad_request.json", "text.sse"],
+    approvals: false,
+    max_rounds: some(1),
+  )
+
+  H.using(setup) do |h|
+    parent = try H.new_session(h)
+    a = try H.subscribe(h, parent)
+    _ = try H.send(h, parent, "Go.")
+    a = try H.until(a, Protocol.EventKind.TurnFinished)
+    a = try H.until(a, Protocol.EventKind.TurnFinished)
+    H.close(a)
+    texts = (try H.session(h, parent)).history.map { |m| m.text }
+    wake = texts.select { |t| t.include?("[subagent ") }.join("\n")
+    try Test.assert(wake.include?("(llm.invalid_request: "), "the wake names no error: #{wake}")
+    Test.assert(wake.include?("The subagent is idle"), "the wake does not say that the child ended: #{wake}")
+  end
+end
+
 # Refused inputs fail the call, not the turn: no task, an unknown profile, and a stranger's id.
 def test_refused_inputs_fail_the_call() -> Result[Void]
   try refused_input("agent_bad_tasks.sse", "agent needs at least one task")
