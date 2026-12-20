@@ -479,6 +479,10 @@ def done(board: Board, session: String, id: String, waited: Waited, reply: Actor
   end
 
   case jobs_of(board, session).get(id)
+    some(record) if record.state != "running" ->
+      # The watcher asks again when the answer to its first call came late.
+      Actor.reply(reply, ok(info_of(record)))
+      board
     some(record) ->
       ended = record.with(
         state: "exited",

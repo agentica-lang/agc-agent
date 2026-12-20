@@ -554,7 +554,9 @@ def test_a_note_of_a_forgotten_session_does_not_reach_the_next_one() -> Result[V
   _ = try handle.start.call(first)
   told = [try notes.recv(5000), try notes.recv(5000)]
   try Test.eq(told, ["job-1", "job-2"])
-  done(s)
+  # `done` returns once every watcher and retry ended, so nothing can tell a note after it.
+  try done(s)
+  Test.eq(notes.recv(0).ok?, false)
 end
 
 # Many completed jobs: `list` shows a bounded most-recent set with the total, long commands are truncated in it,

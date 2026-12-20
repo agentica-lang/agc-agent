@@ -160,7 +160,9 @@ def start(given: Config.Options, store: Optional[Store.Port] = none) -> Sessions
   registry = Actor.start(Actor.Behaviour(init: init, handle: &handle, terminate: some(&terminate)))
   # The jobs' startup replay tells the sessions that ended a job unnotified, through this registry.
   Jobs.attach(jobs_ref) do |session, id, text|
-    woke = SessionActor.wake(try find_at(registry.address, session), text, "job:#{id}")
+    started = (try jobs.info.call(session, id)).started_ms
+    address = try find_same(registry.address, session) do |created| created <= started end
+    woke = SessionActor.wake(address, text, "job:#{id}")
     case woke
       ok(_) -> ok()
       error(e) -> error(e.message, kind: e.kind)
@@ -1229,6 +1231,8 @@ end
 struct Reach
   at: Address[Msg]
   session: String
+  ## When the session was made: it tells the session from a later one under the same id.
+  created_ms: Int
   ## The session that started this one; none for a session of its own. A child wakes it with its answers.
   parent: Optional[String] = none
 end
@@ -2552,6 +2556,16 @@ def find_at(at: Address[Msg], id: String) -> Result[Address[SessionActor.Msg]]
   resolve_found(found, id)
 end
 
+## `find_at`, refused when `same` does not take the time at which the session was made. The time is read after the
+## address: a session is only ever replaced by a later one, so the address is not of one later than the time read.
+def find_same(at: Address[Msg], id: String, same: Fn[Int, Bool]) -> Result[Address[SessionActor.Msg]]
+  address = try find_at(at, id)
+  all: List[Entry] = try Actor.call(at, CALL_MS) do |reply| Msg.List(reply) end
+  return ok(address) if all.any? { |entry| entry.summary.id == id and same.call(entry.header.created_ms) }
+
+  error("no session #{id}", kind: Protocol.KIND_SESSION_NOT_FOUND)
+end
+
 ## The address `found` resolved to: ready at once, or the channel that gets it once its load ends.
 def resolve_found(found: Result[Result[Found]], id: String) -> Result[Address[SessionActor.Msg]]
   case try try found
@@ -2630,7 +2644,7 @@ end
 
 # The handle of the session of `header` on itself and its children (`Core.Host`), through the registry at `at`.
 def host_of(at: Address[Msg], options: Config.Options, header: Store.Header) -> Extensions.Host
-  reach = Reach(at: at, session: header.id, parent: header.parent)
+  reach = Reach(at: at, session: header.id, created_ms: header.created_ms, parent: header.parent)
   Extensions.Host(
     create: ->(child: Extensions.NewChild) { child_created(at, options, header, child) },
     send: ->(id: String, text: String) { host_send(reach, id, text) },
@@ -2657,7 +2671,10 @@ end
 # A wake of the session itself or its parent, with the source it was given (a job's end note: `job:ID`); other ids
 # are refused, as `host_send` refuses them.
 def host_wake(reach: Reach, id: String, text: String, source: String) -> Result[Protocol.MessageAccepted]
-  return SessionActor.wake(try find_at(reach.at, id), text, source) if id == reach.session
+  if id == reach.session
+    address = try find_same(reach.at, id) do |created| created == reach.created_ms end
+    return SessionActor.wake(address, text, source)
+  end
 
   for parent in option_list(reach.parent)
     return SessionActor.wake(try find_at(reach.at, id), text, source) if id == parent
