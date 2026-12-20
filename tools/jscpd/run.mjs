@@ -110,7 +110,11 @@ async function main() {
   const thresholdArg = arg("--threshold");
   const threshold =
     thresholdArg === undefined ? configThreshold : configNumber(Number(thresholdArg), "--threshold");
-  const failOnEmpty = config.failOnEmpty ?? false;
+  if ("failOnEmpty" in config && typeof config.failOnEmpty !== "boolean") {
+    console.error(`jscpd: config failOnEmpty must be a boolean, got ${String(config.failOnEmpty)}`);
+    process.exit(2);
+  }
+  const failOnEmpty = config.failOnEmpty === true;
 
   const here = dirname(fileURLToPath(import.meta.url));
   const requireJscpd = createRequire(join(here, "noop.js"));
@@ -118,10 +122,18 @@ async function main() {
   const { TokensMap } = requireJscpd("@jscpd/tokenizer");
   const { ConsoleFullReporter, FragmentsHook, InFilesDetector } = requireJscpd("@jscpd/finder");
 
-  const Parser = createRequire(join(resolve(tsPath), "noop.js"))("tree-sitter");
-  const parser = new Parser();
-  const language = createRequire(import.meta.url)(resolve(bindingPath)).language();
-  parser.setLanguage({ language });
+  let parser;
+  try {
+    const Parser = createRequire(join(resolve(tsPath), "noop.js"))("tree-sitter");
+    parser = new Parser();
+    const language = createRequire(import.meta.url)(resolve(bindingPath)).language();
+    parser.setLanguage({ language });
+  } catch (e) {
+    console.error(
+      `jscpd: cannot load the tree-sitter binding (${bindingPath}) or tree-sitter package (${tsPath}): ${e.message}`,
+    );
+    process.exit(2);
+  }
 
   const options = {
     ...getDefaultOptions(),

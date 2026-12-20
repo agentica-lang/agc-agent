@@ -162,16 +162,34 @@ fmt-check:
 # baseline for those locked versions — ratchet it down as clones go.
 # The grammar checkout: CI checks out the pinned agentica-lang/tree-sitter-agentica at .tree-sitter-agentica
 # (GRAMMAR_REF, kept in sync with .github/workflows/ci.yml); a checkout next to this repo is used instead when
-# there is one; otherwise the `grammar` target clones the pinned ref into .tree-sitter-agentica.
+# there is one; otherwise the `grammar` target clones the pinned ref into .tree-sitter-agentica. An existing
+# checkout at another HEAD is refused, so local and CI always measure with the same grammar.
 GRAMMAR_DIR ?= $(if $(wildcard .tree-sitter-agentica/src/parser.c),.tree-sitter-agentica,$(if $(wildcard ../tree-sitter-agentica/src/parser.c),../tree-sitter-agentica,.tree-sitter-agentica))
 GRAMMAR_REF = 5087a9d50d207ed72dcd70b6ac55a0a4cc45ee0d
 
 grammar:
-	@if [ ! -f .tree-sitter-agentica/src/parser.c ] && [ ! -f ../tree-sitter-agentica/src/parser.c ]; then \
-		echo "grammar: cloning tree-sitter-agentica@$(GRAMMAR_REF) into .tree-sitter-agentica"; \
-		git clone https://github.com/agentica-lang/tree-sitter-agentica.git .tree-sitter-agentica && git -C .tree-sitter-agentica checkout $(GRAMMAR_REF); \
+	@dir="$(GRAMMAR_DIR)"; \
+	if [ -f "$$dir/src/parser.c" ]; then \
+		if [ ! -e "$$dir/.git" ]; then \
+			echo "grammar: $$dir has src/parser.c but is not a git checkout, so it cannot be verified as the pinned $(GRAMMAR_REF)" >&2; \
+			echo "grammar: check out $(GRAMMAR_REF) in $$dir as a git clone, or remove $$dir so the pinned grammar is cloned instead" >&2; \
+			exit 1; \
+		fi; \
+		head=$$(git -C "$$dir" rev-parse HEAD); \
+		echo "grammar: using $$dir at $$head"; \
+		if [ "$$head" != "$(GRAMMAR_REF)" ]; then \
+			echo "grammar: $$dir is at $$head, not the pinned $(GRAMMAR_REF)" >&2; \
+			echo "grammar: check out $(GRAMMAR_REF) in $$dir (git -C $$dir checkout $(GRAMMAR_REF)) or remove $$dir so the pinned grammar is used instead" >&2; \
+			exit 1; \
+		fi; \
+	elif [ "$(origin GRAMMAR_DIR)" = "command line" ] || [ "$(origin GRAMMAR_DIR)" = "environment" ]; then \
+		echo "grammar: GRAMMAR_DIR=$$dir has no src/parser.c" >&2; \
+		echo "grammar: point GRAMMAR_DIR at a tree-sitter-agentica checkout at $(GRAMMAR_REF), or unset GRAMMAR_DIR so the pinned grammar is cloned into .tree-sitter-agentica" >&2; \
+		exit 1; \
 	else \
-		echo "grammar: using existing checkout at $(GRAMMAR_DIR)"; \
+		echo "grammar: cloning tree-sitter-agentica@$(GRAMMAR_REF) into .tree-sitter-agentica"; \
+		rm -rf .tree-sitter-agentica; \
+		git clone https://github.com/agentica-lang/tree-sitter-agentica.git .tree-sitter-agentica && git -C .tree-sitter-agentica checkout $(GRAMMAR_REF); \
 	fi
 
 dry: grammar

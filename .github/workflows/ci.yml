@@ -101,7 +101,7 @@ jobs:
         if: matrix.name == 'core check' || matrix.name == 'packages'
         with:
           path: ~/.npm
-          key: npm-jscpd-${{ hashFiles('tools/jscpd/package-lock.json') }}
+          key: npm-jscpd-${{ hashFiles('tools/jscpd/package-lock.json', 'tools/jscpd_agentica/package-lock.json') }}
           restore-keys: |
             npm-jscpd-
 
