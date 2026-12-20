@@ -805,7 +805,7 @@ end
 ## One background job of a session, also one that `session_jobs` no longer lists.
 def session_job(sessions: Sessions, id: String, job: String) -> Result[JobEntry]
   folder = try folder_of(sessions, id)
-  port = try jobs_of(sessions, id)
+  port = try sessions.options.jobs.to_result("background jobs unavailable")
   ok(job_entry(id, folder, try port.info.call(id, job)))
 end
 
@@ -819,7 +819,7 @@ end
 
 ## The page of at most `limit` bytes from the byte `cursor` of a job's output.
 def job_page(sessions: Sessions, job: JobEntry, cursor: Int, limit: Int) -> Result[Spec.JobPage]
-  port = try jobs_of(sessions, job.session)
+  port = try sessions.options.jobs.to_result("background jobs unavailable")
   port.page.call(job.session, job.id, Spec.PageRead(cursor: cursor, limit: limit, ended: job.state != "running"))
 end
 

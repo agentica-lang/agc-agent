@@ -266,6 +266,7 @@ end
 enum Msg
   Start(Spec.JobStart, Actor.Reply[Result[String]])
   List(String, Actor.Reply[Result[Spec.JobListing]])
+  Info(String, String, Actor.Reply[Result[Spec.JobInfo]])
   Take(String, String, Actor.Reply[Result[Seat]])
   Leave(String, String, Int)
   Kill(String, String, Actor.Reply[Result[String]])
@@ -297,6 +298,13 @@ def handled(board: Board, msg: Msg) -> Actor.Step[Board]
         none -> Actor.continue(board)
       end
 
+    Msg.Info(session, id, reply) ->
+      case find(board, session, id)
+        ok(record) -> Actor.reply(reply, ok(info_of(record)))
+        error(e) -> Actor.reply(reply, error(e.message, kind: e.kind))
+      end
+
+      Actor.continue(board)
     Msg.Kill(session, id, reply) -> Actor.continue(killed(board, session, id, reply))
     Msg.Done(session, id, waited, reply) -> Actor.continue(done(board, session, id, waited, reply))
     Msg.LeaderGone(session, id) -> Actor.continue(leader_gone(board, session, id))
@@ -546,7 +554,7 @@ end
 
 ## Queues a refused delivery for backoff retry (once per job), starting the retry task when the queue was empty.
 def undelivered(board: Board, note: PendingNote) -> Board
-  return board if not safe_directory?("#{board.dir}/#{note.session}")
+  return board if not job_present?(board.dir, note.session, note.id)
 
   queued = board.pending_notes.any? { |n| n.session == note.session and n.id == note.id }
   with_note = board
@@ -662,7 +670,7 @@ def retry_loop(r: RetryAt) -> Void
 end
 
 def retry_note(r: RetryAt, note: PendingNote) -> Result[Void]
-  return error("job session was forgotten") if not session_present?(r.dir, note.session)
+  return error("job session was forgotten") if not job_present?(r.dir, note.session, note.id)
 
   note.notify.call(note.id, note.text)
 end
@@ -777,12 +785,12 @@ def record_done(w: Watch, waited: Waited) -> Optional[Spec.JobInfo]
   none
 end
 
-# The watcher's own tries of a note: each one checks that the session is still there, so a session removed while
+# The watcher's own tries of a note: each one checks that the job is still there, so a session removed while
 # its job was ending is never woken (a wake loads a session, which would bring its file back); `retry_note` refuses
 # a forgotten session the same way. A `false` leaves the record unnotified, for the next startup to tell again.
 def notify_tries(w: Watch, note: String) -> Bool
   for _try in 1..NOTIFY_TRIES
-    return false if not session_present?(w.dir, w.session)
+    return false if not job_present?(w.dir, w.session, w.id)
 
     case w.notify.call(w.id, note)
       ok(_) -> return true
@@ -935,8 +943,9 @@ def output_file(dir: String, session: String, id: String) -> Result[OutputFile]
   error("no such job #{id}", kind: Protocol.KIND_JOB_NOT_FOUND)
 end
 
-# The page is read with the bytes around it, so that both its ends fall between characters: a cursor inside a character
-# goes on after it, and a character that the end cuts is left for the next page, unless it is the first of this one. At
+# The page is read with the bytes around it, so that both its ends fall between characters: a cursor inside a whole
+# character goes on after it, and a character that the end cuts is left for the next page, unless it is the first of
+# this one. At
 # the end of the file a cut character waits for its other bytes, unless the job ended and they never come.
 def job_page(dir: String, session: String, id: String, read: Spec.PageRead) -> Result[Spec.JobPage]
   file = try output_file(dir, session, id)
@@ -949,6 +958,10 @@ def job_page(dir: String, session: String, id: String, read: Spec.PageRead) -> R
   start = read.cursor - lead
   data = try read_part(file.path, start, [lead + limit + CUT_MAX, file.size - start].min.unwrap!)
   from = character_end(data, lead)
+  if data.take(from).incomplete_utf8_length > 0
+    from = lead
+  end
+
   until = page_end(data, from, [lead + limit, data.size].min.unwrap!, read.ended and start + data.size >= file.size)
   ok(Spec.JobPage(text: data.take(until).drop(from).scrub, cursor: start + until, size: file.size))
 end
@@ -987,9 +1000,12 @@ end
 
 # The job as the index has it, or as its record on disk does once the index dropped it.
 def job_info(ref: Ref, dir: String, session: String, id: String) -> Result[Spec.JobInfo]
-  listing = try checked_list(ref, session)
-  for info in listing.all.select { |job| job.id == id }
-    return ok(info)
+  try check_session(session)
+  found = asked(ref) do |reply| Msg.Info(session, id, reply) end
+  case found
+    ok(_) -> return found
+    error(e) if e.kind == Protocol.KIND_JOB_NOT_FOUND -> nil
+    error(_) -> return found
   end
 
   if valid_id?(id) and safe_directory?(dir)
@@ -1240,10 +1256,12 @@ def ensure_dir(path: String) -> Result[Void]
   end
 end
 
-# Whether the session a note is for still has its jobs folder, and the root above it: a removed session owns
-# neither, and nothing may wake it or write a path there.
-def session_present?(dir: String, session: String) -> Bool
-  safe_directory?(dir) and safe_directory?("#{dir}/#{session}")
+# Whether the job that a note is for is still recorded: a removed session owns neither its jobs nor their folder, and
+# nothing may wake it or write a path there. One made again under its id has other jobs, so it gets no note of the old.
+def job_present?(dir: String, session: String, id: String) -> Bool
+  return false if not safe_directory?(dir) or not safe_directory?("#{dir}/#{session}")
+
+  regular_file?("#{dir}/#{session}/#{id}.json")
 end
 
 def safe_directory?(path: String) -> Bool

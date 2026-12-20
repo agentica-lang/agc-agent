@@ -570,6 +570,7 @@ def test_the_app_reads_and_stops_the_shell_of_one_session() -> Result[Void]
     try File.write_text("#{H.sessions(h)}/jobs/#{ids[0]}/job-9.json", meta.replace("job-1", "job-9"))
     try written("#{H.sessions(h)}/jobs/#{ids[0]}/job-9.out", "old€".bytes.take(5))
     try Test.eq(try page_of(h, first.replace("job-1", "job-9"), 0, 99), "old�>5")
+    try Test.eq(try page_of(h, first.replace("job-1", "job-9"), 4, 99), "�>5")
 
     for sub in subs
       H.close(try H.until(sub, Protocol.EventKind.TurnFinished))

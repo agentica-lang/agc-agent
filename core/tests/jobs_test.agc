@@ -524,6 +524,39 @@ def test_forget_settles_a_waiter_and_removes_the_jobs() -> Result[Void]
   done(s)
 end
 
+# The note of a job is being told when its session is forgotten and made again under the same id, with a new job: the
+# old note is not tried again, and the new job tells its own.
+def test_a_note_of_a_forgotten_session_does_not_reach_the_next_one() -> Result[Void]
+  s = try setup()
+  handle = Jobs.handle(s.ref, "#{s.base}/jobs")
+  notes: Channel[String] = Channel.new(8)
+  start = Spec.JobStart(
+    session: "s-jobtest",
+    command: "true",
+    root: s.root,
+    words: ["true"],
+    timeout_ms: none,
+    notify: ->(id: String, _text: String) {
+      _ = notes.send(id, 1000)
+      ok()
+    },
+  )
+
+  first = start.with(
+    notify: ->(id: String, _text: String) {
+      _ = notes.send(id, 1000)
+      _ = handle.forget.call("s-jobtest")
+      _ = handle.start.call(start)
+      error("the session is busy", kind: Protocol.KIND_SESSION_BUSY)
+    },
+  )
+
+  _ = try handle.start.call(first)
+  told = [try notes.recv(5000), try notes.recv(5000)]
+  try Test.eq(told, ["job-1", "job-2"])
+  done(s)
+end
+
 # Many completed jobs: `list` shows a bounded most-recent set with the total, long commands are truncated in it,
 # and an evicted job's output file still reads. The panel also lists an older job while it runs, for a kill.
 def test_list_is_bounded_and_an_evicted_output_stays_readable() -> Result[Void]
