@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [finn-20261220132948] - 2026-12-20
+
 - The server gives back the memory of its start: about 100 MB instead of 550 after an update, when it compiles itself first, and about 60 instead of 95 on the next starts.
 - Internal: duplicated code across the `.agc` sources was refactored away (shared helpers for session eviction, actor calls, route and cursor handling, and the provider wires, among others), bringing the measured duplication (2.73% by the ruby tokenizer, 2.76% by the tree-sitter-agentica grammar that now runs the gate) under the gate's 2.8% threshold. **Breaking** for external pinners of the workspace packages: a few unused exports of the `protocol`, `client` and `llm` packages were removed.
 - **Breaking:** Finn needs Agentica 0.47.0-beta.1 or later, for its `GC` module, and CI and the bash library build use that release. A part of the server that ends without answering is an error at once, where its caller waited for the whole time limit.
