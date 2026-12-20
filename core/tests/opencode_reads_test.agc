@@ -390,9 +390,11 @@ end
 # The parent filter pages over the children only: with a root and two children of it, `parentID` with `limit=1`
 # gives one child, the cursor gives the second, and no page gives the root as an item.
 def test_the_parent_filter_pages_over_the_children_only() -> Result[Void]
-  replies = ["agent_one.sse", "text.sse", "text.sse", "agent_one.sse", "text.sse", "text.sse"]
+  replies = ["agent_subdir.sse", "text.sse", "text.sse", "agent_subdir.sse", "text.sse", "text.sse"]
   setup = H.Setup(replies: replies, compat_password: "secret", approvals: false, max_rounds: some(1))
   H.using(setup) do |h|
+    try Dir.mkdir("#{h.work}/sub")
+    _ = try H.new_session_in(h, h.base)
     root = try H.new_session(h)
     sub = try H.subscribe(h, root)
     _ = try H.send(h, root, "One.")
@@ -403,12 +405,28 @@ def test_the_parent_filter_pages_over_the_children_only() -> Result[Void]
     sub = try H.until(sub, Protocol.EventKind.TurnFinished)
     H.close(sub)
     parent = Translate.session_id(root)
+    project = Translate.project_id(h.work)
+    for query in ["directory=#{h.work}", "project=#{project}"]
+      body = try body_of(try compat(h, "/api/session?#{query}"))
+      try Test.eq((try session_ids_of(body)).size, 3)
+      try Test.eq(body.split("\"projectID\":\"#{project}\"").size, 4)
+      try Test.assert(body.include?("#{h.work}/sub"), body)
+    end
+
     base = "/api/session?parentID=#{parent}&limit=1"
     first = try body_of(try compat(h, base))
     first_ids = try session_ids_of(first)
     try Test.eq(first_ids.size, 1)
     try Test.assert(not first_ids.include?(parent), "the root in the first page: #{first}")
     try Test.assert(first.include?("\"parentID\":\"#{parent}\""), "the first page: #{first}")
+    path = "/api/session/#{first_ids[0]}?location%5Bdirectory%5D="
+    response = try compat(h, "#{path}#{h.work}")
+    try Test.eq(response.status, 200)
+    try Test.eq((try compat(h, "#{path}#{h.work}/sub")).status, 200)
+    try Test.eq((try compat(h, "#{path}#{h.base}")).status, 404)
+    detail = try body_of(response)
+    try Test.assert(detail.include?("\"projectID\":\"#{project}\""), detail)
+    try Test.assert(detail.include?("#{h.work}/sub"), detail)
     next = cursor_next(first)
     try Test.assert(not next.empty?, "the first page: #{first}")
     second = try body_of(try compat(h, "#{base}&cursor=#{in_query(next)}"))
@@ -447,6 +465,37 @@ def test_the_session_list_leaves_out_a_session_whose_folder_is_gone() -> Result[
     try Dir.mkdir(gone)
     back = try body_of(try compat(h, "/api/session"))
     Test.assert(back.include?(oc_session(lost_id)), "the session is back: #{back}")
+  end
+end
+
+def test_active_in_the_root_location_includes_a_running_child_in_another_folder() -> Result[Void]
+  replies = ["agent_subdir.sse", "text.sse@hold", "text.sse@hold", "text.sse@hold", "text.sse"]
+  H.using(H.Setup(replies: replies, approvals: false, compat_password: "secret")) do |h|
+    try Dir.mkdir("#{h.work}/sub")
+    root = try H.new_session(h)
+    other = try H.new_session_in(h, h.base)
+    a = try H.subscribe(h, root)
+    b = try H.subscribe(h, other)
+    _ = try H.send(h, root, "Go.")
+    _ = try H.next_request(h)
+    _ = try H.send(h, other, "Wait.")
+    for _i in 1..3
+      _ = try H.next_request(h)
+    end
+
+    children = try session_ids_of(try body_of(try compat(h, "/api/session?parentID=#{oc_session(root)}")))
+    active = try body_of(try compat(h, "/api/session/active?location%5Bdirectory%5D=#{h.work}"))
+    global = try body_of(try compat(h, "/api/session/active?directory=#{h.work}&project=other"))
+    for _i in 1..3
+      H.release(h)
+    end
+
+    H.close(a)
+    H.close(b)
+    try Test.eq(children.size, 1)
+    try Test.assert(global.include?(oc_session(other)), global)
+    try Test.assert(active.include?(children[0]), active)
+    Test.assert(not active.include?(oc_session(other)), active)
   end
 end
 

@@ -614,6 +614,27 @@ def turn_seen(session: String, name: String, data: String) -> Result[Extensions.
   ok(Extensions.Seen(session: session, root: "/work", name: name, data: try JSON.parse(data)))
 end
 
+def test_a_child_announces_only_its_lifetime_in_the_parent_project() -> Result[Void]
+  child = deleted_seen("s2-b").with(parent: some("s1-a"), root: "/work/sub", project_root: some("/work"))
+  started = child.with(name: "session_started", data: JSON.object({"new": JSON.from(true)}))
+  frames = Events.step(Events.Track(), started, "9").frames
+  try Test.eq(frames.map { |frame| frame.directory }, ["/work"])
+  data = try JSON.parse(frames[0].data)
+  try Test.eq(text_of(data, "projectID"), Translate.project_id("/work"))
+  try Test.eq(text_of(field(data, "location"), "directory"), "/work/sub")
+  for reason in ["deleted", "parent_ended", "stopping"]
+    ended = child.with(data: JSON.object({"reason": JSON.from(reason)}))
+    types = Events.step(Events.Track(), ended, "9").frames.map { |frame| frame.type }
+    if reason == "stopping"
+      try Test.eq(types.size, 0)
+    else
+      try Test.eq(types, ["session.deleted"])
+    end
+  end
+
+  ok()
+end
+
 # A fold finished becomes the app's `session.compaction.ended`, with the session, the reason and the summary
 # text, as OpenCode's event carries them.
 def test_a_compaction_finished_becomes_the_ended_event_of_opencode() -> Result[Void]
@@ -821,7 +842,7 @@ def test_a_hub_whose_task_ended_ends_its_connections() -> Result[Void]
 end
 
 # The hub keeps what it needs and no more: a session has an entry only while a turn runs, an idle one and a deleted one
-# none; a connection that left is out of its table with the next event; a subagent's session has none. The probe gives
+# none; a connection that left is out of its table with the next event; a subagent's turn has none. The probe gives
 # the moment: the events before its own are done.
 def test_the_hub_keeps_no_entry_for_what_is_gone() -> Result[Void]
   hub = Hub.start(Hub.Options(heartbeat_ms: 20))

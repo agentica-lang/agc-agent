@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- The OpenCode app sees subagents under their parent even in separate worktrees, and receives their creation and deletion events.
+
 ## [finn-20261220132948] - 2026-12-20
 
 - The server gives back the memory of its start: about 100 MB instead of 550 after an update, when it compiles itself first, and about 60 instead of 95 on the next starts.

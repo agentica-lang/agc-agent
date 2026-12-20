@@ -119,6 +119,7 @@ end
 ## session, and `session_ended` (`{"id", "reason"}`: `deleted`, `parent_ended` or `stopping`), alone for a session
 ## deleted before it was loaded. `parent` is the session that started this one. More fields may come.
 struct Seen
+  project_root: Optional[String] = none
   session: String
   root: String
   name: String

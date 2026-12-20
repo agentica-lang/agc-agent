@@ -1,8 +1,7 @@
 ## The events of `GET /api/event`: what Finn tells the observers of a session, as the OpenCode app's reducer reads
 ## them. A state machine per session: a `Seen` and the state in, the frames and the state out (it reads the clock
 ## only for the start of a message), so it is tested on recorded events and knows nothing of connections. The
-## sessions that a session started (a subagent's) tell nothing here: their work reaches the chat of the parent as
-## the parent's own, and the calls they make are no tool events of its message.
+## only events of child sessions are their creation and deletion.
 
 import Protocol from "pkg/protocol/protocol"
 import Extensions from "../config/registry"
@@ -109,12 +108,12 @@ end
 
 ## What `seen` makes of the session's events.
 def step(track: Track, seen: Extensions.Seen, version: String) -> Stepped
-  return Stepped(track: track, frames: []) if seen.parent.some?
-
   oc_id = Translate.session_id(seen.session)
   return Stepped(track: track, frames: created(seen, oc_id, version)) if seen.name == "session_started"
 
   return Stepped(track: Track(), frames: deleted(seen, oc_id)) if seen.name == "session_ended"
+
+  return Stepped(track: track, frames: []) if seen.parent.some?
 
   return Stepped(track: track, frames: renamed(seen, oc_id)) if seen.name == "session_renamed"
 
@@ -137,16 +136,18 @@ def created(seen: Extensions.Seen, oc_id: String, version: String) -> List[Turn.
   fresh = JSON.get(seen.data, "new").unwrap_or(JSON.from(false))
   return [] if not JSON.bool(fresh).unwrap_or(false)
 
+  project = seen.project_root.unwrap_or(seen.root)
+  parent = Wire.opt_string_field("parentID", seen.parent.map { |id| Translate.session_id(id) })
   slug = seen.session
-  head = "{\"sessionID\":#{Wire.quoted(oc_id)},\"projectID\":#{Wire.quoted(Translate.project_id(seen.root))}"
+  head = "{\"sessionID\":#{Wire.quoted(oc_id)},\"projectID\":#{Wire.quoted(Translate.project_id(project))}"
   where = "\"location\":{\"directory\":#{Wire.quoted(seen.root)}},\"subpath\":\"\""
-  body = "#{head},#{where},\"slug\":#{Wire.quoted(slug)},\"version\":#{Wire.quoted(version)}}"
-  [Turn.Frame(type: "session.created", directory: seen.root, data: body)]
+  body = "#{head}#{parent},#{where},\"slug\":#{Wire.quoted(slug)},\"version\":#{Wire.quoted(version)}}"
+  [Turn.Frame(type: "session.created", directory: project, data: body)]
 end
 
 def deleted(seen: Extensions.Seen, oc_id: String) -> List[Turn.Frame]
   reason = JSON.string(JSON.get(seen.data, "reason").unwrap_or(JSON.null())).unwrap_or("")
-  return [] if reason != "deleted"
+  return [] if reason != "deleted" and reason != "parent_ended"
 
   [Turn.Frame(type: "session.deleted", directory: "", data: "{\"sessionID\":#{Wire.quoted(oc_id)}}")]
 end

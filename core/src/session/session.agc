@@ -364,6 +364,37 @@ def containing_folder(sessions: Sessions, path: String, real: String) -> Result[
   ok(root)
 end
 
+def by_id(summaries: List[Protocol.SessionSummary]) -> Map[String, Protocol.SessionSummary]
+  index: Map[String, Protocol.SessionSummary] = {}
+  for summary in summaries
+    index = index.put(summary.id, summary)
+  end
+
+  index
+end
+
+def summaries_by_id(sessions: Sessions) -> Result[Map[String, Protocol.SessionSummary]]
+  all = try entries(sessions)
+  ok(by_id(all.map { |item| item.summary }))
+end
+
+def root_folder(index: Map[String, Protocol.SessionSummary], parent: Optional[String], cwd: String) -> String
+  current = parent
+  remaining = index.size
+  while current.some? and remaining > 0
+    case index.get(current.unwrap!)
+      none -> return cwd
+      some(found) ->
+        return found.cwd if found.parent.none?
+
+        current = found.parent
+        remaining = remaining - 1
+    end
+  end
+
+  cwd
+end
+
 ## The folder of the session `id`, from the registry: the session is not loaded for it.
 def folder_of(sessions: Sessions, id: String) -> Result[String]
   found = (try entries(sessions)).select { |entry| entry.summary.id == id }
@@ -1692,7 +1723,13 @@ def open_session(
     late: agents_late(context.late, options, context.root, provider, model, parent, tables, saving),
   )
 
-  entry(options, header, opened(context, approver, registry.address), file, none, ceiling, parent_at)
+  project = header.cwd
+  if parent.some?
+    project = root_folder(by_id(registry.sessions.map { |item| item.summary }), parent, header.cwd)
+  end
+
+  ready = opened(context, approver, registry.address)
+  entry(options, header, ready, file, none, ceiling, parent_at, some(project))
 end
 
 # A file that a session id names and the registry does not know: its path stays out of the answer.
@@ -1840,6 +1877,7 @@ def entry(
   saved: Optional[Store.Saved],
   ceiling: Optional[String],
   parent_at: Optional[Address[SessionActor.Msg]] = none,
+  project: Optional[String] = none,
 ) -> Result[Entry]
   chosen = chosen_of(options, header)
   api = chosen.api
@@ -1924,7 +1962,7 @@ def entry(
 
   # Before the actor starts: a restore can end a cut turn with events of its own.
   started = lifecycle(header, "session_started", {"new": JSON.from(saved.none?), "parent": JSON.from(header.parent)})
-  Extensions.publish(options.observers, started)
+  Extensions.publish(options.observers, started.with(project_root: project))
 
   ok(
     Entry(

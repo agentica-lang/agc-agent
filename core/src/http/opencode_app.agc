@@ -282,13 +282,15 @@ def list_sessions(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.C
 
   case Sessions.list(sessions, true)
     ok(listed) ->
-      ordered = ordered_summaries(with_folder(listed), state)
+      index = Sessions.by_id(listed)
+      ordered = ordered_summaries(with_folder(listed), state, index)
       return ok(invalid_cursor(conn)) if state.start > 0 and state.start >= ordered.size
 
       page = page_of(ordered, state.start, limit).map { |summary|
         Translate.session_info(
           summary,
           resolved_model_id(sessions, summary.model, summary.provider.unwrap_or(""), summary.api),
+          Sessions.root_folder(index, summary.parent, summary.cwd),
         )
       }
 
@@ -311,8 +313,9 @@ end
 def ordered_summaries(
   summaries: List[Protocol.SessionSummary],
   state: Types.SessionCursor,
+  index: Map[String, Protocol.SessionSummary],
 ) -> List[Protocol.SessionSummary]
-  filtered = filter_summaries(summaries, state)
+  filtered = filter_summaries(summaries, state, index)
   return reverse_of(filtered) if state.order == "asc"
 
   filtered
@@ -321,13 +324,14 @@ end
 def filter_summaries(
   summaries: List[Protocol.SessionSummary],
   state: Types.SessionCursor,
+  index: Map[String, Protocol.SessionSummary],
 ) -> List[Protocol.SessionSummary]
   search = state.search.downcase
   filtered: List[Protocol.SessionSummary] = []
   for summary in summaries
     parent = summary.parent.map { |id| Translate.session_id(id) }.unwrap_or("null")
     next if not state.parent.empty? and parent != state.parent
-    next if not directory_matches(summary, state.directory, state.project)
+    next if not directory_matches(summary, index, state.directory, state.project)
     next if not search_matches(summary, search) or not archive_matches(summary, state.archived)
 
     filtered = filtered.push(summary)
@@ -336,10 +340,18 @@ def filter_summaries(
   filtered
 end
 
-def directory_matches(summary: Protocol.SessionSummary, directory: String, project: String) -> Bool
-  return false if not directory.empty? and summary.cwd != directory
+def directory_matches(
+  summary: Protocol.SessionSummary,
+  index: Map[String, Protocol.SessionSummary],
+  directory: String,
+  project: String,
+) -> Bool
+  return true if directory.empty? and project.empty?
 
-  project.empty? or Translate.project_id(summary.cwd) == project
+  root = Sessions.root_folder(index, summary.parent, summary.cwd)
+  return false if not directory.empty? and summary.cwd != directory and root != directory
+
+  project.empty? or Translate.project_id(root) == project or Translate.project_id(summary.cwd) == project
 end
 
 def search_matches(summary: Protocol.SessionSummary, search: String) -> Bool
@@ -351,10 +363,9 @@ def archive_matches(summary: Protocol.SessionSummary, archived: String) -> Bool
 end
 
 def active_sessions(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.Conn]
-  case Sessions.running_ids(sessions)
+  case running_in_location(sessions, conn)
     ok(ids) ->
-      kept = running_in_location(sessions, conn, ids)
-      entries = kept.map { |id| "#{Wire.quoted(Translate.session_id(id))}:{\"type\":\"running\"}" }
+      entries = ids.map { |id| "#{Wire.quoted(Translate.session_id(id))}:{\"type\":\"running\"}" }
       ok(json(conn, 200, "{\"data\":{#{entries.join(",")}}}"))
 
     error(_) -> ok(unknown_error(conn))
@@ -362,23 +373,22 @@ def active_sessions(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond
 end
 
 ## The running ids in the location a read names; an unscoped read is global, as the phase 0 captures are.
-def running_in_location(sessions: Sessions.Sessions, conn: Bond.Conn, ids: List[String]) -> List[String]
+def running_in_location(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[List[String]]
+  ids = try Sessions.running_ids(sessions)
   named = directory_of(conn)
-  return ids if named.empty?
+  return ok(ids) if ids.empty? or named.empty?
 
+  index = try Sessions.summaries_by_id(sessions)
   kept: List[String] = []
   for id in ids
-    case Sessions.folder_of(sessions, id)
-      ok(folder) ->
-        if folder == named
-          kept = kept.push(id)
-        end
-
-      error(_) -> nil
+    for summary in option_list(index.get(id))
+      if directory_matches(summary, index, named, "")
+        kept = kept.push(id)
+      end
     end
   end
 
-  kept
+  ok(kept)
 end
 
 ## Whether a session of `directory` is in the location a read names; unscoped reads are global.
@@ -394,7 +404,9 @@ def with_session(
   conn: Bond.Conn,
   act: Fn[String, Protocol.Session, Result[Bond.Conn]],
 ) -> Result[Bond.Conn]
-  with_named_session(sessions, conn, try Bond.param(conn, "sessionID"), act)
+  with_named_session(sessions, conn, try Bond.param(conn, "sessionID")) do |id, snapshot, _project|
+    act.call(id, snapshot)
+  end
 end
 
 ## `with_session` over a session id the handler already read (because another parameter comes first).
@@ -402,25 +414,41 @@ def with_named_session(
   sessions: Sessions.Sessions,
   conn: Bond.Conn,
   oc_id: String,
-  act: Fn[String, Protocol.Session, Result[Bond.Conn]],
+  act: Fn[String, Protocol.Session, String, Result[Bond.Conn]],
 ) -> Result[Bond.Conn]
   case Sessions.snapshot(sessions, Translate.finn_session_id(oc_id))
     ok(snapshot) ->
-      return ok(session_not_found(conn, oc_id)) if not in_named_location(conn, snapshot.cwd)
+      case project_folder(sessions, snapshot)
+        ok(project) ->
+          if not in_named_location(conn, snapshot.cwd) and not in_named_location(conn, project)
+            return ok(session_not_found(conn, oc_id))
+          end
 
-      act.call(oc_id, snapshot)
+          act.call(oc_id, snapshot, project)
+
+        error(e) -> ok(session_error(conn, oc_id, e))
+      end
 
     error(e) -> ok(session_error(conn, oc_id, e))
   end
 end
 
 def get_session(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.Conn]
-  with_session(sessions, conn) do |_oc_id, snapshot| ok(json(conn, 200, session_data(sessions, snapshot))) end
+  with_named_session(sessions, conn, try Bond.param(conn, "sessionID")) do |_oc_id, snapshot, project|
+    ok(json(conn, 200, session_data(sessions, snapshot, project)))
+  end
 end
 
-def session_data(sessions: Sessions.Sessions, snapshot: Protocol.Session) -> String
+def project_folder(sessions: Sessions.Sessions, snapshot: Protocol.Session) -> Result[String]
+  return ok(snapshot.cwd) if snapshot.parent.none?
+
+  ok(Sessions.root_folder(try Sessions.summaries_by_id(sessions), snapshot.parent, snapshot.cwd))
+end
+
+def session_data(sessions: Sessions.Sessions, snapshot: Protocol.Session, project: String) -> String
   info = Translate.snapshot_info(
     snapshot,
+    project,
     updated_s_of(sessions, snapshot.id),
     Sessions.created_ms(sessions, snapshot.id),
     resolved_model_id(sessions, snapshot.model, snapshot.provider, snapshot.api),
@@ -436,7 +464,7 @@ end
 def get_message(sessions: Sessions.Sessions, hub: Optional[Hub.Hub], conn: Bond.Conn) -> Result[Bond.Conn]
   oc_id = try Bond.param(conn, "sessionID")
   message_id = try Bond.param(conn, "messageID")
-  with_named_session(sessions, conn, oc_id) do |_oc_id, snapshot|
+  with_named_session(sessions, conn, oc_id) do |_oc_id, snapshot, _project|
     groups = groups_with_turn(sessions, hub, snapshot)
     found = groups.select { |group| Translate.id_of(group, snapshot.id) == message_id }
     return ok(json(conn, 404, Wire.encode_message_not_found(oc_id, message_id))) if found.empty?
@@ -1347,7 +1375,12 @@ def create_session(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.
   case Writes.create(sessions, text, server_folder())
     ok(created) ->
       case Sessions.snapshot(sessions, created.id)
-        ok(snapshot) -> ok(json(conn, 200, session_data(sessions, snapshot)))
+        ok(snapshot) ->
+          case project_folder(sessions, snapshot)
+            ok(project) -> ok(json(conn, 200, session_data(sessions, snapshot, project)))
+            error(e) -> ok(write_failure(sessions, conn, Translate.session_id(created.id), e))
+          end
+
         error(e) -> ok(write_failure(sessions, conn, Translate.session_id(created.id), e))
       end
 
