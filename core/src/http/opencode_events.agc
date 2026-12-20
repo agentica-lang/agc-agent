@@ -1,10 +1,11 @@
 ## The events of `GET /api/event`: what Finn tells the observers of a session, as the OpenCode app's reducer reads
 ## them. A state machine per session: a `Seen` and the state in, the frames and the state out (it reads the clock
 ## only for the start of a message), so it is tested on recorded events and knows nothing of connections. The
-## only events of child sessions are their creation and deletion.
+## only events of child sessions are their creation and deletion, and those of their background jobs.
 
 import Protocol from "pkg/protocol/protocol"
 import Extensions from "../config/registry"
+import Sessions from "../session/session"
 import Permission from "opencode_permission"
 import Translate from "opencode_sessions"
 import Turn from "opencode_turn"
@@ -30,6 +31,7 @@ NAMES = [
   "usage",
   "error",
   "compaction_finished",
+  "job_changed",
 ]
 
 ## What a session's translation remembers: the user message that the running turn's idle row hangs on (the last one
@@ -113,6 +115,8 @@ def step(track: Track, seen: Extensions.Seen, version: String) -> Stepped
 
   return Stepped(track: Track(), frames: deleted(seen, oc_id)) if seen.name == "session_ended"
 
+  return Stepped(track: track, frames: job_changed(seen)) if seen.name == "job_changed"
+
   return Stepped(track: track, frames: []) if seen.parent.some?
 
   return Stepped(track: track, frames: renamed(seen, oc_id)) if seen.name == "session_renamed"
@@ -150,6 +154,27 @@ def deleted(seen: Extensions.Seen, oc_id: String) -> List[Turn.Frame]
   return [] if reason != "deleted" and reason != "parent_ended"
 
   [Turn.Frame(type: "session.deleted", directory: "", data: "{\"sessionID\":#{Wire.quoted(oc_id)}}")]
+end
+
+def job_changed(seen: Extensions.Seen) -> List[Turn.Frame]
+  case Sessions.JobEntry.codec.decode(seen.data)
+    ok(job) ->
+      shell = Translate.shell_info(job)
+      type = "shell.exited"
+      data = Wire.encode_shell_exited(shell)
+      if shell.status == "running"
+        type = "shell.created"
+        data = "{\"info\":#{Wire.encode_shell(shell)}}"
+      end
+
+      updated = "{\"info\":#{Wire.encode_job(Translate.job_info(job))}}"
+      [
+        Turn.Frame(type: type, directory: seen.root, data: data),
+        Turn.Frame(type: "experimental.job.updated", directory: seen.root, data: updated),
+      ]
+
+    error(_) -> []
+  end
 end
 
 def renamed(seen: Extensions.Seen, oc_id: String) -> List[Turn.Frame]

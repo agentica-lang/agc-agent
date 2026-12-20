@@ -88,6 +88,21 @@ struct JobInfo
   lost_ms: Optional[Int] = none
 end
 
+## A page of a job's output to read: at most `limit` bytes from the byte offset `cursor`, or one whole
+## character; `ended` when the job writes no more.
+struct PageRead
+  cursor: Int
+  limit: Int
+  ended: Bool
+end
+
+## A part of a job's output from a byte offset: `cursor` is the offset after it, and `size` the bytes there are.
+struct JobPage
+  text: String
+  cursor: Int
+  size: Int
+end
+
 ## What a `list` of a session's jobs gives: the most recent ones, and how many there are in total.
 struct JobListing
   infos: List[JobInfo]
@@ -107,17 +122,25 @@ struct Jobs
   start: Fn[JobStart, Result[String]]
   list: Fn[String, Result[JobListing]]
   output: Fn[String, String, Optional[Int], Result[String]]
+  ## One job, also one that a list no longer holds.
+  info: Fn[String, String, Result[JobInfo]]
+  ## The raw output, for a reader that pages through a whole file.
+  page: Fn[String, String, PageRead, Result[JobPage]]
   wait: Fn[String, String, Int, Result[String]]
   kill: Fn[String, String, Result[String]]
   forget: Fn[String, Result[Void]]
+  ## Refuses new jobs of these sessions while they are deleted, and takes them again after it.
+  close: Fn[List[String], Void]
+  reopen: Fn[List[String], Void]
   stop_all: Fn[Void]
 end
 
 ## An event of a session as an observer sees it: `name` is the event's name and `data` its JSON, as `GET
-## /v1/sessions/ID/events` sends them, and `root` is the session folder. Two more names have no SSE event:
+## /v1/sessions/ID/events` sends them, and `root` is the session folder. Among the names with no SSE event:
 ## `session_started` (`{"id", "new", "parent"}`: created, or loaded from its file), before any event of the
 ## session, and `session_ended` (`{"id", "reason"}`: `deleted`, `parent_ended` or `stopping`), alone for a session
-## deleted before it was loaded. `parent` is the session that started this one. More fields may come.
+## deleted before it was loaded; and `job_changed` (the fields of `Sessions.JobEntry`, and never a `parent`), when a
+## background job starts and when it ends. `parent` is the session that started this one. More fields may come.
 struct Seen
   project_root: Optional[String] = none
   session: String

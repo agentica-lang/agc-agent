@@ -1096,3 +1096,70 @@ def test_an_answer_that_is_not_once_always_or_reject_allows_nothing() -> Result[
     ok()
   end
 end
+
+# A background command tells the app when it starts and when it ends, as a shell and as a job, each in the folder.
+def test_a_background_shell_tells_its_start_and_its_end() -> Result[Void]
+  H.using(
+    H.Setup(replies: ["bg_bash.sse", "text.sse", "text.sse"], compat_password: "secret", approvals: false),
+  ) do |h|
+    sid = "ses_shell00000000000000000001"
+    _ = try made(h, sid)
+    feed = try opened(h)
+    _ = try prompt(h, sid, "msg_shell1", "Run it in the background.")
+    started = try read_until(feed, ["experimental.job.updated"])
+    shell = field(field(started.events[started.events.size - 2], "data"), "info")
+    try Test.eq(text_of(started.events[started.events.size - 2], "type"), "shell.created")
+    try Test.eq(text_of(field(started.events.last, "location"), "directory"), h.work)
+    job = field(field(started.events.last, "data"), "info")
+    try Test.eq(text_of(job, "status"), "running")
+    try Test.eq(text_of(job, "sessionID"), sid)
+    try Test.eq(text_of(job, "shellID"), text_of(shell, "id"))
+
+    idle = try read_until(started.feed, ENDS)
+    removed = try api(h, "DELETE", "/api/shell/#{text_of(shell, "id")}", "")
+    try Test.eq(removed.status, 204)
+    ended = try read_until(idle.feed, ["experimental.job.updated"])
+    exited = ended.events.select { |event| text_of(event, "type") == "shell.exited" }
+    try Test.eq(exited.map { |event| text_of(field(event, "data"), "id") }, [text_of(shell, "id")])
+    try Test.eq(text_of(field(exited[0], "data"), "status"), "killed")
+    try Test.eq(text_of(field(field(ended.events.last, "data"), "info"), "status"), "cancelled")
+    # The end of the command wakes the session into a turn.
+    left((try read_until(ended.feed, ENDS)).feed)
+    ok()
+  end
+end
+
+# A session deleted with its command running tells the end of the command too. Made again under the same id, its first
+# command is another one: the id of the old one neither reads nor stops it.
+def test_a_deleted_session_ends_its_shell_and_the_id_names_no_later_one() -> Result[Void]
+  replies = ["bg_bash.sse", "text.sse", "bg_bash.sse", "text.sse", "text.sse"]
+  H.using(H.Setup(replies: replies, compat_password: "secret", approvals: false)) do |h|
+    sid = "ses_shell00000000000000000002"
+    shells: List[String] = []
+    feed = try opened(h)
+    for turn in 1..2
+      try Test.eq((try made(h, sid)).status, 200)
+      _ = try prompt(h, sid, "msg_again#{turn}", "Run it in the background.")
+      started = try read_until(feed, ["experimental.job.updated"])
+      shells = shells.push(text_of(field(field(started.events.last, "data"), "info"), "shellID"))
+      feed = (try read_until(started.feed, ENDS)).feed
+      next if turn == 2
+
+      try Test.eq((try api(h, "DELETE", "/api/session/#{sid}", "")).status, 204)
+      gone = try read_until(feed, ["session.deleted"])
+      feed = gone.feed
+      exited = gone.events.select { |event| text_of(event, "type") == "shell.exited" }
+      try Test.eq(exited.map { |event| text_of(field(event, "data"), "id") }, shells)
+    end
+
+    try Test.assert(shells[0] != shells[1], "the id #{shells[0]} came back")
+    try Test.eq((try api(h, "GET", "/api/shell/#{shells[0]}/output", "")).status, 404)
+    try Test.eq((try api(h, "DELETE", "/api/shell/#{shells[0]}", "")).status, 204)
+    now = try JSON.parse(try String.from_bytes((try api(h, "GET", "/api/shell/#{shells[1]}", "")).body))
+    try Test.eq(text_of(field(now, "data"), "status"), "running")
+    try Test.eq((try api(h, "DELETE", "/api/shell/#{shells[1]}", "")).status, 204)
+    # The end of the command wakes the session into a turn.
+    left((try read_until(feed, ENDS)).feed)
+    ok()
+  end
+end

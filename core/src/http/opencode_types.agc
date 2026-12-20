@@ -219,11 +219,20 @@ struct JobInfo
   completed_ms: Optional[Int] = none
 end
 
-## One running shell command of `GET /api/shell` (`Shell.Info`): `file` is empty, Finn captures no output file.
+## The background job that the id of a shell names.
+struct ShellRef
+  session: String
+  job: String
+end
+
+## One shell command (`Shell.Info`): `file` is empty, the output is read with its route.
 struct ShellInfo
   id: String
+  status: String
   command: String
   cwd: String
   session_id: String
   started_ms: Int
+  exit: Optional[Int] = none
+  completed_ms: Optional[Int] = none
 end

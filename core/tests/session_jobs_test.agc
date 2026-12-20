@@ -26,9 +26,15 @@ def fake_jobs() -> Spec.Jobs
     start: ->(_s) { error("unused") },
     list: ->(session) { listing_of(session) },
     output: ->(_session, _id, _offset) { error("unused") },
+    info: ->(_session, _id) { error("unused") },
+    page: ->(_session, _id, _read) { error("unused") },
     wait: ->(_session, _id, _ms) { error("unused") },
     kill: ->(_session, _id) { error("unused") },
     forget: ->(_session) { ok() },
+    close: ->(_sessions) {
+    },
+    reopen: ->(_sessions) {
+    },
     stop_all: -> {
     },
   )
@@ -67,4 +73,59 @@ def test_session_jobs_walks_descendants_and_skips_a_failing_child() -> Result[Vo
   try Test.eq(descendants.map { |entry| entry.session }, ["p1", "g1"])
   try Test.eq(descendants.map { |entry| entry.id }, ["job-p1", "job-g1"])
   Test.eq(failed.ok?, false)
+end
+
+# A child still works while its parent is deleted: once the jobs of the family were forgotten, here as the file of the
+# parent goes, it starts no other.
+def test_a_child_starts_no_job_while_its_parent_is_deleted() -> Result[Void]
+  tmp = System.env("TMPDIR").unwrap_or("/tmp")
+  base = "#{tmp}/agc-session-jobs-#{Random.int(0, 999999999)}"
+  try Dir.mkdir_private(base)
+  options = Config.Options(
+    state_dir: base,
+    data_dir: base,
+    providers: {},
+    provider: "local",
+    model: "m",
+    env: ->(_name: String) { error("unset") },
+  )
+
+  dir = Sessions.folder(options)
+  try Dir.mkdir(dir)
+  boards: Channel[Spec.Jobs] = Channel.new(1)
+  started: Channel[Result[String]] = Channel.new(1)
+  start = Spec.JobStart(
+    session: "c1",
+    command: "sleep 60",
+    root: "/",
+    words: ["sleep", "60"],
+    timeout_ms: none,
+    notify: ->(_id: String, _text: String) { ok() },
+  )
+
+  memory = Store.memory([dir])
+  port = memory.with(
+    remove: ->(path: String) {
+      case boards.recv(0)
+        ok(jobs) -> _ = started.send(jobs.start.call(start), 0)
+        error(_) -> nil
+      end
+
+      memory.remove.call(path)
+    },
+  )
+
+  parent = Store.Header(id: "p1", cwd: "/", model: "m", created_ms: 0)
+  _ = try Store.create(port, dir, parent)
+  _ = try Store.create(port, dir, parent.with(id: "c1", parent: some("p1"), retained: true))
+  sessions = Sessions.start(options, some(port))
+  jobs = sessions.options.jobs.unwrap!
+  _ = boards.send(jobs, 0)
+  try Sessions.delete(sessions, "p1")
+  refused = try started.recv(0)
+  left = (try jobs.list.call("c1")).total
+  Sessions.stop(sessions)
+  _ = Path.remove(base)
+  try Test.assert(not refused.ok?, "the job started: #{refused.inspect}")
+  Test.eq(left, 0)
 end

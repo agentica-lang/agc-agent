@@ -110,6 +110,28 @@ def test_a_duplicate_job_wake_is_received_once() -> Result[Void]
   end
 end
 
+# A session keeps the host that it was opened with. Once it is deleted and made again under the same id, a note
+# that its
+# job still had to tell is refused, and the new session starts no turn.
+def test_a_job_note_never_wakes_a_session_made_again_under_the_same_id() -> Result[Void]
+  calls: Channel[Core.Call] = Channel.new(4)
+  H.using(H.Setup(replies: ["spawn.sse", "text.sse"], registry: some(with_spawn(calls)), approvals: false)) do |h|
+    body = JSON.encode({"id": JSON.from("again-1"), "cwd": JSON.from(h.work)})
+    made = try H.post(h, Protocol.SESSIONS_PATH, body)
+    try Test.assert(made.status < 300, made.text)
+    sub = try H.subscribe(h, "again-1")
+    _ = try H.send(h, "again-1", "Go.")
+    H.close(try H.until(sub, Protocol.EventKind.TurnFinished))
+    wake = try (try host_of(calls)).wake.to_result("the host has no wake")
+
+    try Test.eq((try H.call(h, "DELETE", Protocol.session_path("again-1"), "", H.auth(h))).status, 200)
+    made = try H.post(h, Protocol.SESSIONS_PATH, body)
+    try Test.assert(made.status < 300, made.text)
+    try Test.eq(kind_of(wake.call("again-1", "old note", "job:job-1")), Protocol.KIND_JOB_NOT_FOUND)
+    Test.eq((try H.session(h, "again-1")).history.size, 0)
+  end
+end
+
 def with_spawn(calls: Channel[Core.Call]) -> Core.Registry = Core.registry() |> Core.add_tool(spawn_tool(calls))
 
 def spawn_tool(calls: Channel[Core.Call]) -> Core.Tool
