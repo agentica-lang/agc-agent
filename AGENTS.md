@@ -105,6 +105,10 @@ A package is added by the phase that needs it, never as an empty folder.
   `FINN_SERVER_COMMAND` it is `core/main.agc serve` next to the client's
   own main file, never one of the current folder.
 - `make fmt-check AGENTICA=...`: `agentica fmt --check` in each package.
+- `make dry`: the jscpd duplication scan (`.jscpd.json` at the root, jscpd pinned in the `dry` target):
+  `.agc` sources of `src/` only, read through the ruby tokenizer (`formatsExts`; jscpd 5.x loads no external
+  tree-sitter grammar), renamed clones and similar functions on, and a threshold that holds the measured
+  baseline duplication — ratchet it down as clones are refactored away. Part of `check`, so CI gates on it.
 - `make smoke-llama`: fetches llama.cpp and Qwen2.5-0.5B (pinned in
   `scripts/`, one tag and its sha256 to bump), then runs `llm/smoke` against a
   llama-server it starts on port 0 and stops; `LLAMA_URL` uses a running one.

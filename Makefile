@@ -53,7 +53,7 @@ tests = out=$$(cd $(1) && $(AGENTICA) test $(4) --jobs $(or $(3),$(JOBS)) $(2));
 # What `unit` tests of a package, from its folder: with SHARD=K/N every N-th test file, so no new file is left out.
 TEST_FILES = $(if $(SHARD),$$(find tests -name '*_test.agc' | sort | awk -v k=$(word 1,$(subst /, ,$(SHARD))) -v n=$(word 2,$(subst /, ,$(SHARD))) 'NR % n == k % n'),tests)
 
-.PHONY: install check coupling fmt-check native-source native-gen native-header native-check native-lib prebuilt-e2e prebuilt-e2e-run check-library-test unit unit-package leftovers smoke pty peer test smoke-llama smoke-monty live-fireworks smoke-anthropic live-anthropic-core smoke-opencode
+.PHONY: install check coupling fmt-check dry native-source native-gen native-header native-check native-lib prebuilt-e2e prebuilt-e2e-run check-library-test unit unit-package leftovers smoke pty peer test smoke-llama smoke-monty live-fireworks smoke-anthropic live-anthropic-core smoke-opencode
 
 # The packages from outside this repository go into each package's deps/ (gitignored).
 install: native-source
@@ -63,7 +63,7 @@ install: native-source
 	cd examples/extension && $(AGENTICA) install
 
 # Each file of a package is checked by itself (that is what `check .` does, one after the other), JOBS at a time.
-check: coupling install
+check: coupling dry install
 	for pkg in $(PACKAGES); do \
 	  (cd $$pkg && find . -name '*.agc' -not -path './deps/*' -not -path './_build/*' | sort \
 	    | xargs -P $(JOBS) -n 2 $(AGENTICA) check) || exit 1; \
@@ -152,6 +152,12 @@ prebuilt-e2e-run:
 
 fmt-check:
 	printf '%s\n' $(PACKAGES) | xargs -P $(JOBS) -I{} sh -c 'cd {} && $(AGENTICA) fmt --check .'
+
+# Duplication over the .agc sources: jscpd 5.x loads no external tree-sitter grammars, so .jscpd.json reads
+# .agc through the ruby tokenizer (Agentica syntax is Ruby-like) with similarity on, over src only. The
+# threshold there is the measured baseline, pinned with the jscpd version: ratchet it down as clones go.
+dry:
+	npx --yes jscpd@5.4.4 .
 
 # The packages run at once, and the files of each (`agentica test --jobs`).
 # After them, whether they passed or not, `leftovers` fails the run when one left a server running.
