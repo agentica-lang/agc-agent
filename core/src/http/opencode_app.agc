@@ -993,13 +993,10 @@ end
 ## The job that a shell id names; none when the id, its session or its job is not known.
 def job_named(sessions: Sessions.Sessions, id: String) -> Result[Optional[Sessions.JobEntry]]
   for ref in option_list(Translate.shell_ref(id))
-    case Sessions.session_jobs(sessions, some(ref.session), false)
-      ok(entries) ->
-        for entry in entries.select { |job| job.id == ref.job }
-          return ok(some(entry))
-        end
-
-      error(e) if e.kind == Protocol.KIND_SESSION_NOT_FOUND -> return ok(none)
+    case Sessions.session_job(sessions, ref.session, ref.job)
+      ok(job) if job.started_ms == ref.started_ms -> return ok(some(job))
+      ok(_) -> nil
+      error(e) if [Protocol.KIND_SESSION_NOT_FOUND, Protocol.KIND_JOB_NOT_FOUND].include?(e.kind) -> nil
       error(e) -> return error(e.message, kind: e.kind)
     end
   end

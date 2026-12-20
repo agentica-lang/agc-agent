@@ -802,6 +802,13 @@ def kill_job(sessions: Sessions, id: String, job: String) -> Result[Protocol.Job
   ok(Protocol.JobText(text: try port.kill.call(id, job)))
 end
 
+## One background job of a session, also one that `session_jobs` no longer lists.
+def session_job(sessions: Sessions, id: String, job: String) -> Result[JobEntry]
+  folder = try folder_of(sessions, id)
+  port = try jobs_of(sessions, id)
+  ok(job_entry(id, folder, try port.info.call(id, job)))
+end
+
 ## Kills a job and waits a little for its end, so that a list read after it does not show the job running.
 def end_job(sessions: Sessions, id: String, job: String) -> Result[Void]
   port = try jobs_of(sessions, id)

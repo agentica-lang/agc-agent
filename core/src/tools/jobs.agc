@@ -50,6 +50,8 @@ LIST_MAX = 50
 COMMAND_MAX = 200
 ## The bytes one page of output holds at most.
 PAGE_MAX = 1_048_576
+## The bytes of a UTF-8 character that a cut can leave on one side, at most.
+CUT_MAX = 3
 
 NAME = "job"
 
@@ -68,7 +70,7 @@ type Ref = Actor.Ref[Board, Msg]
 ## a job's group after its leader ended (the server takes the default; a test widens it so its own kill is the only
 ## thing that can end the group), and `told` gets a session and a job id once that job's record is on disk as
 ## notified (a test watches the flag this way instead of polling the file). `changed` gets the session, its folder and
-## the job when one starts and when it ends; it runs in the actor, so it must not wait.
+## the job when one starts and when it ends, also with its session; it runs in the actor, so it must not wait.
 def start(
   dir: String,
   grace_ms: Int = GRACE_MS,
@@ -93,6 +95,7 @@ def handle(ref: Ref, dir: String) -> Spec.Jobs
     start: ->(s: Spec.JobStart) { checked_start(ref, s) },
     list: ->(session: String) { checked_list(ref, session) },
     output: ->(session: String, id: String, offset: Optional[Int]) { job_output(dir, session, id, offset) },
+    info: ->(session: String, id: String) { job_info(ref, dir, session, id) },
     page: ->(session: String, id: String, read: Spec.PageRead) { job_page(dir, session, id, read) },
     wait: ->(session: String, id: String, ms: Int) { checked_wait(ref, dir, session, id, ms) },
     kill: ->(session: String, id: String) { checked_kill(ref, session, id) },
@@ -668,6 +671,8 @@ end
 ## `wait` on a forgotten job fails rather than hanging or reporting an end that never came), and only then
 ## replies — the reply carries the removal's error when there is one, and a failed removal leaves the board
 ## untouched, so a session kept for it still has its live jobs. A session with no jobs folder is already forgotten.
+## The job counter stays: the watcher of a killed job tells its end later, and in a session made anew under the same id
+## that end must not be taken for the one of a new job with the same number.
 def forgotten(board: Board, session: String, reply: Actor.Reply[Result[Void]]) -> Board
   removed = Path.remove("#{board.dir}/#{session}", CALL_MS)
   case removed
@@ -680,6 +685,10 @@ def forgotten(board: Board, session: String, reply: Actor.Reply[Result[Void]]) -
 
   for record in records(board, session)
     kill_group(record)
+    if record.state == "running"
+      tell_changed(board, record.with(state: "exited", status: "killed", ended_ms: some(Time.now_ms)))
+    end
+
     for waiter in record.waiters
       _ = waiter.channel.send(error("job #{record.id} was forgotten with its session"), 0)
       waiter.channel.close
@@ -690,7 +699,6 @@ def forgotten(board: Board, session: String, reply: Actor.Reply[Result[Void]]) -
   board.with(
     jobs: without(board.jobs, session),
     totals: without(board.totals, session),
-    counters: without(board.counters, session),
     awaiting: board.awaiting.select { |r| r.session != session },
     pending_notes: board.pending_notes.select { |n| n.session != session },
   )
@@ -927,21 +935,70 @@ def output_file(dir: String, session: String, id: String) -> Result[OutputFile]
   error("no such job #{id}", kind: Protocol.KIND_JOB_NOT_FOUND)
 end
 
-# A character that the end of the page cuts is left for the next one, and a page has room for a whole character, so
-# the cursor moves. At the end of the file it waits for its other bytes, unless the job ended and they never come.
+# The page is read with the bytes around it, so that both its ends fall between characters: a cursor inside a character
+# goes on after it, and a character that the end cuts is left for the next page, unless it is the first of this one. At
+# the end of the file a cut character waits for its other bytes, unless the job ended and they never come.
 def job_page(dir: String, session: String, id: String, read: Spec.PageRead) -> Result[Spec.JobPage]
   file = try output_file(dir, session, id)
   return ok(Spec.JobPage(text: "", cursor: file.size, size: file.size)) if read.cursor >= file.size
 
   return ok(Spec.JobPage(text: "", cursor: read.cursor, size: file.size)) if read.limit < 1
 
-  room = [[read.limit, 4].max.unwrap!, PAGE_MAX].min.unwrap!
-  data = try read_part(file.path, read.cursor, room)
-  if not read.ended or read.cursor + data.size < file.size
-    data = data.take(data.size - data.incomplete_utf8_length)
+  limit = [read.limit, PAGE_MAX].min.unwrap!
+  lead = [read.cursor, CUT_MAX].min.unwrap!
+  start = read.cursor - lead
+  data = try read_part(file.path, start, [lead + limit + CUT_MAX, file.size - start].min.unwrap!)
+  from = character_end(data, lead)
+  until = page_end(data, from, [lead + limit, data.size].min.unwrap!, read.ended and start + data.size >= file.size)
+  ok(Spec.JobPage(text: data.take(until).drop(from).scrub, cursor: start + until, size: file.size))
+end
+
+# Where the character that `at` falls inside ends, or `at` when it falls between two.
+def character_end(data: Bytes, at: Int) -> Int
+  ending = at
+  while (
+    ending < data.size and
+    data.take(ending).incomplete_utf8_length > 0 and
+    data[ending] >= 0x80 and
+    data[ending] < 0xC0
+  )
+    ending = ending + 1
   end
 
-  ok(Spec.JobPage(text: data.scrub, cursor: read.cursor + data.size, size: file.size))
+  ending
+end
+
+# `last` when the file ends with `data` and nothing more comes.
+def page_end(data: Bytes, from: Int, at: Int, last: Bool) -> Int
+  return from if at <= from
+
+  return at if last and at == data.size
+
+  cut = data.take(at).incomplete_utf8_length
+  return at if cut == 0
+
+  return at - cut if at - cut > from
+
+  ending = character_end(data, at)
+  return from if ending == data.size and data.incomplete_utf8_length > 0 and not last
+
+  ending
+end
+
+# The job as the index has it, or as its record on disk does once the index dropped it.
+def job_info(ref: Ref, dir: String, session: String, id: String) -> Result[Spec.JobInfo]
+  listing = try checked_list(ref, session)
+  for info in listing.all.select { |job| job.id == id }
+    return ok(info)
+  end
+
+  if valid_id?(id) and safe_directory?(dir)
+    for record in option_list(read_meta("#{dir}/#{session}", session, id))
+      return ok(info_of(record))
+    end
+  end
+
+  error("no such job #{id}", kind: Protocol.KIND_JOB_NOT_FOUND)
 end
 
 def job_output(dir: String, session: String, id: String, offset: Optional[Int]) -> Result[String]

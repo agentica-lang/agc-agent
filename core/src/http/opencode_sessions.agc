@@ -715,18 +715,23 @@ def exit_code(status: String) -> Optional[Int]
   end
 end
 
-## The id of a background job for the app, as a job and as a shell. Finn numbers the jobs of each session from 1, so
-## the id also names the session.
-def shell_id(session: String, job: String) -> String = "#{SHELL_PREFIX}#{session}_#{job}"
+## The id of a background job for the app, as a job and as a shell. Finn numbers the jobs of each session from 1, and
+## again when a deleted session is made anew under its id, so the id also names the session and the start.
+def shell_id(job: Sessions.JobEntry) -> String = "#{SHELL_PREFIX}#{job.session}_#{job.id}_#{job.started_ms}"
 
 ## The job that an id of `shell_id` names.
 def shell_ref(id: String) -> Optional[Types.ShellRef]
   return none if not id.start_with?(SHELL_PREFIX)
 
   parts = id.slice(SHELL_PREFIX.length, id.length - SHELL_PREFIX.length).split("_")
-  return none if parts.size < 2
+  return none if parts.size < 3
 
-  some(Types.ShellRef(session: parts.take(parts.size - 1).join("_"), job: parts.last))
+  case parts.last.to_i
+    ok(started) ->
+      session = parts.take(parts.size - 2).join("_")
+      some(Types.ShellRef(session: session, job: parts[parts.size - 2], started_ms: started))
+    error(_) -> none
+  end
 end
 
 def job_end(job: Sessions.JobEntry) -> Optional[Int]
@@ -736,7 +741,7 @@ def job_end(job: Sessions.JobEntry) -> Optional[Int]
 end
 
 def job_info(job: Sessions.JobEntry) -> Types.JobInfo
-  id = shell_id(job.session, job.id)
+  id = shell_id(job)
   Types.JobInfo(
     id: id,
     session_id: session_id(job.session),
@@ -750,7 +755,7 @@ end
 
 def shell_info(job: Sessions.JobEntry) -> Types.ShellInfo
   Types.ShellInfo(
-    id: shell_id(job.session, job.id),
+    id: shell_id(job),
     status: shell_status(job.state, job.status),
     command: job.command,
     cwd: job.folder,

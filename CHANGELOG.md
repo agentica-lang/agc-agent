@@ -4,6 +4,7 @@
 
 - The OpenCode app sees subagents under their parent even in separate worktrees, and receives their creation and deletion events.
 - The OpenCode app can read the output of a background command and stop it, and sees at once when one starts or ends. It said that the output was not available, and its stop did nothing. The ids of the jobs now name their session: two sessions had the same `job-1`.
+- A session deleted with a background command running and made again at once under the same id no longer takes the end of the old command for the end of its first one, which then could not be stopped.
 
 ## [finn-20261220132948] - 2026-12-20
 
