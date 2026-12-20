@@ -25,7 +25,7 @@ permissions:
   contents: read
 
 env:
-  AGENTICA_VERSION: 0.46.1
+  AGENTICA_VERSION: 0.47.0-beta.1
 
 jobs:
   key:
@@ -44,7 +44,7 @@ jobs:
       - uses: agentica-lang/setup-agentica@2d68f4c3d20ca2c6567bf9dc2378543132f872a8 # v1
         with:
           version: ${{ env.AGENTICA_VERSION }}
-          sha256: 92add90ed0de93c8786eeca4d3227788e52647389b3bd1b5cd8c206c8fc1606a
+          sha256: 7a1d5a8e98611bb9e3c41cc3943cd2d1afcc48b950fd9855d767300b91c67e7e
       - name: The tag is on main or on bash-prebuilt-base
         if: github.event_name == 'push'
         run: |
@@ -97,27 +97,27 @@ jobs:
           - target: linux-x86_64
             shell: bash
             runner: ubuntu-24.04
-            agentica_sha256: 92add90ed0de93c8786eeca4d3227788e52647389b3bd1b5cd8c206c8fc1606a
+            agentica_sha256: 7a1d5a8e98611bb9e3c41cc3943cd2d1afcc48b950fd9855d767300b91c67e7e
             zig_arch: x86_64
             zig_sha256: 02aa270f183da276e5b5920b1dac44a63f1a49e55050ebde3aecc9eb82f93239
           - target: linux-arm64
             shell: bash
             runner: ubuntu-24.04-arm
-            agentica_sha256: 486e9d80360272f7d97289f40c3423cc245dcf2811b4ec784beb032df9dd5b52
+            agentica_sha256: ee99d2d78023753b39e3163681c5ffe2d8506661f69bb6726fc3194ba59d4651
             zig_arch: aarch64
             zig_sha256: 958ed7d1e00d0ea76590d27666efbf7a932281b3d7ba0c6b01b0ff26498f667f
           - target: macos-x86_64
             shell: bash
             runner: macos-15-intel
-            agentica_sha256: 472d325ce91bb7b0fc79a9adfb0da986acc4b7c1d9266209e8cc9353ec349d06
+            agentica_sha256: 4c533230c419d3fff5792dee410d6c3c7cff4e5867a83c2035ce118e81bbbb44
           - target: macos-arm64
             shell: bash
             runner: macos-15
-            agentica_sha256: 0ef0452099fb854285ee54bb18615d400188d6d762168f94d063429076c1398e
+            agentica_sha256: ce7bf960d0f6cef9cacf99c3752449df4e4a59b36a053ec253d076d656355be2
           - target: windows-x86_64
             shell: msys2 {0}
             runner: windows-2025
-            agentica_sha256: d9298e9f0ce35f5006f9718d147bae8b4abb84933c98267252f8a780ca1399b8
+            agentica_sha256: 4d12a8a773ee92fbdc827fad236f365e29f4cc5dd4b68cf11c4fc80d5edf240d
     runs-on: ${{ matrix.runner }}
     # GitHub often has no macOS arm64 runner free: on a pull request that build only informs. A release needs it.
     continue-on-error: ${{ matrix.target == 'macos-arm64' && github.event_name == 'pull_request' }}
