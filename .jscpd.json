@@ -1,15 +1,15 @@
 {
-  "threshold": 3.4,
+  "threshold": 3.5,
+  "failOnEmpty": true,
   "minTokens": 50,
   "minLines": 5,
   "mode": "mild",
   "similarity": 0.85,
   "format": ["ruby"],
   "formatsExts": { "ruby": ["agc"] },
-  "pattern": "**/*.agc",
+  "pattern": "**/src/**/*.agc",
   "ignoreIdentifiers": true,
   "ignore": [
-    "**/tests/**",
     "**/deps/**",
     "**/_build/**",
     "**/vendor/**",

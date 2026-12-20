@@ -153,11 +153,13 @@ prebuilt-e2e-run:
 fmt-check:
 	printf '%s\n' $(PACKAGES) | xargs -P $(JOBS) -I{} sh -c 'cd {} && $(AGENTICA) fmt --check .'
 
-# Duplication over the .agc sources: jscpd 5.x loads no external tree-sitter grammars, so .jscpd.json reads
-# .agc through the ruby tokenizer (Agentica syntax is Ruby-like) with similarity on, over src only. The
-# threshold there is the measured baseline, pinned with the jscpd version: ratchet it down as clones go.
+# Duplication over the .agc sources in src/: jscpd 5.x loads no external tree-sitter grammars, so .jscpd.json
+# reads .agc through the ruby tokenizer (Agentica syntax is Ruby-like) with similarity on. jscpd is installed
+# from the lockfile in tools/jscpd (npm ci, needs Node) like the docs highlighter; the threshold there is the
+# measured baseline for that locked version — ratchet it down as clones go.
 dry:
-	npx --yes jscpd@5.4.4 .
+	npm --prefix tools/jscpd ci --ignore-scripts --no-audit --no-fund
+	tools/jscpd/node_modules/.bin/jscpd .
 
 # The packages run at once, and the files of each (`agentica test --jobs`).
 # After them, whether they passed or not, `leftovers` fails the run when one left a server running.

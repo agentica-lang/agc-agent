@@ -105,10 +105,13 @@ A package is added by the phase that needs it, never as an empty folder.
   `FINN_SERVER_COMMAND` it is `core/main.agc serve` next to the client's
   own main file, never one of the current folder.
 - `make fmt-check AGENTICA=...`: `agentica fmt --check` in each package.
-- `make dry`: the jscpd duplication scan (`.jscpd.json` at the root, jscpd pinned in the `dry` target):
-  `.agc` sources of `src/` only, read through the ruby tokenizer (`formatsExts`; jscpd 5.x loads no external
-  tree-sitter grammar), renamed clones and similar functions on, and a threshold that holds the measured
-  baseline duplication — ratchet it down as clones are refactored away. Part of `check`, so CI gates on it.
+- `make dry`: the jscpd duplication scan (`.jscpd.json` at the root, jscpd 5.4.4 locked in
+  `tools/jscpd/package-lock.json` and installed with `npm ci`, so it needs Node): `.agc` files under `src/`
+  only, read through the ruby tokenizer (`formatsExts`; jscpd 5.x loads no external tree-sitter grammar),
+  renamed clones and similar functions on, and a threshold that holds the measured baseline duplication
+  (3.38% when added). Ratchet it down as clones are refactored away; a PR that must add a clone refactors
+  first, or raises the threshold with the reason in its body. `check` runs it whole regardless of `PACKAGES`,
+  so the core-check and packages CI jobs each scan once. Part of `check`, so CI gates on it.
 - `make smoke-llama`: fetches llama.cpp and Qwen2.5-0.5B (pinned in
   `scripts/`, one tag and its sha256 to bump), then runs `llm/smoke` against a
   llama-server it starts on port 0 and stops; `LLAMA_URL` uses a running one.

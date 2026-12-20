@@ -82,6 +82,20 @@ jobs:
         with:
           submodules: true
 
+      # make check's dry target installs the locked jscpd with npm ci; only the jobs that run check need Node.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        if: matrix.name == 'core check' || matrix.name == 'packages'
+        with:
+          node-version: '24'
+
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        if: matrix.name == 'core check' || matrix.name == 'packages'
+        with:
+          path: ~/.npm
+          key: npm-jscpd-${{ hashFiles('tools/jscpd/package-lock.json') }}
+          restore-keys: |
+            npm-jscpd-
+
       - name: Install the pinned Agentica release
         uses: agentica-lang/setup-agentica@2d68f4c3d20ca2c6567bf9dc2378543132f872a8 # v1
         with:
