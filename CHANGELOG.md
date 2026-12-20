@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Internal: duplicated code across the `.agc` sources was refactored away (shared helpers for session eviction, actor calls, route and cursor handling, and the provider wires, among others), bringing the measured duplication (2.73% by the ruby tokenizer, 2.76% by the tree-sitter-agentica grammar that now runs the gate) under the gate's 2.8% threshold. **Breaking** for external pinners of the workspace packages: a few unused exports of the `protocol`, `client` and `llm` packages were removed.
+
 - **Breaking:** Finn needs Agentica 0.46.1 or later, and CI and the bash library build use that release. A part of the server that ends without answering is an error at once, where its caller waited for the whole time limit.
 - When the turn of a subagent fails (a usage limit, say) or is cut, the message to its parent says why, and that the subagent is idle. It said only `error` before the last text, which the model took for progress, and it kept waiting.
 - Stopping a turn keeps the answer of a subagent (or the note of an extension) that waited in its queue: it goes with your next message, as a job's note does. It was dropped with your own queued messages, so the model believed that the subagent still worked.

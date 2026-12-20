@@ -85,6 +85,25 @@ struct Saving
   tracked_at: Optional[ATS[String, Int]] = none
 end
 
+## A `Saving` over the per-child tables, all of them tracking: `port` is where deliverables go.
+def saving(
+  port: Optional[Spill.Port],
+  wanted: ATS[String, Bool],
+  timers: ATS[String, Address[Bool]],
+  steered: ATS[String, String],
+  claimed: ATS[String, String],
+  tracked_at: ATS[String, Int],
+) -> Saving
+  Saving(
+    port: port,
+    wanted: wanted,
+    timers: timers,
+    steered: some(steered),
+    claimed: some(claimed),
+    tracked_at: some(tracked_at),
+  )
+end
+
 ## The subagent tools: a roster read fresh on every call (and naming the profiles in their description), the bounds,
 ## the per-session tables of expected turns, wakes (one parent id per child with a turn running: who its finish
 ## wakes) and display names, and where Markdown deliverables go. The description is made
@@ -102,65 +121,54 @@ def tools(
 ) -> List[Spec.Tool]
   gate = resuming.unwrap_or(ATS.new())
   [
-    Spec.Tool(
-      name: AGENT,
-      description: agent_description(roster),
-      input_schema: JSON.schema(AgentArgs),
-      asks: false,
-      run: ->(ctx: Spec.Context, input: JSON.Value) {
+    tool(
+      AGENT,
+      agent_description(roster),
+      JSON.schema(AgentArgs),
+      ->(ctx: Spec.Context, input: JSON.Value) {
         run_all(ctx, input, roster, limits, turns, wakes, names, locks, saving, gate)
       },
-      target: ->(_ctx: Spec.Context, input: JSON.Value) { ok(agent_target(input)) },
+      &agent_target,
     ),
-    Spec.Tool(
-      name: SEND,
-      description: (
-        "Send a follow-up message to one of the session's subagents, or resume a retained one with its prior " +
-        "context: `agent_list` lists them. Sent while the child runs, it queues into its running turn and steers " +
-        "it at its next step boundary. It answers at once with the id, and the child's next answer wakes this " +
-        "session later as a message of its own (the part of it there is when `FINN_SUBAGENT_TIMEOUT_MS` stops its " +
-        "turn); do not wait or poll for it. With `deliverable: true` it also saves the answer as a Markdown " +
-        "deliverable in this session: the wake carries the reference, read back with `read_tool_output`."
-      ),
-      input_schema: JSON.schema(SendArgs),
-      asks: false,
-      run: ->(ctx: Spec.Context, input: JSON.Value) {
+    tool(
+      SEND,
+      "Send a follow-up message to one of the session's subagents, or resume a retained one with its prior " +
+      "context: `agent_list` lists them. Sent while the child runs, it queues into its running turn and steers " +
+      "it at its next step boundary. It answers at once with the id, and the child's next answer wakes this " +
+      "session later as a message of its own (the part of it there is when `FINN_SUBAGENT_TIMEOUT_MS` stops its " +
+      "turn); do not wait or poll for it. With `deliverable: true` it also saves the answer as a Markdown " +
+      "deliverable in this session: the wake carries the reference, read back with `read_tool_output`.",
+      JSON.schema(SendArgs),
+      ->(ctx: Spec.Context, input: JSON.Value) {
         run_send(ctx, input, limits, turns, wakes, names, locks, saving, trusted, gate)
       },
-      target: ->(_ctx: Spec.Context, input: JSON.Value) { ok(send_target(input)) },
+      &send_target,
     ),
-    Spec.Tool(
-      name: STOP,
-      description: "Stop the turn of one of the session's subagents: `stopped`, or `idle` when no turn runs.",
-      input_schema: JSON.schema(StopArgs),
-      asks: false,
-      run: ->(ctx: Spec.Context, input: JSON.Value) { run_stop(ctx, input) },
-      target: ->(_ctx: Spec.Context, input: JSON.Value) { ok(stop_target(input)) },
+    tool(
+      STOP,
+      "Stop the turn of one of the session's subagents: `stopped`, or `idle` when no turn runs.",
+      JSON.schema(StopArgs),
+      ->(ctx: Spec.Context, input: JSON.Value) { run_stop(ctx, input) },
+      &stop_target,
     ),
-    Spec.Tool(
-      name: LIST,
-      description: (
-        "List the session's retained subagents, oldest first: one line per child with its id, state (`idle`, " +
-        "`running`, or `interrupted (REASON)` when its last turn did not end as asked), provider/model, profile " +
-        "and folder (a managed worktree with its branch, or nothing for the session's own). Retained children " +
-        "stay after a server restart; without one the list is empty."
-      ),
-      input_schema: JSON.schema(ListArgs),
-      asks: false,
-      run: ->(ctx: Spec.Context, input: JSON.Value) { run_list(ctx, input) },
-      target: ->(_ctx: Spec.Context, input: JSON.Value) { ok(list_target(input)) },
+    tool(
+      LIST,
+      "List the session's retained subagents, oldest first: one line per child with its id, state (`idle`, " +
+      "`running`, or `interrupted (REASON)` when its last turn did not end as asked), provider/model, profile " +
+      "and folder (a managed worktree with its branch, or nothing for the session's own). Retained children " +
+      "stay after a server restart; without one the list is empty.",
+      JSON.schema(ListArgs),
+      ->(ctx: Spec.Context, input: JSON.Value) { run_list(ctx, input) },
+      &list_target,
     ),
-    Spec.Tool(
-      name: DELETE,
-      description: (
-        "Delete one of the session's subagents: its turn stops first and its conversation and artifacts go, " +
-        "while its worktree or folder, when it has one of its own, is left in place for cleanup by hand. " +
-        "Deleting the session deletes its subagents the same way. Only the session's own children are deleted."
-      ),
-      input_schema: JSON.schema(DeleteArgs),
-      asks: false,
-      run: ->(ctx: Spec.Context, input: JSON.Value) { run_delete(ctx, input, turns, wakes, names, saving) },
-      target: ->(_ctx: Spec.Context, input: JSON.Value) { ok(delete_target(input)) },
+    tool(
+      DELETE,
+      "Delete one of the session's subagents: its turn stops first and its conversation and artifacts go, " +
+      "while its worktree or folder, when it has one of its own, is left in place for cleanup by hand. " +
+      "Deleting the session deletes its subagents the same way. Only the session's own children are deleted.",
+      JSON.schema(DeleteArgs),
+      ->(ctx: Spec.Context, input: JSON.Value) { run_delete(ctx, input, turns, wakes, names, saving) },
+      &delete_target,
     ),
   ]
 end
@@ -298,32 +306,39 @@ def agent_target(input: JSON.Value) -> String
   end
 end
 
-def send_target(input: JSON.Value) -> String
-  case Spec.args(input, SendArgs.codec)
-    ok(args) -> args.id
-    error(_) -> SEND
+## The `id` of the decoded `input`, or `fallback` (the tool's name) when it does not decode.
+def id_target[T](input: JSON.Value, codec: Codec[T], fallback: String, id_of: Fn[T, String]) -> String
+  case Spec.args(input, codec)
+    ok(args) -> id_of.call(args)
+    error(_) -> fallback
   end
 end
 
-def stop_target(input: JSON.Value) -> String
-  case Spec.args(input, StopArgs.codec)
-    ok(args) -> args.id
-    error(_) -> STOP
-  end
-end
+def send_target(input: JSON.Value) -> String = id_target(input, SendArgs.codec, SEND, ->(args) { args.id })
 
-def delete_target(input: JSON.Value) -> String
-  case Spec.args(input, DeleteArgs.codec)
-    ok(args) -> args.id
-    error(_) -> DELETE
-  end
-end
+def stop_target(input: JSON.Value) -> String = id_target(input, StopArgs.codec, STOP, ->(args) { args.id })
 
-def list_target(input: JSON.Value) -> String
-  case Spec.args(input, ListArgs.codec)
-    ok(_) -> LIST
-    error(_) -> LIST
-  end
+def delete_target(input: JSON.Value) -> String = id_target(input, DeleteArgs.codec, DELETE, ->(args) { args.id })
+
+## The listed children have no name to show: the tool's own name, whatever the input.
+def list_target(_input: JSON.Value) -> String = LIST
+
+## One of the subagent tools: it never asks, and its shown target is `target_of` of the input.
+def tool(
+  name: String,
+  description: String,
+  input_schema: JSON.Value,
+  run: Fn[Spec.Context, JSON.Value, Result[String]],
+  target_of: Fn[JSON.Value, String],
+) -> Spec.Tool
+  Spec.Tool(
+    name: name,
+    description: description,
+    input_schema: input_schema,
+    asks: false,
+    run: run,
+    target: ->(_ctx: Spec.Context, input: JSON.Value) { ok(target_of.call(input)) },
+  )
 end
 
 def run_all(

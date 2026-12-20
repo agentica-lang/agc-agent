@@ -1,0 +1,6 @@
+{
+  "threshold": 2.8,
+  "minTokens": 50,
+  "minLines": 5,
+  "failOnEmpty": true
+}

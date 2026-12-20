@@ -177,7 +177,7 @@ end
 def parse(text: String) -> Result[List[Hunk]]
   return error("the patch is longer than #{MAX_PATCH_CHARS} characters") if text.length > MAX_PATCH_CHARS
 
-  lines = text.strip.split("\n").map { |line| trim_cr(line) }
+  lines = text.strip.split("\n").map { |line| Spec.without_cr(line) }
   return error("the patch must start with #{BEGIN}") if lines.empty? or lines.first.strip != BEGIN
   return error("the patch must end with #{END}") if lines.size < 2 or lines.last.strip != END
 
@@ -463,7 +463,7 @@ def planned(ctx: Spec.Context, hunk: Hunk, budget: Int) -> Result[Plan]
       ok(Plan(change: Change(write: none, content: "", remove: some(path), summary: "D #{relative}"), spent: 0))
     Kind.Update ->
       text = try read(path, relative)
-      lines = text.split("\n").map { |line| trim_cr(line) }
+      lines = text.split("\n").map { |line| Spec.without_cr(line) }
       if text.end_with?("\n")
         lines = lines.take(lines.size - 1)
       end
@@ -633,12 +633,6 @@ def trim_end(line: String) -> String
   return "" if core == ""
 
   line.slice(0, line.index_of(core).unwrap_or(0) + core.length)
-end
-
-def trim_cr(line: String) -> String
-  return line.slice(0, line.length - 1) if line.end_with?("\r")
-
-  line
 end
 
 def option_list[T](value: Optional[T]) -> List[T]

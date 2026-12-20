@@ -54,7 +54,7 @@ def ended?(turn: Turn) -> Bool = not turn.status.empty?
 ## The JSON body of a streamed call.
 def request_body(request: Types.Request) -> Result[String]
   fields: Map[String, JSON.Value] = {}
-  for tokens in option_list(request.max_tokens)
+  for tokens in Body.option_list(request.max_tokens)
     fields = fields.put("max_output_tokens", JSON.from(tokens))
   end
 
@@ -89,11 +89,11 @@ def body_of(request: Types.Request, input: List[JSON.Value], fields: Map[String,
     body = body.put("tool_choice", JSON.from(tool_choice(request.tool_choice)))
   end
 
-  for effort in option_list(request.effort)
+  for effort in Body.option_list(request.effort)
     body = body.put("reasoning", JSON.object({"effort": JSON.from(effort)}))
   end
 
-  for temperature in option_list(request.temperature)
+  for temperature in Body.option_list(request.temperature)
     body = body.put("temperature", JSON.from(temperature))
   end
 
@@ -107,7 +107,7 @@ def take(turn: Turn, data: String) -> Result[Types.Fold[Turn]]
   json = try Body.protocol(JSON.parse(data))
   kind = Body.text_at(json, "type")
   case kind
-    "response.created", "response.in_progress" -> ok(fold(turn.with(id: response_id(json, turn.id)), []))
+    "response.created", "response.in_progress" -> ok(Body.fold(turn.with(id: response_id(json, turn.id)), []))
     "response.output_item.added" -> ok(add_item(turn, json))
     "response.output_text.delta" -> ok(add_piece(turn, json, PieceKind.Text))
     "response.refusal.delta" -> ok(add_piece(turn, json, PieceKind.Refusal))
@@ -120,7 +120,7 @@ def take(turn: Turn, data: String) -> Result[Types.Fold[Turn]]
     "response.completed", "response.incomplete" -> ok(end_response(turn, json))
     "response.failed" -> api_error(Body.json_at(json, "response").unwrap_or(json))
     "error" -> api_error(json)
-    _ -> ok(fold(turn, []))
+    _ -> ok(Body.fold(turn, []))
   end
 end
 
@@ -143,15 +143,6 @@ enum PieceKind
   Input
 end
 
-def fold(turn: Turn, events: List[Types.Event]) -> Types.Fold[Turn] = Types.Fold(state: turn, events: events)
-
-def option_list[T](value: Optional[T]) -> List[T]
-  case value
-    some(x) -> [x]
-    none -> []
-  end
-end
-
 def int_at(json: JSON.Value, key: String) -> Int
   case Body.json_at(json, key)
     some(value) -> JSON.int(value).unwrap_or(0)
@@ -160,7 +151,7 @@ def int_at(json: JSON.Value, key: String) -> Int
 end
 
 def response_id(json: JSON.Value, fallback: String) -> String
-  for response in option_list(Body.json_at(json, "response"))
+  for response in Body.option_list(Body.json_at(json, "response"))
     id = Body.text_at(response, "id")
     return id if not id.empty?
   end
@@ -323,7 +314,7 @@ def assistant_items(block: Types.Block) -> List[JSON.Value]
   case block
     Types.Block.Text(part) -> [assistant_message(part)]
     Types.Block.Thinking(part) ->
-      option_list(part.replay)
+      Body.option_list(part.replay)
         .select { |item| Body.text_at(item, "type") == "reasoning" }
         .map { |item| if_sealed(item) }
     Types.Block.ToolUse(call) -> [call_item(call)]
@@ -342,8 +333,8 @@ end
 def assistant_message(part: Types.TextPart) -> JSON.Value
   text = JSON.object({"type": JSON.from("output_text"), "text": JSON.from(part.text), "annotations": JSON.array([])})
   content = [text]
-  for replay in option_list(part.replay)
-    for kept in option_list(Body.json_at(replay, "content"))
+  for replay in Body.option_list(part.replay)
+    for kept in Body.option_list(Body.json_at(replay, "content"))
       parts: List[JSON.Value] = JSON.list(kept).unwrap_or([])
       if joined_text(parts) == part.text
         content = parts
@@ -357,9 +348,9 @@ def assistant_message(part: Types.TextPart) -> JSON.Value
     "content": JSON.array(content),
   }
 
-  for replay in option_list(part.replay)
+  for replay in Body.option_list(part.replay)
     for key in ["id", "phase", "status"]
-      for value in option_list(Body.json_at(replay, key))
+      for value in Body.option_list(Body.json_at(replay, key))
         fields = fields.put(key, value)
       end
     end
@@ -383,8 +374,8 @@ def call_item(call: Types.ToolCall) -> JSON.Value
       fields = fields.put("type", JSON.from("custom_tool_call")).put("input", JSON.from(call.arguments))
   end
 
-  for replay in option_list(call.replay)
-    for id in option_list(Body.json_at(replay, "id"))
+  for replay in Body.option_list(call.replay)
+    for id in Body.option_list(Body.json_at(replay, "id"))
       fields = fields.put("id", id)
     end
   end
@@ -409,7 +400,7 @@ def add_item(turn: Turn, json: JSON.Value) -> Types.Fold[Turn]
     events = [Types.Event.ToolUseStart(start)]
   end
 
-  fold(turn.with(parts: turn.parts.push(part)), events)
+  Body.fold(turn.with(parts: turn.parts.push(part)), events)
 end
 
 def item_kind(name: String) -> PartKind
@@ -429,7 +420,7 @@ end
 
 # The summary parts of one reasoning item are paragraphs: a blank line goes between them.
 def summary_break(turn: Turn, json: JSON.Value) -> Types.Fold[Turn]
-  return fold(turn, []) if int_at(json, "summary_index") == 0
+  return Body.fold(turn, []) if int_at(json, "summary_index") == 0
 
   add_text(turn, int_at(json, "output_index"), "\n\n", PieceKind.Thinking)
 end
@@ -438,7 +429,7 @@ def add_text(turn: Turn, output_index: Int, text: String, kind: PieceKind) -> Ty
   case turn.parts.find_index { |p| p.output_index == output_index }
     some(index) ->
       part = turn.parts[index]
-      return fold(turn, []) if text.empty?
+      return Body.fold(turn, []) if text.empty?
 
       piece = Types.Piece(index: index, text: text, item_id: part.item_id)
       event = Types.Event.TextDelta(piece)
@@ -452,8 +443,8 @@ def add_text(turn: Turn, output_index: Int, text: String, kind: PieceKind) -> Ty
       end
 
       parts = turn.parts.set(index, part.with(pieces: part.pieces.push(text)))
-      fold(turn.with(parts: parts), [event])
-    none -> fold(turn, [])
+      Body.fold(turn.with(parts: parts), [event])
+    none -> Body.fold(turn, [])
   end
 end
 
@@ -461,8 +452,8 @@ def done_item(turn: Turn, json: JSON.Value) -> Types.Fold[Turn]
   output_index = int_at(json, "output_index")
   case turn.parts.find_index { |p| p.output_index == output_index }
     some(index) ->
-      fold(turn.with(parts: turn.parts.set(index, turn.parts[index].with(item: Body.json_at(json, "item")))), [])
-    none -> fold(turn, [])
+      Body.fold(turn.with(parts: turn.parts.set(index, turn.parts[index].with(item: Body.json_at(json, "item")))), [])
+    none -> Body.fold(turn, [])
   end
 end
 
@@ -474,7 +465,7 @@ def end_response(turn: Turn, json: JSON.Value) -> Types.Fold[Turn]
   end
 
   reason = ""
-  for details in option_list(Body.json_at(response, "incomplete_details"))
+  for details in Body.option_list(Body.json_at(response, "incomplete_details"))
     reason = Body.text_at(details, "reason")
   end
 
@@ -482,19 +473,19 @@ def end_response(turn: Turn, json: JSON.Value) -> Types.Fold[Turn]
   case Body.json_at(response, "usage")
     some(usage) ->
       used = to_usage(usage)
-      fold(ended.with(usage: used), [Types.Event.UsageUpdate(used)])
-    none -> fold(ended, [])
+      Body.fold(ended.with(usage: used), [Types.Event.UsageUpdate(used)])
+    none -> Body.fold(ended, [])
   end
 end
 
 def to_usage(usage: JSON.Value) -> Types.Usage
   cached = 0
-  for details in option_list(Body.json_at(usage, "input_tokens_details"))
+  for details in Body.option_list(Body.json_at(usage, "input_tokens_details"))
     cached = int_at(details, "cached_tokens")
   end
 
   reasoning = 0
-  for details in option_list(Body.json_at(usage, "output_tokens_details"))
+  for details in Body.option_list(Body.json_at(usage, "output_tokens_details"))
     reasoning = int_at(details, "reasoning_tokens")
   end
 
@@ -560,8 +551,8 @@ def joined_text(contents: List[JSON.Value]) -> String
 end
 
 def content_parts(part: Part) -> List[JSON.Value]
-  for item in option_list(part.item)
-    for content in option_list(Body.json_at(item, "content"))
+  for item in Body.option_list(part.item)
+    for content in Body.option_list(Body.json_at(item, "content"))
       return JSON.list(content).unwrap_or([])
     end
   end
@@ -577,7 +568,7 @@ def refused?(part: Part) -> Bool
 end
 
 def item_field(part: Part, key: String, streamed: String) -> String
-  for item in option_list(part.item)
+  for item in Body.option_list(part.item)
     case Body.json_at(item, key)
       some(value) -> return JSON.string(value).unwrap_or(streamed)
       none -> nil
@@ -593,7 +584,7 @@ def message_replay(part: Part) -> Optional[JSON.Value]
   fields: Map[String, JSON.Value] = {}
   if not part.item_id.empty?
     status = "completed"
-    for item in option_list(part.item)
+    for item in Body.option_list(part.item)
       if not Body.text_at(item, "status").empty?
         status = Body.text_at(item, "status")
       end
@@ -602,8 +593,8 @@ def message_replay(part: Part) -> Optional[JSON.Value]
     fields = fields.put("id", JSON.from(part.item_id)).put("status", JSON.from(status))
   end
 
-  for item in option_list(part.item)
-    for phase in option_list(Body.json_at(item, "phase"))
+  for item in Body.option_list(part.item)
+    for phase in Body.option_list(Body.json_at(item, "phase"))
       fields = fields.put("phase", phase)
     end
   end

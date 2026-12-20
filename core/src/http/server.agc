@@ -220,24 +220,27 @@ def app(token: String, sessions: Sessions.Sessions, control: Control, host: Stri
     |> Bond.post(provider, ->(conn) { reply(conn, 200, login(sessions, conn)) })
     |> Bond.get(provider, ->(conn) { reply(conn, 200, device_state(sessions, conn)) })
     |> Bond.delete(provider, ->(conn) { reply(conn, 200, logout(sessions, some(try Bond.param(conn, "provider")))) })
-    |> Bond.get(one, ->(conn) { reply(conn, 200, snapshot(sessions, conn)) })
+    |> Bond.get(one, session_route(sessions, &Sessions.snapshot, &Protocol.encode_session))
     |> Bond.patch(one, ->(conn) { reply(conn, 200, update(sessions, conn)) })
     |> Bond.delete(one, ->(conn) { reply(conn, 200, delete(sessions, conn)) })
     |> Bond.post("#{one}/messages", ->(conn) { reply(conn, 202, send(sessions, conn)) })
     |> Bond.post("#{one}/compact", ->(conn) { reply(conn, 200, compact(sessions, conn)) })
-    |> Bond.get("#{one}/tree", ->(conn) { reply(conn, 200, tree(sessions, conn)) })
-    |> Bond.get("#{one}/export", ->(conn) { reply(conn, 200, exported(sessions, conn)) })
+    |> Bond.get("#{one}/tree", session_route(sessions, &Sessions.tree, &Protocol.encode_session_tree))
+    |> Bond.get("#{one}/export", session_route(sessions, &Sessions.exported, &Protocol.encode_session_export))
     |> Bond.post("#{one}/branch", ->(conn) { reply(conn, 200, branch(sessions, conn)) })
     |> Bond.post("#{one}/fork", ->(conn) { reply(conn, 201, fork(sessions, conn)) })
     |> Bond.post("#{one}/shell", ->(conn) { reply(conn, 202, shell(sessions, conn)) })
-    |> Bond.get("#{one}/files", ->(conn) { reply(conn, 200, files(sessions, conn)) })
-    |> Bond.get("#{one}/profiles", ->(conn) { reply(conn, 200, profiles(sessions, conn)) })
-    |> Bond.get("#{one}/commands", ->(conn) { reply(conn, 200, commands(sessions, conn)) })
+    |> Bond.get("#{one}/files", session_route(sessions, &Sessions.files, &Protocol.encode_file_list))
+    |> Bond.get("#{one}/profiles", session_route(sessions, &Sessions.profiles, &Protocol.encode_profile_list))
+    |> Bond.get("#{one}/commands", session_route(sessions, &Sessions.commands, &Protocol.encode_command_list))
     |> Bond.get("#{one}/status-segments", ->(conn) { status_reply(sessions, conn, status_slots) })
-    |> Bond.get("#{one}/jobs", ->(conn) { reply(conn, 200, list_jobs(sessions, conn)) })
-    |> Bond.get("#{one}/jobs/:job/output", ->(conn) { reply(conn, 200, job_output(sessions, conn)) })
-    |> Bond.post("#{one}/jobs/:job/kill", ->(conn) { reply(conn, 200, kill_job(sessions, conn)) })
-    |> Bond.get("#{one}/agents", ->(conn) { reply(conn, 200, list_agents(sessions, conn)) })
+    |> Bond.get("#{one}/jobs", session_route(sessions, &Sessions.list_jobs, &Protocol.encode_job_list))
+    |> Bond.get(
+      "#{one}/jobs/:job/output",
+      session_job_route(sessions, &Sessions.job_output, &Protocol.encode_job_text),
+    )
+    |> Bond.post("#{one}/jobs/:job/kill", session_job_route(sessions, &Sessions.kill_job, &Protocol.encode_job_text))
+    |> Bond.get("#{one}/agents", session_route(sessions, &Sessions.list_agents, &Protocol.encode_agent_list))
     |> Bond.post("#{one}/agents/:child/stop", ->(conn) { reply(conn, 200, stop_agent(sessions, conn)) })
     |> Bond.post("#{one}/stop", ->(conn) { reply(conn, 200, stop_turn(sessions, conn)) })
     |> Bond.post("#{one}/approvals/:approval", ->(conn) { reply(conn, 200, approve(sessions, conn)) })
@@ -253,6 +256,29 @@ STATUS_WAIT_MS = 55_000
 struct Created
   body: String
   existed: Bool
+end
+
+## The encoding of a successful `value`, else its error.
+def encoded[T](value: Result[T], encode: Fn[T, String]) -> Result[String] = ok(encode.call(try value))
+
+## The route of a session read: `get` of the session `conn` names, answered with `encode`.
+def session_route[T](
+  sessions: Sessions.Sessions,
+  get: Fn[Sessions.Sessions, String, Result[T]],
+  encode: Fn[T, String],
+) -> Fn[Bond.Conn, Result[Bond.Conn]]
+  ->(conn) { reply(conn, 200, encoded(get.call(sessions, try Bond.param(conn, "id")), encode)) }
+end
+
+## `session_route` over a job of the session: `get` of `id` and the `job` parameter, answered with `encode`.
+def session_job_route[T](
+  sessions: Sessions.Sessions,
+  get: Fn[Sessions.Sessions, String, String, Result[T]],
+  encode: Fn[T, String],
+) -> Fn[Bond.Conn, Result[Bond.Conn]]
+  ->(conn) {
+    reply(conn, 200, encoded(get.call(sessions, try Bond.param(conn, "id"), try Bond.param(conn, "job")), encode))
+  }
 end
 
 def status_reply(sessions: Sessions.Sessions, conn: Bond.Conn, slots: Channel[Bool]) -> Result[Bond.Conn]
@@ -521,10 +547,6 @@ def list(sessions: Sessions.Sessions) -> Result[String]
   ok(Protocol.encode_session_list(Protocol.SessionList(sessions: try Sessions.list(sessions))))
 end
 
-def snapshot(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[String]
-  ok(Protocol.encode_session(try Sessions.snapshot(sessions, try Bond.param(conn, "id"))))
-end
-
 def update(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[String]
   change = try Protocol.decode_update_session(try String.from_bytes(conn.body))
   id = try Bond.param(conn, "id")
@@ -571,14 +593,6 @@ def compact(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[String]
   ok(Protocol.encode_compacted(Protocol.Compacted(compacted: compacted)))
 end
 
-def tree(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[String]
-  ok(Protocol.encode_session_tree(try Sessions.tree(sessions, try Bond.param(conn, "id"))))
-end
-
-def exported(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[String]
-  ok(Protocol.encode_session_export(try Sessions.exported(sessions, try Bond.param(conn, "id"))))
-end
-
 def branch(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[String]
   request = try Protocol.decode_branch(try String.from_bytes(conn.body))
   ok(Protocol.encode_branched(try Sessions.branch(sessions, try Bond.param(conn, "id"), request.entry)))
@@ -600,36 +614,9 @@ def stop_turn(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[String]
   ok(Protocol.encode_stopped(Protocol.Stopped(stopped: stopped)))
 end
 
-def list_jobs(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[String]
-  reply = try Sessions.list_jobs(sessions, try Bond.param(conn, "id"))
-  ok(Protocol.encode_job_list(reply))
-end
-
-def job_output(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[String]
-  reply = try Sessions.job_output(sessions, try Bond.param(conn, "id"), try Bond.param(conn, "job"))
-  ok(Protocol.encode_job_text(reply))
-end
-
-def kill_job(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[String]
-  reply = try Sessions.kill_job(sessions, try Bond.param(conn, "id"), try Bond.param(conn, "job"))
-  ok(Protocol.encode_job_text(reply))
-end
-
-def list_agents(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[String]
-  ok(Protocol.encode_agent_list(try Sessions.list_agents(sessions, try Bond.param(conn, "id"))))
-end
-
 def stop_agent(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[String]
   stopped = try Sessions.stop_agent(sessions, try Bond.param(conn, "id"), try Bond.param(conn, "child"))
   ok(Protocol.encode_stopped(Protocol.Stopped(stopped: stopped)))
-end
-
-def commands(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[String]
-  ok(Protocol.encode_command_list(try Sessions.commands(sessions, try Bond.param(conn, "id"))))
-end
-
-def profiles(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[String]
-  ok(Protocol.encode_profile_list(try Sessions.profiles(sessions, try Bond.param(conn, "id"))))
 end
 
 def mcp(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[String]
@@ -669,10 +656,6 @@ def mcp_folder(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[String]
   end
 
   ok("")
-end
-
-def files(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[String]
-  ok(Protocol.encode_file_list(try Sessions.files(sessions, try Bond.param(conn, "id"))))
 end
 
 def providers(sessions: Sessions.Sessions) -> Result[String]

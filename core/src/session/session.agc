@@ -1146,6 +1146,21 @@ struct Made
   existed: Bool = false
 end
 
+## The per-child tables a session keeps for its subagents: the expected turns, the wakes, the display names, the
+## claim locks and the tracked-at moments, with the tables `Agents.Saving` reads.
+struct AgentTables
+  turns: ATS[String, String]
+  wakes: ATS[String, String]
+  names: ATS[String, String]
+  locks: ATS[String, Bool]
+  resuming: ATS[String, Bool]
+  wanted: ATS[String, Bool]
+  timers: ATS[String, Address[Bool]]
+  steered: ATS[String, String]
+  claimed: ATS[String, String]
+  tracked_at: ATS[String, Int]
+end
+
 struct Entry
   summary: Protocol.SessionSummary
   header: Store.Header
@@ -1239,6 +1254,22 @@ struct Cached
   size: Int
   modified_s: Int
   listing: Store.Listing
+end
+
+## Empty `AgentTables`, one new table each.
+def live_tables() -> AgentTables
+  AgentTables(
+    turns: ATS.new(),
+    wakes: ATS.new(),
+    names: ATS.new(),
+    locks: ATS.new(),
+    resuming: ATS.new(),
+    wanted: ATS.new(),
+    timers: ATS.new(),
+    steered: ATS.new(),
+    claimed: ATS.new(),
+    tracked_at: ATS.new(),
+  )
 end
 
 def agent_summary(sessions: Sessions, parent_cwd: String, child: Entry) -> Protocol.AgentSummary
@@ -1612,16 +1643,7 @@ def open_session(
     none -> model = default_model(options, provider, api)
   end
 
-  turns: ATS[String, String] = ATS.new()
-  wakes: ATS[String, String] = ATS.new()
-  names: ATS[String, String] = ATS.new()
-  locks: ATS[String, Bool] = ATS.new()
-  resuming: ATS[String, Bool] = ATS.new()
-  wanted: ATS[String, Bool] = ATS.new()
-  timers: ATS[String, Address[Bool]] = ATS.new()
-  steered: ATS[String, String] = ATS.new()
-  claimed: ATS[String, String] = ATS.new()
-  tracked_at: ATS[String, Int] = ATS.new()
+  tables = live_tables()
 
   header = Store.Header(
     id: request.id.unwrap_or(unused_id(registry.sessions.map { |entry| entry.summary.id }, &new_id)),
@@ -1653,41 +1675,21 @@ def open_session(
 
   file = try made
 
-  saving = Agents.Saving(
-    port: none,
-    wanted: wanted,
-    timers: timers,
-    steered: some(steered),
-    claimed: some(claimed),
-    tracked_at: some(tracked_at),
-  )
+  saving = Agents.saving(none, tables.wanted, tables.timers, tables.steered, tables.claimed, tables.tracked_at)
 
   if parent.none?
-    saving = Agents.Saving(
-      port: some(Store.artifacts(file)),
-      wanted: wanted,
-      timers: timers,
-      steered: some(steered),
-      claimed: some(claimed),
-      tracked_at: some(tracked_at),
+    saving = Agents.saving(
+      some(Store.artifacts(file)),
+      tables.wanted,
+      tables.timers,
+      tables.steered,
+      tables.claimed,
+      tables.tracked_at,
     )
   end
 
   context = context.with(
-    late: agents_late(
-      context.late,
-      options,
-      context.root,
-      provider,
-      model,
-      parent,
-      turns,
-      wakes,
-      names,
-      locks,
-      resuming,
-      saving,
-    ),
+    late: agents_late(context.late, options, context.root, provider, model, parent, tables, saving),
   )
 
   entry(options, header, opened(context, approver, registry.address), file, none, ceiling, parent_at)
@@ -1755,33 +1757,17 @@ def read(options: Config.Options, listed: Entry, at: Address[Msg]) -> Result[Loa
   )
 
   provider = saved.header.provider.unwrap_or(provider_of_api(options, saved.header.api))
-  turns: ATS[String, String] = ATS.new()
-  wakes: ATS[String, String] = ATS.new()
-  names: ATS[String, String] = ATS.new()
-  locks: ATS[String, Bool] = ATS.new()
-  resuming: ATS[String, Bool] = ATS.new()
-  wanted: ATS[String, Bool] = ATS.new()
-  timers: ATS[String, Address[Bool]] = ATS.new()
-  steered: ATS[String, String] = ATS.new()
-  claimed: ATS[String, String] = ATS.new()
-  tracked_at: ATS[String, Int] = ATS.new()
-  saving = Agents.Saving(
-    port: none,
-    wanted: wanted,
-    timers: timers,
-    steered: some(steered),
-    claimed: some(claimed),
-    tracked_at: some(tracked_at),
-  )
+  tables = live_tables()
+  saving = Agents.saving(none, tables.wanted, tables.timers, tables.steered, tables.claimed, tables.tracked_at)
 
   if saved.header.parent.none?
-    saving = Agents.Saving(
-      port: some(Store.artifacts(listed.file)),
-      wanted: wanted,
-      timers: timers,
-      steered: some(steered),
-      claimed: some(claimed),
-      tracked_at: some(tracked_at),
+    saving = Agents.saving(
+      some(Store.artifacts(listed.file)),
+      tables.wanted,
+      tables.timers,
+      tables.steered,
+      tables.claimed,
+      tables.tracked_at,
     )
   end
 
@@ -1793,11 +1779,7 @@ def read(options: Config.Options, listed: Entry, at: Address[Msg]) -> Result[Loa
       provider,
       saved.header.model,
       saved.header.parent,
-      turns,
-      wakes,
-      names,
-      locks,
-      resuming,
+      tables,
       saving,
     ),
   )
@@ -2335,11 +2317,7 @@ def agents_late(
   provider: String,
   model: String,
   parent: Optional[String],
-  turns: ATS[String, String],
-  wakes: ATS[String, String],
-  names: ATS[String, String],
-  locks: ATS[String, Bool],
-  resuming: ATS[String, Bool],
+  tables: AgentTables,
   saving: Agents.Saving,
 ) -> Optional[Fn[String, List[Tools.Tool]]]
   for _ in option_list(parent)
@@ -2349,7 +2327,17 @@ def agents_late(
   roster = -> { agent_roster(options, root, provider, model) }
   limits = Agents.Limits(max: options.subagents_max, timeout_ms: options.subagent_timeout_ms)
   with_agents = ->(_root: String) {
-    Agents.tools(roster, limits, turns, wakes, names, locks, saving, options.trusted, some(resuming))
+    Agents.tools(
+      roster,
+      limits,
+      tables.turns,
+      tables.wakes,
+      tables.names,
+      tables.locks,
+      saving,
+      options.trusted,
+      some(tables.resuming),
+    )
   }
 
   case existing
@@ -2489,6 +2477,11 @@ def find(sessions: Sessions, id: String) -> Result[Address[SessionActor.Msg]] = 
 
 def find_at(at: Address[Msg], id: String) -> Result[Address[SessionActor.Msg]]
   found: Result[Result[Found]] = Actor.call(at, CALL_MS) do |reply| Msg.Find(id, reply) end
+  resolve_found(found, id)
+end
+
+## The address `found` resolved to: ready at once, or the channel that gets it once its load ends.
+def resolve_found(found: Result[Result[Found]], id: String) -> Result[Address[SessionActor.Msg]]
   case try try found
     Found.Ready(address) -> ok(address)
     Found.Loading(loaded) ->
@@ -2810,15 +2803,7 @@ end
 
 def child_loaded(reach: Reach, id: String) -> Result[Address[SessionActor.Msg]]
   found: Result[Result[Found]] = Actor.call(reach.at, CALL_MS) do |reply| Msg.FindChild(reach.session, id, reply) end
-
-  case try try found
-    Found.Ready(address) -> ok(address)
-    Found.Loading(loaded) ->
-      case loaded.recv(LOAD_MS)
-        ok(address) -> address
-        error(_) -> error("session #{id} is still loading", kind: Protocol.KIND_SESSION_UNAVAILABLE)
-      end
-  end
+  resolve_found(found, id)
 end
 
 def reloaded(sessions: Sessions) -> Result[Protocol.Reloaded]

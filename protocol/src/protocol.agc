@@ -53,7 +53,6 @@ export Kinds.KIND_SERVER_STOPPING
 export Kinds.KIND_IMAGE_INVALID
 export Kinds.KIND_IMAGE_TOO_LARGE
 export Kinds.KIND_IMAGE_UNSUPPORTED
-export Images.MEDIA_TYPES
 export Images.MAX_IMAGE_BYTES
 export Images.MAX_MESSAGE_IMAGES
 export Images.MAX_REQUEST_IMAGES
@@ -108,7 +107,6 @@ export Requests.SESSION_ID_PREFIX
 export Requests.OTHER_PREFIX
 export Requests.valid_message_id?
 export Requests.title_problem
-export Requests.MAX_TITLE_CHARS
 export Requests.SendMessage
 export Requests.Approve
 export Requests.UpdateSession
@@ -281,8 +279,6 @@ export Events.Todos
 export Events.CompactionFinished
 export Events.COMPACTION_MANUAL
 export Events.COMPACTION_AUTO
-export Events.COMPACTION_REASONS
-export Events.TODO_STATUSES
 export Events.event_kinds
 export Events.event_kind
 export Events.kind_name

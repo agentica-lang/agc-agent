@@ -200,6 +200,13 @@ def jobs_of(ctx: Context) -> Result[Jobs]
   end
 end
 
+## `line` without a trailing CR (a line of a CRLF text).
+def without_cr(line: String) -> String
+  return line.slice(0, line.length - 1) if line.end_with?("\r")
+
+  line
+end
+
 ## The id of the session `ctx` belongs to, or why it has none.
 def session_of(ctx: Context) -> Result[String]
   case ctx.session

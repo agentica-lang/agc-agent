@@ -105,6 +105,18 @@ A package is added by the phase that needs it, never as an empty folder.
   `FINN_SERVER_COMMAND` it is `core/main.agc serve` next to the client's
   own main file, never one of the current folder.
 - `make fmt-check AGENTICA=...`: `agentica fmt --check` in each package.
+- `make dry`: the jscpd duplication scan over the `.agc` files under any `src/`, tokenized with the real
+  tree-sitter-agentica grammar: `tools/jscpd/run.mjs` drives @jscpd/* 4.x (locked in `tools/jscpd/package-lock.json`,
+  installed with `npm ci`) with the custom tokenizer of `tools/jscpd/tokenizer.mjs`, which normalizes identifier
+  and type names so renamed clones count, and the binding of `tools/jscpd_agentica` is built with node-gyp into
+  `.tools/jscpd-agentica` on every run. It needs Node and a C++ toolchain (python3, make, a C++ compiler). The
+  grammar comes from `GRAMMAR_DIR`: `.tree-sitter-agentica` when it holds `src/parser.c` (CI checks out the pinned
+  `agentica-lang/tree-sitter-agentica` there), else `../tree-sitter-agentica` beside this repo, else
+  `.tree-sitter-agentica`, which the `grammar` target clones at the pinned ref when neither checkout exists. The threshold of `.jscpd.json` holds the measured baseline
+  duplication (2.76% — 1593 duplicated lines in 144 clones over 170 files — when last measured; the ruby-tokenizer
+  scan it replaced measured 2.73%). Ratchet it down as clones are refactored away; a PR that must add a clone refactors
+  first, or raises the threshold with the reason in its body. `check` runs it whole regardless of `PACKAGES`,
+  so the core-check and packages CI jobs each scan once. Part of `check`, so CI gates on it.
 - `make smoke-llama`: fetches llama.cpp and Qwen2.5-0.5B (pinned in
   `scripts/`, one tag and its sha256 to bump), then runs `llm/smoke` against a
   llama-server it starts on port 0 and stops; `LLAMA_URL` uses a running one.

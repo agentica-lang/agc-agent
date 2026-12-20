@@ -493,23 +493,97 @@ end
 ## wrong type, a negative count or duration) is `protocol.invalid`.
 def decode_event(name: String, data: String) -> Result[Event]
   case try parse_kind(name)
-    EventKind.TurnStarted -> decode_turn_started(data)
+    EventKind.TurnStarted ->
+      wire = try Wire.decode(data, TurnStartedWire.codec)
+      started = TurnStarted(
+        turn_id: wire.turn_id,
+        history_size: try history_size(wire.history_size),
+        source: Wire.optional(wire.source),
+        message_id: Wire.optional(wire.message_id),
+        model: Wire.optional(wire.model),
+        provider: Wire.optional(wire.provider),
+        messages: listed(wire.messages),
+      )
+
+      ok(Event.TurnStarted(started))
     EventKind.TextDelta -> ok(Event.TextDelta(try Wire.decode(data, TextDelta.codec)))
     EventKind.ThinkingDelta -> ok(Event.ThinkingDelta(try Wire.decode(data, ThinkingDelta.codec)))
-    EventKind.ToolStarted -> decode_started(data)
-    EventKind.ToolFinished -> decode_tool_finished(data)
-    EventKind.ApprovalRequested -> decode_requested(data)
-    EventKind.ApprovalResolved -> decode_resolved(data)
-    EventKind.Usage -> decode_usage(data)
-    EventKind.TurnFinished -> decode_turn_finished(data)
+    EventKind.ToolStarted ->
+      wire = try Wire.decode(data, ToolStartedWire.codec)
+      ok(Event.ToolStarted(tool_started_of(wire)))
+    EventKind.ToolFinished ->
+      wire = try Wire.decode(data, ToolFinishedWire.codec)
+      finished = tool_finished_of(wire)
+      try Wire.non_negative("duration_ms", finished.duration_ms)
+      ok(Event.ToolFinished(finished))
+    EventKind.ApprovalRequested ->
+      wire = try Wire.decode(data, ApprovalRequestedWire.codec)
+      ok(Event.ApprovalRequested(requested_of(wire)))
+    EventKind.ApprovalResolved ->
+      wire = try Wire.decode(data, ResolvedWire.codec)
+      decision = try Requests.parse_decision(wire.decision)
+      source = try parse_source(wire.source)
+      ok(Event.ApprovalResolved(ApprovalResolved(approval_id: wire.approval_id, decision: decision, source: source)))
+    EventKind.Usage -> ok(Event.Usage(try usage_of_wire(try Wire.decode(data, UsageWire.codec))))
+    EventKind.TurnFinished ->
+      wire = try Wire.decode(data, TurnFinishedWire.codec)
+      finished = TurnFinished(
+        turn_id: wire.turn_id,
+        stop_reason: parse_stop_reason(wire.stop_reason),
+        history_size: try history_size(wire.history_size),
+        max_tokens: Wire.optional(wire.max_tokens),
+      )
+
+      ok(Event.TurnFinished(finished))
     EventKind.Error -> ok(Event.Error(try Errors.decode_failure(data)))
     EventKind.Resync -> decode_resync(data)
-    EventKind.MessageQueued -> decode_queued(data)
-    EventKind.MessageDelivered -> decode_delivered(data)
+    EventKind.MessageQueued ->
+      wire = try Wire.decode(data, MessageQueuedWire.codec)
+      ok(
+        Event.MessageQueued(
+          MessageQueued(
+            turn_id: wire.turn_id,
+            text: wire.text,
+            message_id: wire.message_id,
+            source: Wire.optional(wire.source),
+            id: Wire.optional(wire.id),
+            images: Wire.optional(wire.images).unwrap_or([]),
+          ),
+        ),
+      )
+    EventKind.MessageDelivered ->
+      wire = try Wire.decode(data, MessageDeliveredWire.codec)
+      ok(
+        Event.MessageDelivered(
+          MessageDelivered(
+            turn_id: wire.turn_id,
+            text: wire.text,
+            message_id: wire.message_id,
+            id: Wire.optional(wire.id),
+            images: Wire.optional(wire.images).unwrap_or([]),
+          ),
+        ),
+      )
     EventKind.ShellStarted -> ok(Event.ShellStarted(try Wire.decode(data, ShellStarted.codec)))
-    EventKind.ShellFinished -> decode_shell_finished(data)
-    EventKind.Todos -> decode_todos(data)
-    EventKind.CompactionFinished -> decode_compaction_finished(data)
+    EventKind.ShellFinished ->
+      finished = try Wire.decode(data, ShellFinished.codec)
+      try Wire.non_negative("duration_ms", finished.duration_ms)
+      ok(Event.ShellFinished(finished))
+    EventKind.Todos ->
+      todos = try Wire.decode(data, Todos.codec)
+      try check_todos(todos.todos)
+      ok(Event.Todos(todos))
+    EventKind.CompactionFinished ->
+      finished = try Wire.decode(data, CompactionFinished.codec)
+      if not COMPACTION_REASONS.include?(finished.reason)
+        return error("invalid compaction reason", kind: Kinds.KIND_INVALID)
+      end
+
+      try Wire.non_negative("from", finished.from)
+      try Wire.non_negative("to", finished.to)
+      return error("invalid compaction span", kind: Kinds.KIND_INVALID) if finished.from > finished.to
+
+      ok(Event.CompactionFinished(finished))
   end
 end
 
@@ -825,59 +899,6 @@ def following_reason(reason: StopReason) -> Optional[StopReason]
   end
 end
 
-def decode_started(data: String) -> Result[Event]
-  wire = try Wire.decode(data, ToolStartedWire.codec)
-  ok(Event.ToolStarted(tool_started_of(wire)))
-end
-
-def decode_tool_finished(data: String) -> Result[Event]
-  wire = try Wire.decode(data, ToolFinishedWire.codec)
-  finished = tool_finished_of(wire)
-  try Wire.non_negative("duration_ms", finished.duration_ms)
-  ok(Event.ToolFinished(finished))
-end
-
-def decode_requested(data: String) -> Result[Event]
-  wire = try Wire.decode(data, ApprovalRequestedWire.codec)
-  ok(Event.ApprovalRequested(requested_of(wire)))
-end
-
-def decode_shell_finished(data: String) -> Result[Event]
-  finished = try Wire.decode(data, ShellFinished.codec)
-  try Wire.non_negative("duration_ms", finished.duration_ms)
-  ok(Event.ShellFinished(finished))
-end
-
-def decode_todos(data: String) -> Result[Event]
-  todos = try Wire.decode(data, Todos.codec)
-  try check_todos(todos.todos)
-  ok(Event.Todos(todos))
-end
-
-def decode_compaction_finished(data: String) -> Result[Event]
-  finished = try Wire.decode(data, CompactionFinished.codec)
-  if not COMPACTION_REASONS.include?(finished.reason)
-    return error("invalid compaction reason", kind: Kinds.KIND_INVALID)
-  end
-
-  try Wire.non_negative("from", finished.from)
-  try Wire.non_negative("to", finished.to)
-  return error("invalid compaction span", kind: Kinds.KIND_INVALID) if finished.from > finished.to
-
-  ok(Event.CompactionFinished(finished))
-end
-
-def decode_usage(data: String) -> Result[Event]
-  ok(Event.Usage(try usage_of_wire(try Wire.decode(data, UsageWire.codec))))
-end
-
-def decode_resolved(data: String) -> Result[Event]
-  wire = try Wire.decode(data, ResolvedWire.codec)
-  decision = try Requests.parse_decision(wire.decision)
-  source = try parse_source(wire.source)
-  ok(Event.ApprovalResolved(ApprovalResolved(approval_id: wire.approval_id, decision: decision, source: source)))
-end
-
 def listed(field: JSON.Field[List[StartedMessageWire]]) -> List[StartedMessage]
   case field
     JSON.Field.Value(found) ->
@@ -890,21 +911,6 @@ def started_messages(found: List[StartedMessage]) -> JSON.Field[List[StartedMess
   return JSON.Field.Absent if found.empty?
 
   JSON.Field.Value(found.map { |m| StartedMessageWire(id: m.id, text: m.text, images: Images.listed(m.images)) })
-end
-
-def decode_turn_started(data: String) -> Result[Event]
-  wire = try Wire.decode(data, TurnStartedWire.codec)
-  started = TurnStarted(
-    turn_id: wire.turn_id,
-    history_size: try history_size(wire.history_size),
-    source: Wire.optional(wire.source),
-    message_id: Wire.optional(wire.message_id),
-    model: Wire.optional(wire.model),
-    provider: Wire.optional(wire.provider),
-    messages: listed(wire.messages),
-  )
-
-  ok(Event.TurnStarted(started))
 end
 
 # A message without a source has no `source` key, as an older server sent it.
@@ -921,22 +927,6 @@ def encode_queued(queued: MessageQueued) -> String
   JSON.encode(wire)
 end
 
-def decode_queued(data: String) -> Result[Event]
-  wire = try Wire.decode(data, MessageQueuedWire.codec)
-  ok(
-    Event.MessageQueued(
-      MessageQueued(
-        turn_id: wire.turn_id,
-        text: wire.text,
-        message_id: wire.message_id,
-        source: Wire.optional(wire.source),
-        id: Wire.optional(wire.id),
-        images: Wire.optional(wire.images).unwrap_or([]),
-      ),
-    ),
-  )
-end
-
 def encode_delivered(delivered: MessageDelivered) -> String
   wire = MessageDeliveredWire(
     turn_id: delivered.turn_id,
@@ -949,38 +939,11 @@ def encode_delivered(delivered: MessageDelivered) -> String
   JSON.encode(wire)
 end
 
-def decode_delivered(data: String) -> Result[Event]
-  wire = try Wire.decode(data, MessageDeliveredWire.codec)
-  ok(
-    Event.MessageDelivered(
-      MessageDelivered(
-        turn_id: wire.turn_id,
-        text: wire.text,
-        message_id: wire.message_id,
-        id: Wire.optional(wire.id),
-        images: Wire.optional(wire.images).unwrap_or([]),
-      ),
-    ),
-  )
-end
-
 def text_field(text: Optional[String]) -> JSON.Field[String]
   case text
     some(t) -> JSON.Field.Value(t)
     none -> JSON.Field.Absent
   end
-end
-
-def decode_turn_finished(data: String) -> Result[Event]
-  wire = try Wire.decode(data, TurnFinishedWire.codec)
-  finished = TurnFinished(
-    turn_id: wire.turn_id,
-    stop_reason: parse_stop_reason(wire.stop_reason),
-    history_size: try history_size(wire.history_size),
-    max_tokens: Wire.optional(wire.max_tokens),
-  )
-
-  ok(Event.TurnFinished(finished))
 end
 
 # An event of an older server has no `history_size`.
