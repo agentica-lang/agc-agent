@@ -105,6 +105,8 @@ def serve(registry: Extensions.Registry) -> Void
 
       IO.flush()
       stop_on_signals(server)
+      # A start from changed sources compiles in this process: what that took goes back to the system.
+      GC.start
       Server.shutdown(server, Server.stop_requested(server))
       Logger.info("Finn Agent core stopped")
       IO.flush()

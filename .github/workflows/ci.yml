@@ -18,8 +18,8 @@ env:
   JOBS: 4
   # The log of `make unit` tells the time of each test file.
   TEST_FLAGS: --timing
-  AGENTICA_VERSION: 0.46.1
-  AGENTICA_SHA256: 92add90ed0de93c8786eeca4d3227788e52647389b3bd1b5cd8c206c8fc1606a
+  AGENTICA_VERSION: 0.47.0-beta.1
+  AGENTICA_SHA256: 7a1d5a8e98611bb9e3c41cc3943cd2d1afcc48b950fd9855d767300b91c67e7e
 
 jobs:
   # What a pull request changed decides which jobs run: `code` is every file but the user guide and the top-level .md
