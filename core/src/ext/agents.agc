@@ -201,6 +201,8 @@ LIST = "agent_list"
 DELETE = "agent_delete"
 ## The most characters of an answer a result keeps.
 MAX_ANSWER_CHARS = 8000
+## The most characters of the error that a wake names.
+MAX_WHY_CHARS = 500
 ## Lock key serializing slot checks and reservations in `locks` (never matches a session id).
 CAP_LOCK = "$cap"
 ## The largest Int (64-bit): a deadline computed from it saturates here instead of overflowing.
@@ -1603,7 +1605,7 @@ def wake_now(
       body = deliver(answer, saving)
     end
 
-    text = ([head(display, session.provider, session.model, reason)] + unfinished(session, reason) + [body]).join("\n")
+    text = ([head(display, session.provider, session.model, reason)] + unfinished(session, turn) + [body]).join("\n")
     # The answer names its child's id for `agent_send` and `agent_delete`, since two children of one profile share
     # a head; a retained child's id also stays for `agent_list` after a restart.
     kept: List[String] = host.retained.call().unwrap_or([])
@@ -1618,19 +1620,31 @@ def wake_now(
   end
 end
 
-# What the wake of a turn that did not end as asked says before the child's last text, which reads as progress of a
-# child that still works: why the turn ended, and that nothing more comes by itself.
-def unfinished(session: Protocol.Session, reason: String) -> List[String]
-  return [] if ["end_turn", "ended"].include?(reason) or session.turn_id.some? or session.history.empty?
+# What the wake of `turn` says before the child's last text when that turn did not end as asked, since the text alone
+# reads as progress of a child that still works: why it ended, and that nothing more comes by itself. The history
+# decides: the reason of a wake is only `ended` when the turn was over before its send returned.
+def unfinished(session: Protocol.Session, turn: String) -> List[String]
+  for message in session.history.reverse
+    for stop in option_list(message.stop)
+      return [] if stop.turn_id != turn
 
-  last = session.history.last
-  return [] if last.stop.none?
+      why = message.failure.map { |f| " (#{f.kind}: #{shortened(f.message)})" }.unwrap_or("")
+      now = "The subagent is idle and sends nothing more by itself: use agent_send, or give the task to another."
+      if session.turn_id.some?
+        now = "The subagent runs a later turn now."
+      end
 
-  why = last.failure.map { |failure| " (#{failure.kind}: #{failure.message})" }.unwrap_or("")
-  [
-    "The turn ended before the task was done#{why}. The subagent is idle and sends nothing more by itself: " +
-    "continue it with agent_send, or give the task to another. Its last text, not a final report:",
-  ]
+      return ["The turn ended before the task was done#{why}. #{now} Its last text, not a final report:"]
+    end
+  end
+
+  []
+end
+
+def shortened(why: String) -> String
+  return why if why.length <= MAX_WHY_CHARS
+
+  "#{why.slice(0, MAX_WHY_CHARS)}…"
 end
 
 # The parent's wake with a child's answer, through the most specific door the handle has.
