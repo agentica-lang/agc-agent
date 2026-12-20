@@ -394,6 +394,7 @@ def test_a_message_of_another_client_is_drawn_once() -> Result[Void]
 
   reading = model.with(backend: Client.unreachable_backend().with(session: ->(_id: String) { ok(session) }))
   attached = step.call(reading, 1, Protocol.Event.Resync)
+  Task.await(attached.stream.unwrap!)
   try Test.eq(said.call(step.call(attached, 5, started)), shown)
 
   queued = Protocol.MessageQueued(turn_id: "t0", text: "later", message_id: some("t0.1"))
