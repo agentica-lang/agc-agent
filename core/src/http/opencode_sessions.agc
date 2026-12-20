@@ -719,19 +719,14 @@ end
 ## again when a deleted session is made anew under its id, so the id also names the session and the start.
 def shell_id(job: Sessions.JobEntry) -> String = "#{SHELL_PREFIX}#{job.session}_#{job.id}_#{job.started_ms}"
 
-## The job that an id of `shell_id` names.
+## The session and the job that an id of `shell_id` names; the caller compares the id of the job that it finds.
 def shell_ref(id: String) -> Optional[Types.ShellRef]
   return none if not id.start_with?(SHELL_PREFIX)
 
   parts = id.slice(SHELL_PREFIX.length, id.length - SHELL_PREFIX.length).split("_")
   return none if parts.size < 3
 
-  case parts.last.to_i
-    ok(started) ->
-      session = parts.take(parts.size - 2).join("_")
-      some(Types.ShellRef(session: session, job: parts[parts.size - 2], started_ms: started))
-    error(_) -> none
-  end
+  some(Types.ShellRef(session: parts.take(parts.size - 2).join("_"), job: parts[parts.size - 2]))
 end
 
 def job_end(job: Sessions.JobEntry) -> Optional[Int]

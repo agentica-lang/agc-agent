@@ -186,8 +186,8 @@ def with_reads(app: Bond.App, sessions: Sessions.Sessions, hub: Optional[Hub.Hub
     |> Bond.get("/api/experimental/push", ->(conn) { push_info(conn) })
     |> Bond.get("/api/experimental/job", ->(conn) { job_list(sessions, conn) })
     |> Bond.get("/api/shell", ->(conn) { shell_list(sessions, conn) })
-    |> Bond.get("/api/shell/:id", ->(conn) { get_shell(sessions, conn) })
-    |> Bond.get("/api/shell/:id/output", ->(conn) { shell_output(sessions, conn) })
+    |> Bond.get("/api/shell/:id", ->(conn) { with_query_read(conn, -> { get_shell(sessions, conn) }) })
+    |> Bond.get("/api/shell/:id/output", ->(conn) { with_query_read(conn, -> { shell_output(sessions, conn) }) })
 end
 
 ## The writes of a chat: create, prompt, interrupt, compact, rename, delete, the agent and model switches, and the
@@ -212,7 +212,7 @@ def with_writes(
     |> Bond.post("#{one}/view", ->(conn) { settle_session(sessions, conn) })
     |> Bond.post("#{one}/background", ->(conn) { settle_session(sessions, conn) })
     |> Bond.delete("#{one}/inbox/:inboxID", ->(conn) { settle_session(sessions, conn) })
-    |> Bond.delete("/api/shell/:id", ->(conn) { remove_shell(sessions, conn) })
+    |> Bond.delete("/api/shell/:id", ->(conn) { with_query_read(conn, -> { remove_shell(sessions, conn) }) })
     |> Bond.post("/api/experimental/job/:id/cancel", ->(conn) { cancel_job(sessions, conn) })
     |> Bond.post("/api/rpc/:rpcID/:method", ->(conn) { rpc_call(conn) })
 end
@@ -990,13 +990,23 @@ def shell_list(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.Conn
   end
 end
 
+## `act` when the query string decodes, else a `400`: the reads of a parameter take one that does not decode for a
+## missing one, so the location would not count.
+def with_query_read(conn: Bond.Conn, act: Fn[Result[Bond.Conn]]) -> Result[Bond.Conn]
+  if not Bond.query_all(conn, "location[directory]").ok?
+    return ok(json(conn, 400, Wire.encode_query_error("the query string is not valid")))
+  end
+
+  act.call()
+end
+
 ## The job that a shell id names; none when the id, its session or its job is not known.
 def job_named(sessions: Sessions.Sessions, id: String) -> Result[Optional[Sessions.JobEntry]]
   for ref in option_list(Translate.shell_ref(id))
     case Sessions.session_job(sessions, ref.session, ref.job)
-      ok(job) if job.started_ms == ref.started_ms -> return ok(some(job))
+      ok(job) if Translate.shell_id(job) == id -> return ok(some(job))
       ok(_) -> nil
-      error(e) if [Protocol.KIND_SESSION_NOT_FOUND, Protocol.KIND_JOB_NOT_FOUND].include?(e.kind) -> nil
+      error(e) if shell_gone?(e) -> nil
       error(e) -> return error(e.message, kind: e.kind)
     end
   end
@@ -1019,6 +1029,8 @@ def shell_named(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Optional
 
   ok(none)
 end
+
+def shell_gone?(e: Error) -> Bool = [Protocol.KIND_SESSION_NOT_FOUND, Protocol.KIND_JOB_NOT_FOUND].include?(e.kind)
 
 def shell_missing(conn: Bond.Conn) -> Result[Bond.Conn]
   ok(json(conn, 404, Wire.encode_shell_not_found(try Bond.param(conn, "id"))))
@@ -1049,7 +1061,7 @@ def shell_output(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.Co
           data = Wire.encode_shell_output(page.text, page.cursor, page.size)
           ok(json(conn, 200, Wire.encode_location_response(directory_or_cwd(conn), data)))
 
-        error(e) if e.kind == Protocol.KIND_JOB_NOT_FOUND -> shell_missing(conn)
+        error(e) if shell_gone?(e) -> shell_missing(conn)
         error(_) -> ok(unknown_error(conn))
       end
 
@@ -1091,7 +1103,7 @@ def ended(
 
     case Sessions.end_job(sessions, job.session, job.id)
       ok(_) -> nil
-      error(e) if e.kind == Protocol.KIND_JOB_NOT_FOUND or e.kind == Protocol.KIND_SESSION_NOT_FOUND -> nil
+      error(e) if shell_gone?(e) -> nil
       error(_) -> return ok(unknown_error(conn))
     end
   end

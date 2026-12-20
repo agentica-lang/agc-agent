@@ -223,7 +223,6 @@ end
 struct ShellRef
   session: String
   job: String
-  started_ms: Int
 end
 
 ## One shell command (`Shell.Info`): `file` is empty, the output is read with its route.

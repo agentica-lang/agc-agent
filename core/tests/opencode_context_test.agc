@@ -533,6 +533,11 @@ def test_the_app_reads_and_stops_the_shell_of_one_session() -> Result[Void]
     elsewhere = "#{first}?location%5Bdirectory%5D=#{h.base}"
     try Test.eq((try get(h, elsewhere)).status, 404)
     try Test.eq((try call(h, "DELETE", elsewhere, "")).status, 204)
+    # A query that does not decode would lose its location too.
+    for method in ["GET", "DELETE"]
+      try Test.eq((try call(h, method, "#{elsewhere}&extra=%ZZ", "")).status, 400)
+    end
+
     try Test.eq(text_of(try data_of(try get(h, first)), "status"), "running")
 
     try Test.eq((try call(h, "DELETE", located(h, first), "")).status, 204)
@@ -547,7 +552,13 @@ def test_the_app_reads_and_stops_the_shell_of_one_session() -> Result[Void]
     try Test.eq(text_of(try data_of(try get(h, second)), "status"), "killed")
     try Test.eq((try call(h, "DELETE", second, "")).status, 204)
 
-    for unknown in ["sh_nope", "sh_s9-nope_job-1_5", shells[0].replace("job-1", "job-7"), "#{shells[0]}0"]
+    for unknown in [
+      "sh_nope",
+      "sh_s9-nope_job-1_5",
+      shells[0].replace("job-1", "job-7"),
+      "#{shells[0]}0",
+      shells[0].replace("job-1_", "job-1_0"),
+    ]
       missing = try get(h, "/api/shell/#{unknown}/output")
       try Test.eq(missing.status, 404)
       try Test.eq(text_of(try JSON.parse(missing.text), "_tag"), "ShellNotFoundError")

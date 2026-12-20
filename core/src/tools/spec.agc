@@ -88,7 +88,7 @@ struct JobInfo
   lost_ms: Optional[Int] = none
 end
 
-## A page of a job's output to read: at most `limit` bytes from the byte offset `cursor`; `ended` when the job writes
+## A page of a job's output to read: at most `limit` bytes from the byte offset `cursor`, or one whole character; `ended` when the job writes
 ## no more.
 struct PageRead
   cursor: Int
