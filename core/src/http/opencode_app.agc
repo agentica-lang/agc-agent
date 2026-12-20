@@ -376,14 +376,13 @@ end
 ## The running ids in the location a read names; an unscoped read is global, as the phase 0 captures are.
 def running_in_location(sessions: Sessions.Sessions, conn: Bond.Conn, ids: List[String]) -> List[String]
   named = directory_of(conn)
-  project = query_text(conn, "project")
-  return ids if ids.empty? or (named.empty? and project.empty?)
+  return ids if ids.empty? or named.empty?
 
   index = Sessions.summaries_by_id(sessions)
   kept: List[String] = []
   for id in ids
     for summary in option_list(index.get(id))
-      if directory_matches(summary, index, named, project)
+      if directory_matches(summary, index, named, "")
         kept = kept.push(id)
       end
     end
@@ -405,7 +404,9 @@ def with_session(
   conn: Bond.Conn,
   act: Fn[String, Protocol.Session, Result[Bond.Conn]],
 ) -> Result[Bond.Conn]
-  with_named_session(sessions, conn, try Bond.param(conn, "sessionID"), act)
+  with_named_session(sessions, conn, try Bond.param(conn, "sessionID")) do |id, snapshot, _project|
+    act.call(id, snapshot)
+  end
 end
 
 ## `with_session` over a session id the handler already read (because another parameter comes first).
@@ -413,22 +414,25 @@ def with_named_session(
   sessions: Sessions.Sessions,
   conn: Bond.Conn,
   oc_id: String,
-  act: Fn[String, Protocol.Session, Result[Bond.Conn]],
+  act: Fn[String, Protocol.Session, String, Result[Bond.Conn]],
 ) -> Result[Bond.Conn]
   case Sessions.snapshot(sessions, Translate.finn_session_id(oc_id))
     ok(snapshot) ->
-      if not in_named_location(conn, snapshot.cwd) and not in_named_location(conn, project_folder(sessions, snapshot))
+      project = project_folder(sessions, snapshot)
+      if not in_named_location(conn, snapshot.cwd) and not in_named_location(conn, project)
         return ok(session_not_found(conn, oc_id))
       end
 
-      act.call(oc_id, snapshot)
+      act.call(oc_id, snapshot, project)
 
     error(e) -> ok(session_error(conn, oc_id, e))
   end
 end
 
 def get_session(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.Conn]
-  with_session(sessions, conn) do |_oc_id, snapshot| ok(json(conn, 200, session_data(sessions, snapshot))) end
+  with_named_session(sessions, conn, try Bond.param(conn, "sessionID")) do |_oc_id, snapshot, project|
+    ok(json(conn, 200, session_data(sessions, snapshot, project)))
+  end
 end
 
 def project_folder(sessions: Sessions.Sessions, snapshot: Protocol.Session) -> String
@@ -437,10 +441,10 @@ def project_folder(sessions: Sessions.Sessions, snapshot: Protocol.Session) -> S
   Sessions.root_folder(Sessions.summaries_by_id(sessions), snapshot.parent, snapshot.cwd)
 end
 
-def session_data(sessions: Sessions.Sessions, snapshot: Protocol.Session) -> String
+def session_data(sessions: Sessions.Sessions, snapshot: Protocol.Session, project: String) -> String
   info = Translate.snapshot_info(
     snapshot,
-    project_folder(sessions, snapshot),
+    project,
     updated_s_of(sessions, snapshot.id),
     Sessions.created_ms(sessions, snapshot.id),
     resolved_model_id(sessions, snapshot.model, snapshot.provider, snapshot.api),
@@ -456,7 +460,7 @@ end
 def get_message(sessions: Sessions.Sessions, hub: Optional[Hub.Hub], conn: Bond.Conn) -> Result[Bond.Conn]
   oc_id = try Bond.param(conn, "sessionID")
   message_id = try Bond.param(conn, "messageID")
-  with_named_session(sessions, conn, oc_id) do |_oc_id, snapshot|
+  with_named_session(sessions, conn, oc_id) do |_oc_id, snapshot, _project|
     groups = groups_with_turn(sessions, hub, snapshot)
     found = groups.select { |group| Translate.id_of(group, snapshot.id) == message_id }
     return ok(json(conn, 404, Wire.encode_message_not_found(oc_id, message_id))) if found.empty?
@@ -1367,7 +1371,7 @@ def create_session(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.
   case Writes.create(sessions, text, server_folder())
     ok(created) ->
       case Sessions.snapshot(sessions, created.id)
-        ok(snapshot) -> ok(json(conn, 200, session_data(sessions, snapshot)))
+        ok(snapshot) -> ok(json(conn, 200, session_data(sessions, snapshot, project_folder(sessions, snapshot))))
         error(e) -> ok(write_failure(sessions, conn, Translate.session_id(created.id), e))
       end
 
