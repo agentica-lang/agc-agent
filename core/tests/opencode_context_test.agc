@@ -531,6 +531,16 @@ def test_the_app_reads_and_stops_the_shell_of_one_session() -> Result[Void]
     try File.write_text(out, "begun\nañ€")
 
     elsewhere = "#{first}?location%5Bdirectory%5D=#{h.base}"
+    for path in ["/api/shell", "/api/experimental/job"]
+      try Test.eq((try get(h, "#{located(h, path)}&extra=%ZZ")).status, 400)
+    end
+
+    for method in ["GET", "DELETE"]
+      bad = try call(h, method, "/api/shell/bad", "")
+      try Test.eq(bad.status, 400)
+      try Test.eq(text_of(try JSON.parse(bad.text), "kind"), "Params")
+    end
+
     try Test.eq((try get(h, elsewhere)).status, 404)
     try Test.eq((try call(h, "DELETE", elsewhere, "")).status, 204)
     # A query that does not decode would lose its location too.

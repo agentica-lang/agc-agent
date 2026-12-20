@@ -43,6 +43,11 @@ def encode_query_error(message: String) -> String
   "{\"_tag\":\"InvalidRequestError\",\"message\":#{quoted(message)},\"kind\":\"Query\"}"
 end
 
+## `InvalidRequestError` for a part of the path that is not valid: OpenCode's `kind: "Params"`.
+def encode_params_error(message: String) -> String
+  "{\"_tag\":\"InvalidRequestError\",\"message\":#{quoted(message)},\"kind\":\"Params\"}"
+end
+
 ## `ConflictError`: `resource` is the id that is already used.
 def encode_conflict(message: String, resource: String) -> String
   "{\"_tag\":\"ConflictError\",\"message\":#{quoted(message)},\"resource\":#{quoted(resource)}}"

@@ -133,10 +133,10 @@ struct Jobs
 end
 
 ## An event of a session as an observer sees it: `name` is the event's name and `data` its JSON, as `GET
-## /v1/sessions/ID/events` sends them, and `root` is the session folder. Three more names have no SSE event:
+## /v1/sessions/ID/events` sends them, and `root` is the session folder. Among the names with no SSE event:
 ## `session_started` (`{"id", "new", "parent"}`: created, or loaded from its file), before any event of the
 ## session, and `session_ended` (`{"id", "reason"}`: `deleted`, `parent_ended` or `stopping`), alone for a session
-## deleted before it was loaded; and `job_changed` (the fields of `Sessions.JobEntry`, with no `parent`), when a
+## deleted before it was loaded; and `job_changed` (the fields of `Sessions.JobEntry`, and never a `parent`), when a
 ## background job starts and when it ends. `parent` is the session that started this one. More fields may come.
 struct Seen
   project_root: Optional[String] = none

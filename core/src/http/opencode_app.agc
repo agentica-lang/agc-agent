@@ -184,10 +184,10 @@ def with_reads(app: Bond.App, sessions: Sessions.Sessions, hub: Optional[Hub.Hub
     |> Bond.get("/api/experimental/session/:sessionID/context/usage", ->(conn) { context_usage(sessions, hub, conn) })
     |> Bond.get("/api/experimental/session/:sessionID/context/raw", ->(conn) { context_raw(sessions, hub, conn) })
     |> Bond.get("/api/experimental/push", ->(conn) { push_info(conn) })
-    |> Bond.get("/api/experimental/job", ->(conn) { job_list(sessions, conn) })
-    |> Bond.get("/api/shell", ->(conn) { shell_list(sessions, conn) })
-    |> Bond.get("/api/shell/:id", ->(conn) { with_query_read(conn, -> { get_shell(sessions, conn) }) })
-    |> Bond.get("/api/shell/:id/output", ->(conn) { with_query_read(conn, -> { shell_output(sessions, conn) }) })
+    |> Bond.get("/api/experimental/job", ->(conn) { with_query_read(conn, -> { job_list(sessions, conn) }) })
+    |> Bond.get("/api/shell", ->(conn) { with_query_read(conn, -> { shell_list(sessions, conn) }) })
+    |> Bond.get("/api/shell/:id", ->(conn) { with_shell_id(conn, -> { get_shell(sessions, conn) }) })
+    |> Bond.get("/api/shell/:id/output", ->(conn) { with_shell_id(conn, -> { shell_output(sessions, conn) }) })
 end
 
 ## The writes of a chat: create, prompt, interrupt, compact, rename, delete, the agent and model switches, and the
@@ -212,7 +212,7 @@ def with_writes(
     |> Bond.post("#{one}/view", ->(conn) { settle_session(sessions, conn) })
     |> Bond.post("#{one}/background", ->(conn) { settle_session(sessions, conn) })
     |> Bond.delete("#{one}/inbox/:inboxID", ->(conn) { settle_session(sessions, conn) })
-    |> Bond.delete("/api/shell/:id", ->(conn) { with_query_read(conn, -> { remove_shell(sessions, conn) }) })
+    |> Bond.delete("/api/shell/:id", ->(conn) { with_shell_id(conn, -> { remove_shell(sessions, conn) }) })
     |> Bond.post("/api/experimental/job/:id/cancel", ->(conn) { cancel_job(sessions, conn) })
     |> Bond.post("/api/rpc/:rpcID/:method", ->(conn) { rpc_call(conn) })
 end
@@ -1000,6 +1000,16 @@ def with_query_read(conn: Bond.Conn, act: Fn[Result[Bond.Conn]]) -> Result[Bond.
   act.call()
 end
 
+## `with_query_read` on a route with the id of a shell: one that cannot be an id is a `400`, as in OpenCode.
+def with_shell_id(conn: Bond.Conn, act: Fn[Result[Bond.Conn]]) -> Result[Bond.Conn]
+  id = try Bond.param(conn, "id")
+  if not id.start_with?(Translate.SHELL_PREFIX)
+    return ok(json(conn, 400, Wire.encode_params_error("a shell id starts with #{Translate.SHELL_PREFIX}")))
+  end
+
+  with_query_read(conn, act)
+end
+
 ## The job that a shell id names; none when the id, its session or its job is not known.
 def job_named(sessions: Sessions.Sessions, id: String) -> Result[Optional[Sessions.JobEntry]]
   for ref in option_list(Translate.shell_ref(id))
@@ -1049,10 +1059,10 @@ end
 
 def shell_output(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.Conn]
   cursor = count_of(conn, "cursor", 0)
-  return ok(invalid_request(conn, "cursor must be a number from 0", "cursor")) if cursor.none?
+  return ok(json(conn, 400, Wire.encode_query_error("cursor must be a number from 0"))) if cursor.none?
 
   limit = count_of(conn, "limit", SHELL_PAGE)
-  return ok(invalid_request(conn, "limit must be a number from 0", "limit")) if limit.none?
+  return ok(json(conn, 400, Wire.encode_query_error("limit must be a number from 0"))) if limit.none?
 
   case shell_named(sessions, conn)
     ok(some(job)) ->

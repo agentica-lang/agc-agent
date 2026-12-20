@@ -70,3 +70,65 @@ def test_session_jobs_walks_descendants_and_skips_a_failing_child() -> Result[Vo
   try Test.eq(descendants.map { |entry| entry.id }, ["job-p1", "job-g1"])
   Test.eq(failed.ok?, false)
 end
+
+# A child still works while its parent is deleted: the job that it starts after the jobs of the family were forgotten,
+# here as the file of the parent goes, ends with the child.
+def test_a_job_that_a_child_starts_during_the_delete_ends_with_it() -> Result[Void]
+  tmp = System.env("TMPDIR").unwrap_or("/tmp")
+  base = "#{tmp}/agc-session-jobs-#{Random.int(0, 999999999)}"
+  try Dir.mkdir_private(base)
+  options = Config.Options(
+    state_dir: base,
+    data_dir: base,
+    providers: {},
+    provider: "local",
+    model: "m",
+    env: ->(_name: String) { error("unset") },
+  )
+
+  dir = Sessions.folder(options)
+  try Dir.mkdir(dir)
+  boards: Channel[Spec.Jobs] = Channel.new(1)
+  started: Channel[Result[String]] = Channel.new(1)
+  start = Spec.JobStart(
+    session: "c1",
+    command: "sleep 60",
+    root: "/",
+    words: ["sleep", "60"],
+    timeout_ms: none,
+    notify: ->(_id: String, _text: String) { ok() },
+  )
+
+  memory = Store.memory([dir])
+  port = memory.with(
+    remove: ->(path: String) {
+      case boards.recv(0)
+        ok(jobs) -> _ = started.send(jobs.start.call(start), 0)
+        error(_) -> nil
+      end
+
+      memory.remove.call(path)
+    },
+  )
+
+  parent = Store.Header(id: "p1", cwd: "/", model: "m", created_ms: 0)
+  _ = try Store.create(port, dir, parent)
+  _ = try Store.create(port, dir, parent.with(id: "c1", parent: some("p1"), retained: true))
+  tasks = Task.pending_count()
+  sessions = Sessions.start(options, some(port))
+  jobs = sessions.options.jobs.unwrap!
+  _ = boards.send(jobs, 0)
+  try Sessions.delete(sessions, "p1")
+  try Test.assert((try started.recv(0)).ok?, "the job did not start")
+  left = (try jobs.list.call("c1")).total
+  Sessions.stop(sessions)
+  # The watcher of the killed job ends a beat later, with nothing that tells it: nothing comes on `started` any more.
+  for _try in 1..500
+    break if Task.pending_count() <= tasks
+
+    _ = started.recv(10)
+  end
+
+  _ = Path.remove(base)
+  Test.eq(left, 0)
+end

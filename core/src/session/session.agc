@@ -1551,6 +1551,11 @@ def delete_entry(registry: Registry, target: Entry, reply: Actor.Reply[Result[Vo
           sessions = registry.sessions.map { |e| replaced(e, entry) }
           if removed.ok?
             sessions = without_session(registry.with(sessions: sessions), entry, "deleted")
+            # A child worked until now, so it can have started a job after the first pass.
+            case forget_jobs(registry, family_of(registry, entry))
+              ok(_) -> nil
+              error(e) -> Logger.warning("jobs of the deleted session #{entry.summary.id} are left: #{e.message}")
+            end
           end
 
           Actor.reply(reply, removed)
