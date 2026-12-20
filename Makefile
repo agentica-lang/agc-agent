@@ -153,13 +153,23 @@ prebuilt-e2e-run:
 fmt-check:
 	printf '%s\n' $(PACKAGES) | xargs -P $(JOBS) -I{} sh -c 'cd {} && $(AGENTICA) fmt --check .'
 
-# Duplication over the .agc sources in src/: jscpd 5.x loads no external tree-sitter grammars, so .jscpd.json
-# reads .agc through the ruby tokenizer (Agentica syntax is Ruby-like) with similarity on. jscpd is installed
-# from the lockfile in tools/jscpd (npm ci, needs Node) like the docs highlighter; the threshold there is the
-# measured baseline for that locked version — ratchet it down as clones go.
+# Duplication over the .agc sources in src/, tokenized with the real tree-sitter-agentica grammar: the runner
+# (tools/jscpd/run.mjs, @jscpd/* 4.x from the lockfile in tools/jscpd) drives jscpd's Detector with a custom
+# tokenizer, and the grammar binding (tools/jscpd_agentica) is built here with node-gyp from the grammar's
+# parser.c/scanner.c. Needs Node and a C++ toolchain (python3, make, a C++ compiler). The threshold in
+# .jscpd.json is the measured baseline for that locked version — ratchet it down as clones go.
+# The grammar checkout: CI checks out the pinned agentica-lang/tree-sitter-agentica at .tree-sitter-agentica;
+# a checkout next to this repo is used instead when there is none.
+GRAMMAR_DIR ?= $(if $(wildcard .tree-sitter-agentica/src/parser.c),.tree-sitter-agentica,$(if $(wildcard ../tree-sitter-agentica/src/parser.c),../tree-sitter-agentica,.tree-sitter-agentica))
 dry:
 	npm --prefix tools/jscpd ci --ignore-scripts --no-audit --no-fund
-	tools/jscpd/node_modules/.bin/jscpd .
+	rm -rf .tools/jscpd-agentica
+	mkdir -p .tools/jscpd-agentica
+	cp tools/jscpd_agentica/binding.cc tools/jscpd_agentica/binding.gyp .tools/jscpd-agentica/
+	cp $(GRAMMAR_DIR)/src/parser.c $(GRAMMAR_DIR)/src/scanner.c .tools/jscpd-agentica/
+	cp -r $(GRAMMAR_DIR)/src/tree_sitter .tools/jscpd-agentica/
+	cd .tools/jscpd-agentica && npm install --no-save tree-sitter@0.25.1 node-addon-api@8.9.2 && npx node-gyp rebuild --release
+	node tools/jscpd/run.mjs --binding .tools/jscpd-agentica/build/Release/tree_sitter_agentica_binding.node --ts .tools/jscpd-agentica/node_modules/tree-sitter --config .jscpd.json
 
 # The packages run at once, and the files of each (`agentica test --jobs`).
 # After them, whether they passed or not, `leftovers` fails the run when one left a server running.

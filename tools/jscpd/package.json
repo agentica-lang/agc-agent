@@ -1,7 +1,9 @@
 {
   "name": "finn-jscpd",
   "private": true,
-  "devDependencies": {
-    "jscpd": "5.4.4"
+  "dependencies": {
+    "@jscpd/core": "4.2.5",
+    "@jscpd/finder": "4.2.5",
+    "@jscpd/tokenizer": "4.2.5"
   }
 }

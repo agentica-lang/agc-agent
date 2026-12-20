@@ -1,24 +1,6 @@
 {
   "threshold": 2.8,
-  "failOnEmpty": true,
   "minTokens": 50,
   "minLines": 5,
-  "mode": "mild",
-  "similarity": 0.85,
-  "format": ["ruby"],
-  "formatsExts": { "ruby": ["agc"] },
-  "pattern": "**/src/**/*.agc",
-  "ignoreIdentifiers": true,
-  "ignore": [
-    "**/deps/**",
-    "**/_build/**",
-    "**/vendor/**",
-    "**/.references/**",
-    "**/.finn/**",
-    "**/.tools/**",
-    "**/target/**",
-    "**/node_modules/**",
-    "tmp/**"
-  ],
-  "reporters": ["consoleFull"]
+  "failOnEmpty": true
 }

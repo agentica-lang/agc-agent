@@ -1,4 +1,5 @@
 .tools
+.tree-sitter-agentica/
 deps/
 _build/
 tmp/
