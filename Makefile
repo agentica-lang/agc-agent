@@ -53,7 +53,7 @@ tests = out=$$(cd $(1) && $(AGENTICA) test $(4) --jobs $(or $(3),$(JOBS)) $(2));
 # What `unit` tests of a package, from its folder: with SHARD=K/N every N-th test file, so no new file is left out.
 TEST_FILES = $(if $(SHARD),$$(find tests -name '*_test.agc' | sort | awk -v k=$(word 1,$(subst /, ,$(SHARD))) -v n=$(word 2,$(subst /, ,$(SHARD))) 'NR % n == k % n'),tests)
 
-.PHONY: install check coupling fmt-check dry native-source native-gen native-header native-check native-lib prebuilt-e2e prebuilt-e2e-run check-library-test unit unit-package leftovers smoke pty peer test smoke-llama smoke-monty live-fireworks smoke-anthropic live-anthropic-core smoke-opencode
+.PHONY: install check coupling fmt-check dry grammar native-source native-gen native-header native-check native-lib prebuilt-e2e prebuilt-e2e-run check-library-test unit unit-package leftovers smoke pty peer test smoke-llama smoke-monty live-fireworks smoke-anthropic live-anthropic-core smoke-opencode
 
 # The packages from outside this repository go into each package's deps/ (gitignored).
 install: native-source
@@ -155,20 +155,33 @@ fmt-check:
 
 # Duplication over the .agc sources in src/, tokenized with the real tree-sitter-agentica grammar: the runner
 # (tools/jscpd/run.mjs, @jscpd/* 4.x from the lockfile in tools/jscpd) drives jscpd's Detector with a custom
-# tokenizer, and the grammar binding (tools/jscpd_agentica) is built here with node-gyp from the grammar's
-# parser.c/scanner.c. Needs Node and a C++ toolchain (python3, make, a C++ compiler). The threshold in
-# .jscpd.json is the measured baseline for that locked version — ratchet it down as clones go.
-# The grammar checkout: CI checks out the pinned agentica-lang/tree-sitter-agentica at .tree-sitter-agentica;
-# a checkout next to this repo is used instead when there is none.
+# tokenizer, and the grammar binding (tools/jscpd_agentica, with its own pinned lockfile: tree-sitter,
+# node-addon-api and node-gyp are installed by `npm ci` in the work dir, scripts included for tree-sitter's
+# prebuild) is built here with that locked node-gyp from the grammar's parser.c/scanner.c — nothing floats.
+# Needs Node and a C++ toolchain (python3, make, a C++ compiler). The threshold in .jscpd.json is the measured
+# baseline for those locked versions — ratchet it down as clones go.
+# The grammar checkout: CI checks out the pinned agentica-lang/tree-sitter-agentica at .tree-sitter-agentica
+# (GRAMMAR_REF, kept in sync with .github/workflows/ci.yml); a checkout next to this repo is used instead when
+# there is one; otherwise the `grammar` target clones the pinned ref into .tree-sitter-agentica.
 GRAMMAR_DIR ?= $(if $(wildcard .tree-sitter-agentica/src/parser.c),.tree-sitter-agentica,$(if $(wildcard ../tree-sitter-agentica/src/parser.c),../tree-sitter-agentica,.tree-sitter-agentica))
-dry:
+GRAMMAR_REF = 5087a9d50d207ed72dcd70b6ac55a0a4cc45ee0d
+
+grammar:
+	@if [ ! -f .tree-sitter-agentica/src/parser.c ] && [ ! -f ../tree-sitter-agentica/src/parser.c ]; then \
+		echo "grammar: cloning tree-sitter-agentica@$(GRAMMAR_REF) into .tree-sitter-agentica"; \
+		git clone https://github.com/agentica-lang/tree-sitter-agentica.git .tree-sitter-agentica && git -C .tree-sitter-agentica checkout $(GRAMMAR_REF); \
+	else \
+		echo "grammar: using existing checkout at $(GRAMMAR_DIR)"; \
+	fi
+
+dry: grammar
 	npm --prefix tools/jscpd ci --ignore-scripts --no-audit --no-fund
 	rm -rf .tools/jscpd-agentica
 	mkdir -p .tools/jscpd-agentica
-	cp tools/jscpd_agentica/binding.cc tools/jscpd_agentica/binding.gyp .tools/jscpd-agentica/
+	cp tools/jscpd_agentica/binding.cc tools/jscpd_agentica/binding.gyp tools/jscpd_agentica/package.json tools/jscpd_agentica/package-lock.json .tools/jscpd-agentica/
 	cp $(GRAMMAR_DIR)/src/parser.c $(GRAMMAR_DIR)/src/scanner.c .tools/jscpd-agentica/
 	cp -r $(GRAMMAR_DIR)/src/tree_sitter .tools/jscpd-agentica/
-	cd .tools/jscpd-agentica && npm install --no-save tree-sitter@0.25.1 node-addon-api@8.9.2 && npx node-gyp rebuild --release
+	cd .tools/jscpd-agentica && npm ci && ./node_modules/.bin/node-gyp rebuild --release
 	node tools/jscpd/run.mjs --binding .tools/jscpd-agentica/build/Release/tree_sitter_agentica_binding.node --ts .tools/jscpd-agentica/node_modules/tree-sitter --config .jscpd.json
 
 # The packages run at once, and the files of each (`agentica test --jobs`).

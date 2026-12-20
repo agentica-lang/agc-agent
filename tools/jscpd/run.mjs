@@ -31,7 +31,7 @@
 // the duplicated-lines percentage exceeds the threshold; 0 else;
 // 2 on a usage/setup error (missing binding/config).
 
-import { readdirSync, readFileSync, statSync } from "node:fs";
+import { lstatSync, readdirSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -52,16 +52,20 @@ function arg(name) {
 }
 
 function collectFiles(root) {
+  const rootAbs = resolve(root);
   const files = [];
   const walk = (dir) => {
     for (const name of readdirSync(dir)) {
       const full = join(dir, name);
-      if (statSync(full).isDirectory()) {
+      const stat = lstatSync(full);
+      // A symlinked dir could loop the walk forever; never follow one.
+      if (stat.isSymbolicLink()) continue;
+      if (stat.isDirectory()) {
         if (name.startsWith(".")) continue;
         if (SKIPPED_DIRS.has(name)) continue;
         // Only the root's own tools/ (this gate's tooling) is skipped;
         // a packages' src/tools/ is first-party source.
-        if (name === "tools" && dir === root) continue;
+        if (name === "tools" && resolve(dir) === rootAbs) continue;
         walk(full);
       } else if (name.endsWith(".agc")) {
         const segments = relative(root, full).split(sep);
@@ -71,6 +75,16 @@ function collectFiles(root) {
   };
   walk(root);
   return files;
+}
+
+// A gate number from the config (or the --threshold override): anything
+// else is a usage error, never a silent pass.
+function configNumber(value, what) {
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
+    console.error(`jscpd: ${what} must be a finite number >= 0, got ${String(value)}`);
+    process.exit(2);
+  }
+  return value;
 }
 
 async function main() {
@@ -90,8 +104,12 @@ async function main() {
     console.error(`jscpd: cannot read config ${configPath}: ${e.message}`);
     process.exit(2);
   }
+  const configThreshold = configNumber(config.threshold, "config threshold");
+  const minTokens = configNumber(config.minTokens, "config minTokens");
+  const minLines = configNumber(config.minLines, "config minLines");
   const thresholdArg = arg("--threshold");
-  const threshold = thresholdArg === undefined ? config.threshold : Number.parseFloat(thresholdArg);
+  const threshold =
+    thresholdArg === undefined ? configThreshold : configNumber(Number(thresholdArg), "--threshold");
   const failOnEmpty = config.failOnEmpty ?? false;
 
   const here = dirname(fileURLToPath(import.meta.url));
@@ -107,8 +125,8 @@ async function main() {
 
   const options = {
     ...getDefaultOptions(),
-    minLines: config.minLines ?? 5,
-    minTokens: config.minTokens ?? 50,
+    minLines,
+    minTokens,
     maxLines: 20000,
     maxSize: "1mb",
     format: ["agentica"],
@@ -140,6 +158,10 @@ async function main() {
 
   const total = statistic.getStatistic().total;
   const percentage = total.percentage;
+  if (total.lines === 0 || !Number.isFinite(percentage)) {
+    console.error(`jscpd: no lines measured over ${entries.length} files (duplication is undefined, not 0%)`);
+    process.exit(2);
+  }
   console.log(
     `jscpd (tree-sitter-agentica): ${clones.length} clones in ${entries.length} files, ` +
       `${total.duplicatedLines} duplicated lines of ${total.lines} (${percentage.toFixed(2)}%), threshold ${threshold}%`,

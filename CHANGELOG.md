@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-- Internal: duplicated code across the `.agc` sources was refactored away (shared helpers for session eviction, actor calls, route and cursor handling, and the provider wires, among others), and the duplication gate's threshold dropped from 3.5% to 2.8%; a few unused exports of the `protocol`, `client` and `llm` packages were removed.
+- Internal: duplicated code across the `.agc` sources was refactored away (shared helpers for session eviction, actor calls, route and cursor handling, and the provider wires, among others), bringing the measured duplication (2.73% by the ruby tokenizer, 2.76% by the tree-sitter-agentica grammar that now runs the gate) under the gate's 2.8% threshold. **Breaking** for external pinners of the workspace packages: a few unused exports of the `protocol`, `client` and `llm` packages were removed.
 
 - **Breaking:** Finn needs Agentica 0.46.1 or later, and CI and the bash library build use that release. A part of the server that ends without answering is an error at once, where its caller waited for the whole time limit.
 - When the turn of a subagent fails (a usage limit, say) or is cut, the message to its parent says why, and that the subagent is idle. It said only `error` before the last text, which the model took for progress, and it kept waiting.

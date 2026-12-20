@@ -1,0 +1,12 @@
+{
+  "name": "finn-jscpd-agentica-binding",
+  "private": true,
+  "version": "0.0.0",
+  "dependencies": {
+    "node-addon-api": "8.9.2",
+    "tree-sitter": "0.25.1"
+  },
+  "devDependencies": {
+    "node-gyp": "12.4.0"
+  }
+}

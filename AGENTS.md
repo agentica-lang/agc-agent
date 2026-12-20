@@ -112,7 +112,7 @@ A package is added by the phase that needs it, never as an empty folder.
   `.tools/jscpd-agentica` on every run. It needs Node and a C++ toolchain (python3, make, a C++ compiler). The
   grammar comes from `GRAMMAR_DIR`: `.tree-sitter-agentica` when it holds `src/parser.c` (CI checks out the pinned
   `agentica-lang/tree-sitter-agentica` there), else `../tree-sitter-agentica` beside this repo, else
-  `.tree-sitter-agentica` (which then fails the copy). The threshold of `.jscpd.json` holds the measured baseline
+  `.tree-sitter-agentica`, which the `grammar` target clones at the pinned ref when neither checkout exists. The threshold of `.jscpd.json` holds the measured baseline
   duplication (2.76% — 1593 duplicated lines in 144 clones over 170 files — when last measured; the ruby-tokenizer
   scan it replaced measured 2.73%). Ratchet it down as clones are refactored away; a PR that must add a clone refactors
   first, or raises the threshold with the reason in its body. `check` runs it whole regardless of `PACKAGES`,
