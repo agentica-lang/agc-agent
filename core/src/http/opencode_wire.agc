@@ -340,14 +340,14 @@ def encode_shell(shell: Types.ShellInfo) -> String
   base
 end
 
-private
-
 def opt_string_field(name: String, value: Optional[String]) -> String
   case value
     some(text) -> ",\"#{name}\":#{quoted(text)}"
     none -> ""
   end
 end
+
+private
 
 def opt_int_field(name: String, value: Optional[Int]) -> String
   case value

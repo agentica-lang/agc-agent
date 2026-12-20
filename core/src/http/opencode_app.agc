@@ -282,13 +282,15 @@ def list_sessions(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.C
 
   case Sessions.list(sessions, true)
     ok(listed) ->
-      ordered = ordered_summaries(with_folder(listed), state)
+      index = Sessions.by_id(listed)
+      ordered = ordered_summaries(with_folder(listed), state, index)
       return ok(invalid_cursor(conn)) if state.start > 0 and state.start >= ordered.size
 
       page = page_of(ordered, state.start, limit).map { |summary|
         Translate.session_info(
           summary,
           resolved_model_id(sessions, summary.model, summary.provider.unwrap_or(""), summary.api),
+          Sessions.root_folder(index, summary.parent, summary.cwd),
         )
       }
 
@@ -311,8 +313,9 @@ end
 def ordered_summaries(
   summaries: List[Protocol.SessionSummary],
   state: Types.SessionCursor,
+  index: Map[String, Protocol.SessionSummary],
 ) -> List[Protocol.SessionSummary]
-  filtered = filter_summaries(summaries, state)
+  filtered = filter_summaries(summaries, state, index)
   return reverse_of(filtered) if state.order == "asc"
 
   filtered
@@ -321,13 +324,14 @@ end
 def filter_summaries(
   summaries: List[Protocol.SessionSummary],
   state: Types.SessionCursor,
+  index: Map[String, Protocol.SessionSummary],
 ) -> List[Protocol.SessionSummary]
   search = state.search.downcase
   filtered: List[Protocol.SessionSummary] = []
   for summary in summaries
     parent = summary.parent.map { |id| Translate.session_id(id) }.unwrap_or("null")
     next if not state.parent.empty? and parent != state.parent
-    next if not directory_matches(summary, state.directory, state.project)
+    next if not directory_matches(summary, index, state.directory, state.project)
     next if not search_matches(summary, search) or not archive_matches(summary, state.archived)
 
     filtered = filtered.push(summary)
@@ -336,10 +340,18 @@ def filter_summaries(
   filtered
 end
 
-def directory_matches(summary: Protocol.SessionSummary, directory: String, project: String) -> Bool
-  return false if not directory.empty? and summary.cwd != directory
+def directory_matches(
+  summary: Protocol.SessionSummary,
+  index: Map[String, Protocol.SessionSummary],
+  directory: String,
+  project: String,
+) -> Bool
+  return true if directory.empty? and project.empty?
 
-  project.empty? or Translate.project_id(summary.cwd) == project
+  root = Sessions.root_folder(index, summary.parent, summary.cwd)
+  return false if not directory.empty? and summary.cwd != directory and root != directory
+
+  project.empty? or Translate.project_id(root) == project or Translate.project_id(summary.cwd) == project
 end
 
 def search_matches(summary: Protocol.SessionSummary, search: String) -> Bool
@@ -364,17 +376,16 @@ end
 ## The running ids in the location a read names; an unscoped read is global, as the phase 0 captures are.
 def running_in_location(sessions: Sessions.Sessions, conn: Bond.Conn, ids: List[String]) -> List[String]
   named = directory_of(conn)
-  return ids if named.empty?
+  project = query_text(conn, "project")
+  return ids if ids.empty? or (named.empty? and project.empty?)
 
+  index = Sessions.summaries_by_id(sessions)
   kept: List[String] = []
   for id in ids
-    case Sessions.folder_of(sessions, id)
-      ok(folder) ->
-        if folder == named
-          kept = kept.push(id)
-        end
-
-      error(_) -> nil
+    for summary in option_list(index.get(id))
+      if directory_matches(summary, index, named, project)
+        kept = kept.push(id)
+      end
     end
   end
 
@@ -406,7 +417,9 @@ def with_named_session(
 ) -> Result[Bond.Conn]
   case Sessions.snapshot(sessions, Translate.finn_session_id(oc_id))
     ok(snapshot) ->
-      return ok(session_not_found(conn, oc_id)) if not in_named_location(conn, snapshot.cwd)
+      if not in_named_location(conn, snapshot.cwd) and not in_named_location(conn, project_folder(sessions, snapshot))
+        return ok(session_not_found(conn, oc_id))
+      end
 
       act.call(oc_id, snapshot)
 
@@ -418,9 +431,16 @@ def get_session(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.Con
   with_session(sessions, conn) do |_oc_id, snapshot| ok(json(conn, 200, session_data(sessions, snapshot))) end
 end
 
+def project_folder(sessions: Sessions.Sessions, snapshot: Protocol.Session) -> String
+  return snapshot.cwd if snapshot.parent.none?
+
+  Sessions.root_folder(Sessions.summaries_by_id(sessions), snapshot.parent, snapshot.cwd)
+end
+
 def session_data(sessions: Sessions.Sessions, snapshot: Protocol.Session) -> String
   info = Translate.snapshot_info(
     snapshot,
+    project_folder(sessions, snapshot),
     updated_s_of(sessions, snapshot.id),
     Sessions.created_ms(sessions, snapshot.id),
     resolved_model_id(sessions, snapshot.model, snapshot.provider, snapshot.api),

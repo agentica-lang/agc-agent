@@ -121,12 +121,16 @@ end
 
 ## `resolved_model` is the model the routes resolved for the session (none when it has none or only the
 ## `default` sentinel, which is never named).
-def session_info(summary: Protocol.SessionSummary, resolved_model: Optional[String]) -> Types.SessionInfo
+def session_info(
+  summary: Protocol.SessionSummary,
+  resolved_model: Optional[String],
+  project: String,
+) -> Types.SessionInfo
   provider = provider_of(summary.provider.unwrap_or(""), summary.api)
   Types.SessionInfo(
     id: session_id(summary.id),
     parent: summary.parent.map(&session_id),
-    project_id: project_id(summary.cwd),
+    project_id: project_id(project),
     model_id: resolved_model,
     provider_id: provider_opt(provider),
     created_ms: summary.updated_s * 1000,
@@ -141,6 +145,7 @@ end
 ## the model the routes resolved for it, and its tokens and cost taken from the last model call.
 def snapshot_info(
   snapshot: Protocol.Session,
+  project: String,
   updated_s: Int,
   created_ms: Int,
   resolved_model: Optional[String],
@@ -150,7 +155,7 @@ def snapshot_info(
   Types.SessionInfo(
     id: session_id(snapshot.id),
     parent: snapshot.parent.map(&session_id),
-    project_id: project_id(snapshot.cwd),
+    project_id: project_id(project),
     model_id: resolved_model,
     provider_id: provider_opt(provider),
     cost: snapshot.cost.unwrap_or(0.0),
