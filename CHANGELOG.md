@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- **Breaking:** Finn needs Agentica 0.46.1 or later, and CI and the bash library build use that release. A part of the server that ends without answering is an error at once, where its caller waited for the whole time limit.
 - When the turn of a subagent fails (a usage limit, say) or is cut, the message to its parent says why, and that the subagent is idle. It said only `error` before the last text, which the model took for progress, and it kept waiting.
 - Stopping a turn keeps the answer of a subagent (or the note of an extension) that waited in its queue: it goes with your next message, as a job's note does. It was dropped with your own queued messages, so the model believed that the subagent still worked.
 
