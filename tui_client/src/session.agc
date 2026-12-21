@@ -170,6 +170,8 @@ def fresh(app: State.Model) -> State.Model
     clipboard_known: app.clipboard_known,
     statusline: app.statusline,
     run: app.run,
+    read_image: app.read_image,
+    write: app.write,
     keys: app.keys,
     editor: app.editor,
     edits: app.edits,
