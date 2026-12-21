@@ -44,23 +44,23 @@ The log says `OpenCode compat http://127.0.0.1:4096 (user opencode)` when it is 
 
 **Use a long password.** Whoever has it can run commands on your machine through Finn.
 
-**Why `--approvals`?** With it, Finn asks before a risky call, such as `rm`, `sudo` or `git push`. Without it, the model runs every command without asking. See [What asks](security.md#what-asks).
+**Why `--approvals`?** With it, Finn asks before a risky call, such as `rm`, `sudo` or `git push`. Without it, the model runs every command without asking. See [What asks](security.md#what-asks). To approve every command and edit, see [Ask for more](security.md#ask-for-more).
 
 ## Desktop
 
-For the app on the same computer as Finn. No HTTPS is needed, because nothing leaves the machine.
+For the app on the same computer as Finn. No HTTPS is needed, because nothing leaves the machine. Get the app from [opencode.ai](https://opencode.ai/download).
 
-1. In the app, open **Settings**, then **Servers**, and add a server.
-2. If it asks for a pairing link, choose **Use password**. Finn has no pairing links.
+1. If the app opens on **Connect to a server**, go on with step 2. Else open **Settings**, then **Servers**, and add a server.
+2. The app asks for a pairing link. Finn has none: choose **Use password**.
 3. Fill in the form:
 
    | Field | Value |
    |---|---|
    | Server address | `http://127.0.0.1:4096` |
-   | Server name | any name, such as `Finn` |
-   | Password | the one you typed in the terminal |
+   | Server name, if it asks | any name, such as `Finn` |
+   | Password | the one of `FINN_COMPAT_PASSWORD` |
 
-An older app may ask for a user too: it is `opencode`.
+Ignore the hint under the password: `opencode service get password` gives the one of OpenCode's own server. An older app may ask for a user too: it is `opencode`.
 
 The app may run a server of its own. That one is not Finn: pick the server you added.
 
@@ -80,7 +80,7 @@ The simplest way, for your own devices only. Nothing is open to the internet.
    tailscale serve 4096
    ```
 
-4. It prints an address such as `https://MACHINE.TAILNET.ts.net`. Add it in the app as in [Desktop](#desktop), with this address as the server address.
+4. Leave it running. It prints an address such as `https://MACHINE.TAILNET.ts.net`. In the app, follow the steps of [Desktop](#desktop) with this address as the server address.
 
 ### With your own domain
 
@@ -102,10 +102,10 @@ Another proxy works too. It must pass `/api/event` on with no buffering, or the 
 
 On Linux, systemd can start Finn with your user and restart it when it fails.
 
-1. Make a password in a file that only you can read, and print it to type it in the app:
+1. Make a password in a file that only you can read, and print it. The password is the part after `=`:
 
    ```sh
-   mkdir -p ~/.config/finn
+   mkdir -p ~/.config/finn ~/.config/systemd/user
    (umask 077; echo "FINN_COMPAT_PASSWORD=$(openssl rand -hex 24)" > ~/.config/finn/app.env)
    cat ~/.config/finn/app.env
    ```
@@ -142,7 +142,13 @@ The service runs while you are logged in. To start it with the computer, run `lo
 | see the log | `journalctl --user -u finn` |
 | restart, after an update of Finn say | `systemctl --user restart finn` |
 
+**Restart it with `systemctl` only.** After `finn restart`, or a yes to a client that offers to restart the server, another server takes the place of the service. That one has no password, so the app cannot connect, and its approvals may be off.
+
+To keep the approvals on for any server, put `"approvals": true` in [the config file](config.md#the-users-config-file).
+
 A key of a provider that you export in your shell is not there for the service. Log in with `finn login`, or add it to `app.env`.
+
+`tailscale serve` stops with its terminal. For a phone that connects at any time, run it in the background: `tailscale serve --bg 4096`. On Linux it may need `sudo`.
 
 ## Work in the app
 
@@ -164,13 +170,13 @@ The compact command of the app folds the history when you ask, while nothing run
 
 When Finn asks, the app shows the whole command, or the file and the change:
 
-- **Once** runs this call.
-- **Always** allows the same call for the rest of this session. For a command, it allows the pattern that the app shows. No rule is stored.
-- **Reject** does not run it.
+- **Allow once** runs this call.
+- **Allow always** allows the same call for the rest of this session. For a command, it allows the pattern that the app shows. No rule is stored.
+- **Deny** does not run it.
 
-You can answer from the app or the terminal: the first answer counts. A change under `.git/` or `.finn/` always asks, so it has no **Always**.
+You can answer from the app or the terminal: the first answer counts. A change under `.git/` or `.finn/` always asks, so it has no **Allow always**.
 
-**Leave the app's auto-approve setting off.** It answers yes to every request for you.
+**Leave "Auto-accept permissions" off**, in the app and in each project. It answers yes to every request for you.
 
 ### Stop a turn or a background command
 
@@ -187,9 +193,11 @@ When the model writes only the path of an image, turn on "Media in the timeline"
 
 ### Rename, archive and delete
 
-You can do the three from the app. An archived session leaves the lists of the app, on every device, and those of Finn's own clients.
+You can do the three from the app. An archived session leaves the lists of the app, on every device, and those of Finn's own clients and the web page.
 
 Archiving deletes nothing, and you can restore the session from the app. To open it by its id, use `finn --session ID` or `/resume ID`.
+
+Deleting stops the turn and removes the session. Archive it if you may want it back.
 
 ## What someone with the password can see
 
@@ -206,7 +214,9 @@ A [deny rule](security.md#rules) of `read_file` hides a path from both.
 |---|---|
 | The app cannot connect | Check that the server runs and that its log has the `OpenCode compat` line. Without it, `FINN_COMPAT_PASSWORD` was not set. |
 | It connects on the computer, not on the phone | Use the `https://` address, and check that the phone is on the VPN. |
-| The server does not start | Another program, perhaps OpenCode's own server, has port 4096. Stop it, or set `FINN_COMPAT_PORT` to another port and use it in the address. |
+| The app stopped connecting after an update | A server that is not the service runs: `finn stop`, then `systemctl --user start finn`. |
+| The server does not start: a Finn server already runs | Run `finn stop` first. |
+| The server does not start: the port is taken | Another program, perhaps OpenCode's own server, has port 4096. Stop it, or set `FINN_COMPAT_PORT` to another port and use it in the address. |
 | Answers arrive late or all at once | The proxy holds them back: turn off its buffering for `/api/event`. |
 | A model is missing | Log in to its provider with `finn login`. |
 | A session is missing | It may be archived, or its folder was deleted. It comes back with the folder. |
@@ -214,9 +224,10 @@ A [deny rule](security.md#rules) of `read_file` hides a path from both.
 ## What does not work yet
 
 - Attachments other than images.
-- A file picked with `@` goes as its name only, which the model then reads with its tools.
+- Sending the content of a file picked with `@`: only its name goes, and the model reads the file with its tools.
+- Opening a file in some views of the app.
 - Opening the steps of a subagent from the call that started it. Open its session under its parent instead.
 - Forking a session.
-- The context size in the app's list of models: it says 200,000 for every model. The one in the session's context view is right.
+- The context size in the app's list of models, which says 200,000 for every model. The session's context view has the right one.
 
 The routes and events behind the app are in [Server API and events](server.md#opencode-app-compatibility).
