@@ -132,7 +132,7 @@ The proxy must:
 
 Anything else gets `403`: plain HTTP, and more than one such header. This covers the page, the login and every call with the cookie.
 
-**Do not bind another address for the page.** On an address that is not loopback, a remote client could forge the header, so the web UI refuses every request. The clients of this machine look for the server at `127.0.0.1`, so they stop working too.
+**Do not bind another address for the page.** On an address that is not loopback, a remote client could forge the header, so the web UI refuses every request. The clients of this machine look for the server at `127.0.0.1`, so they stop working too, unless the address includes loopback (`0.0.0.0`).
 
 ### What protects it
 

@@ -33,7 +33,7 @@ curl -s -u "opencode:$FINN_COMPAT_PASSWORD" http://127.0.0.1:4096/api/info
 
 ## Read
 
-A read may name a location, with `location[directory]` or the `x-opencode-directory` header. Then it answers for the sessions of that folder, and for the children whose root session is there. With no location it covers every session.
+A read may name a location, with `location[directory]` or the `x-opencode-directory` header. Then it answers for the sessions of that folder, and for the children whose root session is there. With no location it covers every session, and the reads of a folder use the server's working folder.
 
 | Route | What it answers |
 |---|---|
@@ -45,7 +45,7 @@ A read may name a location, with `location[directory]` or the `x-opencode-direct
 | `GET /api/session/ID/context` | the messages from the last compaction on |
 | `GET /api/experimental/session/ID/context/usage` | the tokens of the context |
 | `GET /api/experimental/session/ID/context/raw` | the raw index of the context |
-| `GET /api/skill`, `GET /api/mcp` | the skills and the MCP servers of a location |
+| `GET /api/skill`, `GET /api/mcp`, `GET /api/command` | the skills, the MCP servers and the slash commands of a location |
 | `GET /api/permission/request` | the approvals that wait in a location |
 | `GET /api/experimental/job`, `GET /api/shell` | the background jobs and the running shells |
 
@@ -55,7 +55,6 @@ The totals of the context usage are the prompt of the last model call when Finn 
 
 These answer empty, since Finn has nothing to put there:
 
-- `GET /api/command`: the slash commands are those of Finn's own clients.
 - `GET /api/form`, `GET /api/session/ID/form`: Finn has no forms.
 - `GET /api/experimental/usage/limits`: there is no login of the OpenCode Console.
 - `POST /api/rpc/opencode.goal/get`: Finn has no goals.
@@ -132,7 +131,7 @@ It answers the compaction item with the given `msg_` id and delivery (`steer` by
 
 ## Files and folders
 
-All of these leave out what a deny rule of `read_file` hides.
+The routes that take a path leave out what a deny rule of `read_file` hides.
 
 ### List and find
 
@@ -167,7 +166,7 @@ A find also leaves out `node_modules`, `deps`, `target`, `dist`, `build` and `__
 
 `PATH` is relative to the location, or absolute with its first `/` escaped as `%2F`. Any other file, a missing one or a hidden one is `404` `FileNotFoundError`. The deny rules are those of the location and of every session folder that holds the file, for its path and its real path.
 
-`GET /api/experimental/media/HASH` serves an image attached to a message, by the SHA-256 of its bytes (`media:HASH` in message files).
+`GET /api/experimental/media/HASH` serves an image attached to a message, by the SHA-256 of its bytes (`media:HASH` in message files). It takes no path, so no deny rule applies to it.
 
 ### Read a file of a session folder
 
@@ -192,7 +191,7 @@ A background job is also a shell of the app, with one id for both: `sh_SESSION_j
 - **Characters.** A page never cuts a UTF-8 character. When a running command has written only part of one, the `cursor` stays: wait a little before the next read.
 - **After a stop.** Unlike OpenCode, a `DELETE` keeps the record and the output, which the model can still read. It answers `204` for a job that ended or is not known too.
 - **Unknown id.** A read is `404` `ShellNotFoundError`.
-- **Location.** When the request names one, only its sessions are looked in, by their own folder or that of their root session.
+- **Location.** When the request names one, the lists and the `/api/shell/ID` routes look only in its sessions, by their own folder or that of their root session. The cancel of a job ignores it.
 
 ## Approvals
 
@@ -249,6 +248,7 @@ The auto-approve setting of the app answers `once` to every request by itself. F
 | `session.usage.updated` | after each model call |
 | `session.step.*`, `session.text.*`, `session.reasoning.*`, `session.tool.*` | the answer as it is made |
 | `session.inbox.enqueued`, `.delivered`, `.cancelled` | a user message waits, is read by the turn, or is dropped |
+| `session.compaction.ended` | the history was folded, by hand or past the limit |
 | `shell.created`, `shell.exited`, `experimental.job.updated` | a background command starts or ends |
 | `permission.asked`, `permission.replied` | [approvals](#approvals) |
 
