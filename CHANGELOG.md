@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [finn-20261221104450] - 2026-12-21
+
 - `models` in the config file gives a model its own `context_window`, `compact_at` and `compact_percent`, over those of the server.
 - A session that moves to a model with a smaller context window is compacted before its first call there, with the summary written by the model it was on. It kept the window of the old model, so the history was compacted only when the provider refused it.
 - A session that moves to another provider while a turn fetches a fresh token stays on the new provider.
