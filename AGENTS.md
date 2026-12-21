@@ -223,7 +223,8 @@ A package is added by the phase that needs it, never as an empty folder.
 - A user-visible change updates its page of the user guide in
   `docs/content/` (`make docs` builds it). A page keeps one line per paragraph
   or list item, as the other sites of the docs theme do; a link to another
-  page names its file (`[Tools](tools.md)`).
+  page names its file (`[Tools](tools.md)`). Write for a person, not a model: follow the `writing-docs`
+  skill (`.agents/skills/writing-docs/`).
 - The repo is public. Do not create other repos.
 - A line that is only `end` is followed by an empty line, except before
   another `end`, `else`, `elsif`, a closing `)` or `]`, or the end of the file
