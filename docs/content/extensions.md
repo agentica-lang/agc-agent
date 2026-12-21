@@ -54,7 +54,18 @@ FINN_SERVER_COMMAND="agentica /path/to/my_finn/main.agc" finn tui
 
 ## Status line segments
 
-An extension can add a named text to the status row of the full-screen client with `Core.add_status_segment(registry, Core.StatusProvider(name: "example.provider", value: &status_provider))`. The callback takes a `Core.StatusContext` with `session`, `root`, `provider` and `model`, and returns `Result[String]`. The server accepts up to 16 segments with nonempty, unique names distinct from the built-in ones (`state`, `usage`, `rate`, `hints`, `model` and `chatgpt.quota`). It uses the first 200 characters of each value and removes control and bidirectional formatting characters. A failed, empty or timed-out callback shows nothing. The callbacks run at once, outside the session actor, and each may take 2.5 seconds, so a slow one delays no other (the request waits 50 seconds at most). The server answers at most four requests at once, with an empty list when they are all busy.
+An extension can add a named text to the status row of the full-screen client:
+
+```agentica
+Core.add_status_segment(registry, Core.StatusProvider(name: "example.provider", value: &status_provider))
+```
+
+The callback takes a `Core.StatusContext` with `session`, `root`, `provider` and `model`, and returns `Result[String]`. One that fails, takes too long or gives an empty text shows nothing.
+
+- **Names.** Up to 16 segments, with unique names that are not a built-in one: `state`, `usage`, `rate`, `hints`, `model` and `chatgpt.quota`.
+- **Text.** The first 200 characters count, without control and bidirectional formatting characters.
+- **Time.** The callbacks run at once, outside the session actor, with 2.5 seconds each, so a slow one delays no other. A request waits 50 seconds at most.
+- **Load.** The server answers four requests at once. When all are busy, the next one gets an empty list.
 
 An extension does not place its segment: the user does, with `status_line` in [the config file](config.md#the-status-line). A segment that no layout names is not shown. `GET /v1/sessions/ID/status-segments` gives the current values, which the client asks for every five seconds while its row has a segment of this kind.
 
@@ -112,7 +123,27 @@ end
 
 The handlers of one event have 2 seconds together.
 
-`Core.on(registry, Core.Event.Seen(["turn_started", "tool_finished", "turn_finished"], fn))` observes the sessions. `fn` gets a `Core.Seen` with the session id, its folder, its `parent` (the session that started it, a [child session](#child-sessions)'s), the event's name and its `data`, the JSON that [`/events`](server.md#events) sends. Six names have no SSE event: `session_renamed` (`{"id", "title"}`) comes when a session's title changes, `session_archived` and `session_unarchived` (`{"id"}`) when it is archived and restored, and `session_started` (`{"id", "new", "parent"}`) comes before any event of the session, with `new` true when the session was just created and false when it was loaded from its file (a fork is loaded from the file it was written to). `session_ended` (`{"id", "reason"}`, `deleted`, `parent_ended` or `stopping`) comes last; a session deleted before it was loaded again gets it alone. `job_changed` (`{"session", "folder", "id", "command", "state", "status", "started_ms", "ended_ms", "lost_ms"}`) comes when a background command starts (`state` is `running`) and when it ends (`exited`); it has no `parent`, also for the command of a child session. Ask only for the names you need: the text deltas are events too. `turn_started` carries the id and text of each user message the turn starts from (`messages`), so it is as large as they are.
+An observer sees what happens in the sessions:
+
+```agentica
+Core.on(registry, Core.Event.Seen(["turn_started", "tool_finished", "turn_finished"], fn))
+```
+
+`fn` gets a `Core.Seen` with the session id, its folder, its `parent` (for a [child session](#child-sessions)), the name of the event and its `data`: the JSON that [`/events`](server.md#events) sends.
+
+These names have no SSE event:
+
+| Name | Data | When |
+|---|---|---|
+| `session_started` | `id`, `new`, `parent` | before any other event of the session; `new` is false when it was loaded from its file, as a fork is |
+| `session_renamed` | `id`, `title` | its title changes |
+| `session_archived`, `session_unarchived` | `id` | it is archived, or restored |
+| `session_ended` | `id`, `reason` | last; `reason` is `deleted`, `parent_ended` or `stopping` |
+| `job_changed` | `session`, `folder`, `id`, `command`, `state`, `status`, `started_ms`, `ended_ms`, `lost_ms` | a background command starts (`running`) or ends (`exited`) |
+
+A session deleted before it was loaded again gets `session_ended` alone. `job_changed` has no `parent`, also for the command of a child session.
+
+Ask only for the names you need: the text deltas are events too. `turn_started` carries the id and text of each user message that the turn starts from (`messages`), so it is as large as they are.
 
 Nothing waits for an observer, except the stop of the server, which gives the handlers that still run up to a second and then cancels them. It gets its events in order, one at a time, with 2 seconds each. One that falls 256 events behind loses the next ones, and the server log counts them. A crash or a hang is logged, and the next event comes.
 
@@ -145,7 +176,41 @@ def answered(host: Core.Host, parent: String, seen: Core.Seen) -> Void
 end
 ```
 
-Other ids are refused with `session.not_found`, and a child cannot start sessions. A child's tool calls, approvals and cost reach the parent's stream too, stamped with the child's id (`session`), and are saved in the parent's file, so a replay shows them with their provenance; the child's text and thinking deltas never do. A child's approval is answered on the parent's route (`POST /v1/sessions/PARENT/approvals/AID`), which reaches only the parent's own approvals and its children's. The parent's session allows count for the child, but its accept-edits mode does not, and a child's asks wait while a client watches the parent. The child's cost adds to the parent's turn and session sums, while the parent keeps its own context. A child's ceiling is the parent's effective profile when the child starts (a `PATCH` before then counts); it is a snapshot, so a later change of the parent leaves the child's tools alone. A wake that finds a running turn queues into it like a user's message and does not count; an idle wake starts a turn with its `source` (`child:ID` or `extension`) on `turn_started` and `message_queued`. Only a wake that starts a turn counts toward `FINN_WAKES_MAX` (100 per user message, `0` for no cap): past the cap, or after a user stop, a wake parks for the next user message (a `message_queued` with an empty `turn_id`), which takes parked wakes before its own and resets the count, so no watcher restarts a stopped parent. A stop that stops nothing (an idle session, or a `turn_id` that is not running) leaves the window as it was, so the next wake still starts a turn; a real stop opens it and an idle stop keeps it open until the next user message. Parked wakes are durable: the file keeps them and the user message that takes them carries them, so they survive a restart and a branch and are taken exactly once, in order before the user's own text (after a shell's output, if any); a fork starts with none, and moving back never brings back a consumed wake; the wake count and the stop window are per-process and start over on a restart, while queued messages stay memory-only and are lost by one. A wake that finds a shell command or a compaction running is refused as `session.busy`, like a user's message. A child may wake itself with its own id. The children are kept in memory only, so no file of theirs stays, and `GET /v1/sessions` does not list them. A `/stop` that stops the parent's turn stops the parent only and leaves its children running, and a delete of the parent deletes them first.
+Any other id is refused with `session.not_found`, and a child cannot start sessions. A child may wake itself with its own id.
+
+### What the parent sees of a child
+
+- The tool calls, approvals and cost of a child reach the parent's stream with the child's id (`session`), and are saved in the parent's file. Its text and thinking deltas are not.
+- Its cost adds to the turn and the session of the parent. The parent keeps its own context.
+- The children are in memory only: they leave no file, and `GET /v1/sessions` does not list them.
+
+### Tools and approvals of a child
+
+- A child never has more tools than the effective profile of the parent when the child started. A later change of the parent leaves the child's tools alone.
+- Its approvals are answered on the parent's route, `POST /v1/sessions/PARENT/approvals/AID`. That route reaches only the parent's own approvals and those of its children.
+- The parent's session allows count for the child. Its accept-edits mode does not.
+- What a child asks waits while a client watches the parent.
+
+### Stop and delete
+
+A `/stop` of the parent's turn leaves its children running. Deleting the parent deletes them first.
+
+### Wakes
+
+A message that an extension or a child sends to the session is a wake:
+
+- **While a turn runs**, it queues into the turn like a user's message.
+- **While the session is idle**, it starts a turn, whose `turn_started` and `message_queued` carry its `source` (`child:ID` or `extension`).
+- **While a shell command or a compaction runs**, it is refused as `session.busy`.
+
+Only a wake that starts a turn counts toward `FINN_WAKES_MAX`: 100 per user message, `0` for no cap.
+
+Past the cap, or after the user stops a turn, a wake is parked: `message_queued` has an empty `turn_id`. The next user message takes the parked wakes before its own text and resets the count. So no watcher starts a stopped parent again.
+
+- A stop that stops nothing (an idle session, or a `turn_id` that does not run) parks no wakes by itself. After a real stop, it does not end the parking either.
+- The session file keeps parked wakes. They survive a restart and a branch, and are taken once, in order, after the output of a shell command.
+- A fork starts with none, and moving back in the tree never brings back a wake that was taken.
+- The count and the effect of a stop are lost at a restart, and so are queued messages.
 
 ## A service
 

@@ -47,7 +47,15 @@ Every key is optional, and so is the file. How the rules work is on [Approvals a
 
 `files.command` names a program and its arguments, such as `["rg", "--files"]`, `["fd", "-t", "f"]` or `["git", "-c", "core.fsmonitor=false", "ls-files"]`. Only your own config file can name it: a project's `.finn/config.json` cannot, since a cloned repository must not choose what runs when you type `@`. The command runs unasked in every session folder, so pick a program that runs nothing from that folder's config: `rg --files` and `fd` run nothing, while a plain `git ls-files` runs the program that the folder's `.git/config` names in `core.fsmonitor`, which a folder that comes with its `.git/` (a tarball, a zip, a shared folder) can set.
 
-The server runs it in the session folder as the `bash` tool runs a command: in its own process group, with a clean environment and no input. It reads one path per line, for 2 seconds at most, up to 20000 lines and 1 MiB. The command only proposes paths: a path stays only when it is a regular file inside the folder, reached through no link, with a printable name, and no `read_file` deny rule hides it or a folder above it. An `ask` rule hides nothing from the list; only a `deny` rule does. Which hidden files and build folders it lists is the command's choice, unlike the built-in walk, which skips them. If the command fails or does not end in time, the built-in walk lists the files, and `finn` shows a note that says why. Whatever the command started is killed when the list is read.
+The server runs it in the session folder as the `bash` tool runs a command: in its own process group, with a clean environment and no input. It reads one path per line, for 2 seconds at most, up to 20000 lines and 1 MiB. Then it kills whatever the command started.
+
+The command only proposes paths. A path stays when all of this holds:
+
+- it is a regular file inside the folder, reached through no link;
+- its name is printable;
+- no `deny` rule of `read_file` hides it or a folder above it (an `ask` rule hides nothing).
+
+The command chooses which hidden files and build folders it lists; the built-in walk skips them. If the command fails or takes too long, the built-in walk lists the files, and `finn` shows a note that says why.
 
 ### The status line
 
@@ -65,7 +73,16 @@ The web users for the web UI login live beside this file, in `webui-users.json` 
 
 ## The project file
 
-`.finn/config.json` in the folder of a session holds `permission` rules for that project. Its `deny` rules always count, after yours, so they can only refuse more. Its `allow` and `ask` rules count only when the folder is trusted (by default every folder is: [Trusted folders](#trusted-folders)), and they come after the defaults that allow `bash` and the file tools (so a project's `ask bash(npm publish *)` asks), and before the other defaults (such as the ask for `.env` files and for `rm`), Finn's denies of its own key files and your rules, so they never win over them, nor over its own `deny` rules. A project file that does not read is ignored, all of it, with a warning in the server log (and the banner of `finn`) when a session opens there, and in the report of `/reload`. A file with the old `allow` and `deny` keys is ignored there with a warning that names the rules to write. A project file cannot turn the approvals on or off.
+`.finn/config.json` in the folder of a session holds `permission` rules for that project.
+
+- Its `deny` rules always count, after yours, so they can only refuse more.
+- Its `allow` and `ask` rules count only when the folder is trusted. By default every folder is ([Trusted folders](#trusted-folders)).
+
+A project's `allow` and `ask` rules come after the defaults that allow `bash` and the file tools, so `ask bash(npm publish *)` asks. They come before everything else, so they never win over it: the other defaults (the ask for `.env` files and for `rm`, say), Finn's denies of its own key files, your rules, and the project's own `deny` rules.
+
+A project file that does not read is ignored, all of it. So is one with the old `allow` and `deny` keys. The warning is in the server log, in the banner of `finn` when a session opens there, and in the report of `/reload`.
+
+A project file cannot turn the approvals on or off.
 
 ## Trusted folders
 

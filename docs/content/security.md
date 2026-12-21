@@ -49,7 +49,16 @@ A read of a `.env` or `.env.*` file asks, but not `.env.example`, with the `read
 
 When no client is attached for 90 seconds, a call that waits is denied. `finn -p` denies such calls unless you add `--yolo`, which allows the calls of its own turns: with the defaults it runs `ls` and edits files, and denies `rm` and a path outside the folder, as the rules say.
 
-`web_fetch` can send data out: its URL, headers and body go to any public host the model names, and what it fetches is untrusted text that may hold instructions aimed at the model (prompt injection); the compact form of a page is that text too, and it hides only what minibot's `html_compact` drops (`hidden`, `aria-hidden`, `display:none`, `visibility:hidden`), so text hidden in another way reaches the model. Only an approval or an operating system sandbox (planned, [#213](https://github.com/agentica-lang/agc-agent/issues/213)) keeps your data in: with the approvals off it runs without asking. With them on, the prompt shows the method, the URL, the headers and the body, an answer for the session covers that call only (the same method, URL, headers and body, so allowing a GET never allows a later POST), and a rule matches the URL whatever the method: `deny web_fetch(https://evil.example/*)` also denies a POST, and `allow web_fetch(https://docs.example.com/*)` allows every kind of call to that host. A rule sees the URL with the scheme and host in lower case, no trailing dot and no default port.
+`web_fetch` can send data out: its URL, headers and body go to any public host that the model names. With the approvals off it runs without asking. Only an approval or a sandbox of the operating system (planned, [#213](https://github.com/agentica-lang/agc-agent/issues/213)) keeps your data in.
+
+What it fetches is untrusted. A page may hold instructions aimed at the model (prompt injection), also in text that you do not see: Finn drops only what is hidden with `hidden`, `aria-hidden`, `display:none` or `visibility:hidden`.
+
+With the approvals on:
+
+- The prompt shows the method, the URL, the headers and the body.
+- An answer for the session covers that call only. Allowing a GET never allows a later POST.
+- A rule matches the URL whatever the method: `deny web_fetch(https://evil.example/*)` denies a POST too, and `allow web_fetch(https://docs.example.com/*)` allows every kind of call to that host.
+- A rule sees the URL with the scheme and host in lower case, no trailing dot and no default port.
 
 `web_fetch` reaches public addresses only, whatever the approvals say: it refuses a private, loopback, link-local or reserved address (a metadata endpoint such as 169.254.169.254 included), an IP written in any short or numeric form, `localhost`, user info and control characters in the URL, and it connects to the address it checked, so a DNS answer that changes cannot lead elsewhere ([how](tools.md#web_fetch)). When a name resolves to public and private addresses at once, Finn connects to the public ones only and never dials the private one. There is no setting that allows a private address.
 
@@ -80,18 +89,32 @@ Both clients show the call: the tool, its path or command, and what it would wri
 
 The [HTTP API](server.md#routes) takes two more answers:
 
-- `allow_prefix` ("always") allows, for each command of the line, its name and ` *` (`ls *`) when the program is one of `echo`, `ls`, `pwd`, `sleep`, `which` and `df`. The request shows them. Any other program, a command with an assignment before its name (`FOO=1 rm x`), or a word with `$` or a substitution (`ls $(pwd)`), gets the same command only, and a later command of that kind is not allowed by a name and ` *`. A line with a `>` or `<` anywhere (`echo hi > f`, `{ echo hi; } > f`) is always asked exactly: each of its commands gets the same command only. For a line that tree-sitter-bash cannot read clearly, it allows the same call only.
+- `allow_prefix` ("always") allows each command of the line by its name and ` *` (`ls *`), when the program is `echo`, `ls`, `pwd`, `sleep`, `which` or `df`. The request shows what it allows. In these cases it allows only the same command again:
+  - any other program;
+  - an assignment before the name (`FOO=1 rm x`), or a word with `$` or a substitution (`ls $(pwd)`);
+  - a line with `>` or `<` anywhere (`echo hi > f`);
+  - a line that tree-sitter-bash cannot read clearly.
 - `allow_tool` allows every call of the tool.
 
 The accept-edits mode (`PATCH /v1/sessions/ID` with `{"accept_edits": true}`) runs the calls of `write_file`, `edit_file` and `apply_patch` without asking, for paths in the session folder; a path outside it still asks.
 
-Answers and the accept-edits mode last until the server restarts. A child's call asks on its parent's stream, with the child's id, and is answered there: the parent's session allows count for the child, but the accept-edits mode does not follow it. With the approvals on, a change under `.git/` or `.finn/` by a file tool always asks, even when an allow rule, an answer or accept-edits covers it (for `bash` it is the default `ask` of the command's text, which an `allow` rule of yours that comes later lifts), since git's config and hooks run programs and `.finn/` holds the project's rules, skills, profiles and slash commands; only a deny rule refuses it instead. With the approvals off it runs.
+Answers and the accept-edits mode last until the server restarts.
+
+**Subagents.** A child's call asks on the stream of its parent, with the child's id, and is answered there. The session allows of the parent count for the child, but the accept-edits mode does not.
+
+**`.git/` and `.finn/`.** With the approvals on, a change there by a file tool always asks, whatever a rule, an answer or accept-edits allows. Git's config and hooks run programs, and `.finn/` holds the rules, skills, profiles and commands of the project. A deny rule refuses it instead. For `bash` it is only a default `ask` on the text of the command, which a later `allow` rule of yours lifts. With the approvals off, the change runs.
 
 ## Rules
 
 Finn's rules are [OpenCode's](https://opencode.ai/docs/permissions/), with Finn's tool names. A rule is `ACTION TOOL(PATTERN)`: the action `allow`, `ask` or `deny`, and `TOOL` alone means `TOOL(*)`. In the pattern and the tool, `*` matches any text and `?` one character; a pattern that ends in ` *` also matches without it, so `git *` matches `git`. `~` or `$HOME` at the start of a pattern is your home folder. For the file tools the pattern matches the path, for `bash` each command, for `web_fetch` the URL, and for an MCP tool its JSON input.
 
-A rule matches the real path of a file, links followed: `~` or `$HOME` at the start of a pattern is the home folder (and its real path when that is a link). By default no tool reads or writes `auth.json`, `server.json`, `config.json` and `chatgpt.json` in Finn's own folders (the config folder, the state folder and the data folder, and the file of `FINN_CONFIG`; the key and token files, the server's address and its token), whatever the session folder: a session in `~/.config` is denied `finn/auth.json` too. A pattern of an absolute path also matches the files inside the session folder, which the tools name relative to it (`deny write_file(/*)` denies the writes there too; a `bash` or MCP rule never does). The last rule that matches wins, so an `allow` rule in your config file, which comes after, lets one through (`allow read_file(*)` lifts them all).
+A rule matches the real path of a file, links followed. `~` or `$HOME` at the start of a pattern is the home folder.
+
+A pattern with an absolute path also matches the files inside the session folder, which the tools name relative to it: `deny write_file(/*)` denies the writes there too. A `bash` or MCP rule never does this.
+
+**Finn's own files.** By default no tool reads or writes `auth.json`, `server.json`, `config.json` and `chatgpt.json` in the config, state and data folders of Finn, nor the file of `FINN_CONFIG`. They hold your keys and tokens. This holds for any session folder: a session in `~/.config` is denied `finn/auth.json` too.
+
+An `allow` rule in your config file comes later, so it lets one through, and `allow read_file(*)` lifts them all.
 
 An [extension](extensions.md#prompts-and-events) that changes a call (`Core.Event.ToolBefore`) does so before the rules check it: the rules and the approval see the input that will run, and the call's result in the session file starts with the input that ran.
 
@@ -137,4 +160,16 @@ Keys are stored in `auth.json` and the ChatGPT tokens in `chatgpt.json` in the s
 
 ## What rules cannot do
 
-Rules are a convenience, not a sandbox, and under the default `allow bash(*)` nothing stops a command from reading or writing any file you can. A subagent's [worktree](tools.md#sub-agents) is no sandbox either: it isolates the Git changes, while the child's commands run as your user and reach what you reach. A worktree starts only in a repository your [trusted folders](config.md#trusted-folders) cover (by default every folder), its Git calls shut out the ambient configuration (global and system files ignored, hooks and the filesystem monitor disabled) and run with no shell, and a repository that defines an externally executing checkout filter allocates nothing, as does one whose Git configuration cannot be inspected; a checkout still trusts the repository's content beyond that. The file rules see only the files that a few `bash` programs name: `read_file(.env)` stops `cat .env` but not `sed -n p .env` or `cat .en*`. A `bash` deny rule matches the text, so it does not see a command written another way (`sudo rm x`, `/bin/rm x`, `"rm" x`, `sh -c 'rm x'`), and `bash(git *)` allows `git -c core.fsmonitor=./x.sh status`, which runs `x.sh`. Until the OS sandbox ([#213](https://github.com/agentica-lang/agc-agent/issues/213)) lands, run Finn in a sandbox or a container to keep the model in.
+Rules are a convenience, not a sandbox. Under the default `allow bash(*)`, nothing stops a command from reading or writing any file that you can. Until the OS sandbox ([#213](https://github.com/agentica-lang/agc-agent/issues/213)) lands, run Finn in a sandbox or a container to keep the model in.
+
+**File rules see little of bash.** They see only the files that a few programs name: `read_file(.env)` stops `cat .env`, but not `sed -n p .env` or `cat .en*`.
+
+**A bash rule matches text.** A deny rule for `rm` does not see `sudo rm x`, `/bin/rm x`, `"rm" x` or `sh -c 'rm x'`. And `allow bash(git *)` allows `git -c core.fsmonitor=./x.sh status`, which runs `x.sh`.
+
+**A worktree is no sandbox.** The [worktree](tools.md#sub-agents) of a subagent isolates the Git changes. Its commands run as your user and reach what you reach. To start one safely, Finn:
+
+- uses only a repository that your [trusted folders](config.md#trusted-folders) cover (by default every folder);
+- runs Git with no shell, without your global and system configuration, hooks or filesystem monitor;
+- starts none in a repository with a checkout filter that runs a program, or whose Git configuration it cannot inspect.
+
+Beyond that, a checkout trusts the content of the repository.

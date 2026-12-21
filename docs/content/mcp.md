@@ -64,7 +64,19 @@ Finn speaks MCP 2025-11-25, 2025-06-18 and 2025-03-26, and also accepts 2024-11-
 
 ## Its state
 
-`/mcp` lists the servers with their state: `connecting` while one starts, `connected` with its number of tools, or `failed` with the reason. `connected` means it listed its tools at its last start; a stdio server that crashed since starts again at its next call, and the list does not know it yet. It shows where each one comes from (`user` for your file, `project` for the `.finn/mcp.json` of the session folder) and how it runs: the program of a stdio server or the origin of an HTTP one, never its environment or headers. `/mcp NAME` lists the tools of one, one per line with air between them and the names in bold. A server that failed to start is in the banner at the top of `finn`.
+`/mcp` lists the servers with their state:
+
+| State | Meaning |
+|---|---|
+| `connecting` | it is starting |
+| `connected` | it listed its tools at its last start; their number is shown |
+| `failed` | it did not start; the reason is shown, also in the banner of `finn` |
+
+A stdio server that crashed after its start still says `connected`. It starts again at its next call.
+
+Each row also shows where the server comes from (`user` for your file, `project` for the `.finn/mcp.json` of the session folder), and its program or the origin of its URL. It never shows its environment or headers.
+
+`/mcp NAME` lists the tools of one server, one per line.
 
 `/mcp reconnect NAME` stops the client of that server and starts it again: use it after you fixed what made it fail (a missing program, a key, a server that was down). The answer comes when the server has listed its tools. A server that crashed later starts again by itself at its next call.
 
