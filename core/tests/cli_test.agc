@@ -374,9 +374,8 @@ def test_compaction_compacts_at_a_fixed_context_from_the_config_or_the_variable(
   Test.eq([words.ok?, zero.ok?, bad_env.ok?, many.ok?, bad_percent.ok?], [false, false, false, false, false])
 end
 
-# `models` of the user's config file: limits by `provider/model`, where a model id may hold a `/`. A value out
-# of range,
-# a name that is no limit or another shape stops the start and names the model.
+# `models` of the user's config file: limits by `provider/model`, where a model id may hold a `/`. A bad value, name or
+# shape stops the start and names the model; a provider that is not offered only warns.
 def test_the_limits_of_a_model_come_from_the_user_config() -> Result[Void]
   dir = "#{System.env("TMPDIR").unwrap_or("/tmp")}/core-model-limits-#{Random.int(0, 999999999)}"
   try Dir.mkdir_private(dir)
@@ -394,6 +393,8 @@ def test_the_limits_of_a_model_come_from_the_user_config() -> Result[Void]
     "{\"p/m\": {\"context_window\": \"1M\"}}",
     "{\"p/m\": {\"compactat\": 5}}",
     "{\"p/m\": 5}",
+    "{\"m\": {\"compact_at\": 5}}",
+    "{\"p/\": {\"compact_at\": 5}}",
   ].map do |models|
     case read.call(models)
       ok(_) -> "started"
@@ -405,7 +406,9 @@ def test_the_limits_of_a_model_come_from_the_user_config() -> Result[Void]
   limits = (try given).model_limits
   try Test.eq(limits.get("chatgpt/a"), some(Config.ModelLimits(context_window: 400_000, compact_at: 350_000)))
   try Test.eq(limits.get("or/x/b"), some(Config.ModelLimits(compact_percent: 80)))
-  Test.eq(bad.select { |message| not message.include?("models: \"p/m\"") }, [])
+  warned = (try given).warnings.select { |warning| warning.start_with?("models: ") }
+  try Test.eq(warned.size, 2)
+  Test.eq(bad.select { |message| not message.include?("models: \"") }, [])
 end
 
 # The retry of a failed call: `tries`, `retry_base_ms`, `retry_max_ms` and `retry_after_max_ms` of the user's

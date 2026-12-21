@@ -245,8 +245,8 @@ struct McpControl
   log: Fn[String, String, Int, Result[List[String]]]
 end
 
-## The window of a model, over the one its provider gives, and where its sessions compact; 0 when not set. One that sets
-## `compact_at` or `compact_percent` takes neither of the server's own.
+## The window of a model, over the one its provider gives, and where its sessions compact; 0 when not set. One that
+## sets `compact_at` or `compact_percent` takes neither of the server's own.
 struct ModelLimits
   context_window: Int = 0
   compact_at: Int = 0
@@ -463,6 +463,7 @@ def from_env_with(
     end
   end
 
+  limits = try model_limits(user_file)
   required = try require_trust(read, user_file)
   dirs = set(read, "FINN_TRUSTED_DIRS").unwrap_or("")
   ok(
@@ -478,6 +479,7 @@ def from_env_with(
         option_list(Chatgpt.refusal(chatgpt)) +
         stale +
         moved +
+        unknown_limits(limits, providers) +
         first.notes +
         ignored_trusted_dirs(required, dirs)
       ),
@@ -502,7 +504,7 @@ def from_env_with(
       compact_model: set(read, "FINN_COMPACT_MODEL").unwrap_or(""),
       compact_at: try compact_at(read, user_file),
       compact_percent: try compact_percent(read, user_file),
-      model_limits: try model_limits(user_file),
+      model_limits: limits,
       props_url: props_url(server.base_url),
       api_key: api_key,
       code_mode: try code_mode(read),
@@ -979,6 +981,10 @@ def model_limits(found: UserFile) -> Result[Map[String, ModelLimits]]
     case JSON.node(value)
       JSON.Node.Object(given) ->
         for name in given.keys.sort
+          if name.start_with?("/") or name.end_with?("/") or not name.include?("/")
+            return error("#{found.path}: models: #{name.inspect} must be provider/model")
+          end
+
           limits = limits.put(name, try limits_of("#{found.path}: models: #{name.inspect}", given[name]))
         end
 
@@ -987,6 +993,13 @@ def model_limits(found: UserFile) -> Result[Map[String, ModelLimits]]
   end
 
   ok(limits)
+end
+
+def unknown_limits(limits: Map[String, ModelLimits], providers: Map[String, Providers.Provider]) -> List[String]
+  limits.keys
+    .sort
+    .select { |name| not providers.has_key?(name.split("/")[0]) }
+    .map { |name| "models: the provider of #{name} is not offered (is its key set?): its limits do nothing" }
 end
 
 def limits_of(at: String, value: JSON.Value) -> Result[ModelLimits]

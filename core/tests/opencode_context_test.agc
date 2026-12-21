@@ -365,6 +365,32 @@ def test_the_context_reads_and_the_lists_answer_their_shapes() -> Result[Void]
   end
 end
 
+# The window that the config sets for a model shows before a call of that model, over the one of the last call.
+def test_a_model_with_a_window_of_its_own_shows_it_after_a_move() -> Result[Void]
+  setup = H.Setup(
+    replies: ["text.sse"],
+    providers: ["other"],
+    compat_password: "secret",
+    model_limits: {"other/m1": Config.ModelLimits(context_window: 1234)},
+  )
+
+  H.using(setup) do |h|
+    id = try H.new_session(h)
+    sub = try H.subscribe(h, id)
+    _ = try H.send(h, id, "Say hello.")
+    H.close(try H.until(sub, Protocol.EventKind.TurnFinished))
+    limit = -> {
+      reply = get(h, "/api/experimental/session/#{oc_session(id)}/context/usage").unwrap!
+      int_of(field(field(JSON.parse(reply.text).unwrap!, "data"), "window"), "limit")
+    }
+
+    try Test.eq(limit.call(), 1_000_000)
+    move = Protocol.UpdateSession(provider: some("other"), model: some("m1"))
+    try Test.eq((try H.update(h, id, move)).status, 200)
+    Test.eq(limit.call(), 1234)
+  end
+end
+
 # After a compaction the usage counts it (from the session records) and `context` starts at the turn that
 # was running when it folded, leaving out the folded first turn. The window is the small one of the fake
 # `/props`, past which the second turn folds the first.

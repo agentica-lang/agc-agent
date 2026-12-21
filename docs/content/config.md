@@ -137,11 +137,11 @@ A config file that does not read stays as it was, with the reason as a warning: 
 | `FINN_CODE_MODE` | `0` turns off code mode, the `run_script` tool, as `--no-codemode` does; on by default ([Tools](tools.md#code-mode)) |
 | `FINN_RESTART` | `1` restarts a server of another version without asking, as `--restart` does ([versions](cli.md#versions)) |
 | `FINN_MONTY` | a Monty 1.6.0 binary you trust, for code mode |
-| `FINN_CONTEXT_WINDOW` | the model's context window in tokens, for compaction |
+| `FINN_CONTEXT_WINDOW` | the model's context window in tokens, for compaction; a limit of the model in `models` goes first |
 | `FINN_MAX_TOKENS` | the most tokens of one reply, thinking included; by default the model's own limit from the models.dev catalog, else none on the OpenAI APIs (the provider's maximum) and 64000 on Anthropic |
 | `FINN_COMPACT_MODEL` | the model that writes the summary of a compaction ([Sessions](sessions.md#compaction)) |
-| `FINN_COMPACT_AT` | a fixed context in tokens past which the history compacts, over `compact_at` of the config file; past the model's window the percent limits instead ([Sessions](sessions.md#compaction)) |
-| `FINN_COMPACT_PERCENT` | the percent of the model's window past which the history compacts (95 by default), over `compact_percent` of the config file ([Sessions](sessions.md#compaction)) |
+| `FINN_COMPACT_AT` | a fixed context in tokens past which the history compacts, over `compact_at` of the config file; past the model's window the percent limits instead ([Sessions](sessions.md#compaction)); a limit of the model in `models` goes first |
+| `FINN_COMPACT_PERCENT` | the percent of the model's window past which the history compacts (95 by default), over `compact_percent` of the config file ([Sessions](sessions.md#compaction)); a limit of the model in `models` goes first |
 | `FINN_MODELS_URL` | the models.dev catalog of prices and windows; `off` for none |
 | `FINN_MODELS_PROVIDER` | the provider of the model in that catalog |
 | `FINN_DRAIN_MS` | how long `finn server stop` waits for the running turns (60000) |
