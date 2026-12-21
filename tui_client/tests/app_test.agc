@@ -1788,6 +1788,44 @@ def test_ctrl_g_edits_the_prompt_in_the_editor() -> Result[Void]
   Test.eq([State.editor_of(" ", " vi "), State.editor_of("code -w", "vi")], ["vi", "code -w"])
 end
 
+# A new session keeps what belongs to the client: Ctrl+G, on the key of the config, still opens the editor,
+# and `/mouse`
+# turns back on the mouse that it had turned off.
+def test_a_new_session_keeps_the_editor_the_keys_and_the_mouse() -> Result[Void]
+  start = model_of(80, 20)
+  session = Protocol.Session(
+    id: "s2",
+    cwd: ".",
+    model: "m",
+    last_event_id: 0,
+    turn_id: none,
+    turn_from_event_id: none,
+    pending_approvals: [],
+    history: [],
+  )
+
+  backend = start.backend.with(
+    create_session: ->(_request: Protocol.NewSession) { ok("s2") },
+    session: ->(_id: String) { ok(session) },
+  )
+
+  app = start.with(
+    backend: backend,
+    write: ->(_text: String) { nil },
+    prompt: "/new",
+    cursor: 4,
+    editor: "vi",
+    edits: "/nowhere",
+    mouse: false,
+    keys: Client.effective([Protocol.KeySetting(action: "edit_prompt", key: "f9")]),
+  )
+
+  renewed = App.update(app, enter()).model
+  try Test.eq([renewed.id, renewed.prompt], ["s2", ""])
+  try Test.eq(App.update(renewed, key(TUI.Key.F(9), TUI.Mods())).model.editing, true)
+  Test.eq(App.update(renewed.with(prompt: "/mouse", cursor: 6), enter()).model.mouse, true)
+end
+
 # An edit folder stays at the start while it is younger than a day, whatever its pid: it may be another client's edit.
 # An older one is what a killed client left, and goes.
 def test_the_edit_folders_older_than_a_day_are_cleared() -> Result[Void]
