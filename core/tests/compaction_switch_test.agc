@@ -44,14 +44,15 @@ def test_a_move_to_a_smaller_model_compacts_first_with_the_model_that_held_the_c
   end
 end
 
-# The model that held the context fails: the session's own model writes the summary, and the session stays on it.
+# The model that held the context fails, and is not tried again as other calls are: the session's own model writes the
+# summary, and the session stays on it.
 def test_the_new_model_writes_the_summary_when_the_old_one_cannot() -> Result[Void]
   replies = [
     "models_big.json",
     "text.sse",
     "text_cached.sse",
     "models_small.json",
-    "400:bad_request.json",
+    "503:bad_request.json",
     "summary.sse",
     "text.sse",
   ]
@@ -182,6 +183,21 @@ def test_a_window_told_after_a_move_is_not_the_new_models() -> Result[Void]
     _ = try H.next_request(h)
     try Test.eq(try said_in_turns(h, id, ["Go on."]), [])
     Test.eq((try requests(h, 2)).map { |r| r.path }, ["/other/models", "/other/chat/completions"])
+  end
+end
+
+# After a logout of the old provider the session's own model writes the summary.
+def test_a_provider_logged_out_gets_no_summary_request() -> Result[Void]
+  replies = ["models_small.json", "text.sse", "text_cached.sse", "summary.sse"]
+  H.using(H.Setup(replies: replies, logins: ["paid"], providers: ["other"])) do |h|
+    login = Protocol.encode_login(Protocol.Login(key: "sk-paid"))
+    try Test.eq((try H.call(h, "POST", Protocol.auth_path("paid"), login, H.auth(h))).status, 200)
+    id = try H.new_session_in(h, h.work, none, some("paid"))
+    _ = try said_in_turns(h, id, ["Say hello.", "Again."])
+    try moved(h, id, "other", "m1")
+    try Test.eq((try H.call(h, "DELETE", Protocol.auth_path("paid"), "", H.auth(h))).status, 200)
+    try Test.eq((try H.post(h, Protocol.compact_path(id), "")).status, 200)
+    Test.eq((try requests(h, 4)).drop(1).map { |r| r.path.split("/")[1] }, ["paid", "paid", "other"])
   end
 end
 

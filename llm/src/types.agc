@@ -99,6 +99,8 @@ struct Request
   ## HTTP headers sent with the request. One replaces the provider's header of the same name (`Authorization`, say);
   ## names are compared without case, and of two that differ only in case the last one is sent.
   headers: Map[String, String] = {}
+  ## The tries of this call, over those of the provider's options.
+  tries: Optional[Int] = none
 end
 
 ## Tokens of one call; zero when the provider does not say.

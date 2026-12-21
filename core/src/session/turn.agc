@@ -546,11 +546,27 @@ def holder(state: Session.State) -> Optional[Agent.Writer]
   for by in option_list(state.measured)
     next if Session.model_key(by.setup) == Session.model_key(state.setup)
 
-    # The model itself: a compaction model of its provider never held the context.
-    return some(writer(by.setup.with(compact_model: ""), 0).with(known: by.known))
+    for setup in option_list(offered(by.setup))
+      # The model itself: a compaction model of its provider never held the context. One try, since the user may have
+      # left it because it does not answer.
+      held = writer(setup.with(compact_model: ""), 0)
+      return some(held.with(known: by.known, settings: held.settings.with(tries: some(1))))
+    end
   end
 
   none
+end
+
+# The setup with what its provider is now; none when the server no longer offers it (a logout).
+def offered(setup: Session.Setup) -> Optional[Session.Setup]
+  for find in option_list(setup.endpoint)
+    case find.call(setup.provider_name, setup.api)
+      ok(now) -> return some(setup.with(provider: now.provider, refresh: now.refresh, api_key: now.api_key))
+      error(_) -> return none
+    end
+  end
+
+  some(setup)
 end
 
 # At the start of a turn: what a turn of another model adds to the history is not for the one that measured it.
