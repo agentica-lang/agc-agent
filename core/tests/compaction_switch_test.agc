@@ -1,5 +1,6 @@
 import Protocol from "pkg/protocol/protocol"
 import Compaction from "../src/agent/compaction"
+import Config from "../src/config/config"
 import Fake from "support/fake_llm"
 import H from "support/harness"
 
@@ -41,6 +42,49 @@ def test_a_move_to_a_smaller_model_compacts_first_with_the_model_that_held_the_c
     after = try JSON.parse(asked[5].body)
     try Test.eq(string(after, "model"), "m1")
     Test.eq(contents(after).drop(1), ["Say hello.", summary(), "Go on."])
+  end
+end
+
+# `models` of the config: the window of a model goes before `FINN_CONTEXT_WINDOW`, a million here, also after a move
+# and a restart.
+def test_a_model_with_a_window_of_its_own_compacts_by_it() -> Result[Void]
+  setup = H.Setup(
+    replies: ["text.sse", "text_cached.sse", "summary.sse", "text_cached.sse", "summary.sse", "text.sse"],
+    providers: ["other"],
+    model_limits: {"other/m1": Config.ModelLimits(context_window: 120)},
+  )
+
+  H.using(setup) do |h|
+    id = try H.new_session(h)
+    _ = try said_in_turns(h, id, ["Say hello.", "Again."])
+    try moved(h, id, "other", "m1")
+    try Test.eq(try said_in_turns(h, id, ["Go on."]), [])
+    H.restarted(h, setup, "") do |again|
+      try Test.eq(try said_in_turns(again, id, ["And on."]), [])
+      Test.eq((try requests(again, 6)).map { |r| r.path.split("/")[1] }, ["v1", "v1", "v1", "other", "other", "other"])
+    end
+  end
+end
+
+# A model with a limit of its own does not compact at the `compact_at` of the server; one with none does.
+def test_the_limit_of_a_model_replaces_those_of_the_server() -> Result[Void]
+  setup = H.Setup(
+    replies: ["text.sse", "text_cached.sse", "text_cached.sse", "summary.sse", "text.sse"],
+    providers: ["other"],
+    compact_at: 96,
+    model_limits: {"other/m1": Config.ModelLimits(compact_percent: 90)},
+  )
+
+  H.using(setup) do |h|
+    id = try H.new_session(h)
+    first = try H.session(h, id)
+    try moved(h, id, "other", "m1")
+    _ = try said_in_turns(h, id, ["Say hello.", "Again.", "Go on."])
+    try moved(h, id, first.provider, first.model)
+    try Test.eq(try said_in_turns(h, id, ["And on."]), [])
+    asked = try requests(h, 5)
+    try Test.eq(asked.map { |r| r.path.split("/")[1] }, ["other", "other", "other", "other", "v1"])
+    Test.assert(asked[3].body.include?("You summarize part"), "the fourth request is not the summary")
   end
 end
 

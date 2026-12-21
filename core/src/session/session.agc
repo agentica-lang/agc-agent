@@ -765,12 +765,15 @@ def session_jobs(sessions: Sessions, id: Optional[String], descendants: Bool) ->
   ok(out)
 end
 
-## The window the catalog gives `model` on the provider `provider` (as Finn names it), after the short wait a
+## The window the config, else the catalog, gives `model` on the provider `provider` (as Finn names it), after the short wait a
 ## turn takes for a catalog that still loads: none when the server has no catalog, the provider is not offered
 ## or the catalog does not know the model (or its window).
 def model_window(sessions: Sessions, provider: String, model: String) -> Optional[Int]
   # The providers of the login holder ride in the applied options, as everywhere a session is read.
   now = Config.now(sessions.options)
+  own = now.model_limits.get("#{provider}/#{model}").map { |limits| limits.context_window }.unwrap_or(0)
+  return some(own) if own > 0
+
   for found in option_list(now.providers.get(provider))
     for catalog in option_list(now.catalog)
       _ = Catalog.wait(catalog, now.catalog_wait_ms)
@@ -1987,6 +1990,7 @@ def entry(
     window: options.context_window.unwrap_or(0),
     compact_at: options.compact_at,
     compact_percent: options.compact_percent,
+    model_limits: options.model_limits,
     code_mode: options.code_mode,
     max_tokens: options.max_tokens,
     catalog: options.catalog,

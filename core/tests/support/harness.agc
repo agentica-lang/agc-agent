@@ -74,6 +74,7 @@ struct Setup
   compact_at: Int = 0
   ## The percent of the window past which the history compacts; 0 takes the default, 95.
   compact_percent: Int = 0
+  model_limits: Map[String, Config.ModelLimits] = {}
   ## The server asks the fake's `/props` for the window first.
   props: Bool = false
   before_load: Optional[Fn[String, Void]] = none
@@ -418,6 +419,7 @@ def start(setup: Setup, base: String, fake: Fake.Fake) -> Result[Harness]
     compact_model: setup.compact_model,
     compact_at: setup.compact_at,
     compact_percent: setup.compact_percent,
+    model_limits: setup.model_limits,
     props_url: props_url(setup, fake),
     before_load: setup.before_load,
     after_load: setup.after_load,

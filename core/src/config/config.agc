@@ -167,6 +167,8 @@ struct Options
   ## The percent of the window past which the history compacts (`FINN_COMPACT_PERCENT`, else `compact_percent` of
   ## the user's config file); 0 takes the default, 95.
   compact_percent: Int = 0
+  ## The limits of single models, by `provider/model` (`models` of the user's config file).
+  model_limits: Map[String, ModelLimits] = {}
   ## llama-server's `/props`, asked for the window before `GET /models`; empty for another API.
   props_url: String = ""
   ## The key `/props` takes, as the provider's.
@@ -241,6 +243,14 @@ struct McpControl
   reconnect: Fn[String, String, Result[Protocol.McpServer]]
   ## The last lines of the log of a server: the folder, the name and how many.
   log: Fn[String, String, Int, Result[List[String]]]
+end
+
+## The window of a model, over the one its provider gives, and where its sessions compact; 0 when not set. One that sets
+## `compact_at` or `compact_percent` takes neither of the server's own.
+struct ModelLimits
+  context_window: Int = 0
+  compact_at: Int = 0
+  compact_percent: Int = 0
 end
 
 ## `provider` is `auto`, `osc52`, `tmux` or `command`; `command` is the program that `command` runs.
@@ -492,6 +502,7 @@ def from_env_with(
       compact_model: set(read, "FINN_COMPACT_MODEL").unwrap_or(""),
       compact_at: try compact_at(read, user_file),
       compact_percent: try compact_percent(read, user_file),
+      model_limits: try model_limits(user_file),
       props_url: props_url(server.base_url),
       api_key: api_key,
       code_mode: try code_mode(read),
@@ -959,6 +970,45 @@ def clipboard_setting(found: UserFile) -> Result[Clipboard]
   end
 
   ok(Clipboard(provider: provider, command: command))
+end
+
+# `models` of the user's config file: an object from `provider/model` to the limits of that model.
+def model_limits(found: UserFile) -> Result[Map[String, ModelLimits]]
+  limits: Map[String, ModelLimits] = {}
+  for value in option_list(setting(found, "models"))
+    case JSON.node(value)
+      JSON.Node.Object(given) ->
+        for name in given.keys.sort
+          limits = limits.put(name, try limits_of("#{found.path}: models: #{name.inspect}", given[name]))
+        end
+
+      _ -> return error("#{found.path}: models must be an object from provider/model to its limits")
+    end
+  end
+
+  ok(limits)
+end
+
+def limits_of(at: String, value: JSON.Value) -> Result[ModelLimits]
+  limits = ModelLimits()
+  case JSON.node(value)
+    JSON.Node.Object(given) ->
+      for key in given.keys.sort
+        number = JSON.int(given[key]).unwrap_or(0)
+        case key
+          "context_window" if number > 0 -> limits = limits.with(context_window: number)
+          "compact_at" if number > 0 -> limits = limits.with(compact_at: number)
+          "compact_percent" if number >= 1 and number <= 100 -> limits = limits.with(compact_percent: number)
+          "context_window", "compact_at" -> return error("#{at}: #{key} must be a number of tokens over 0")
+          "compact_percent" -> return error("#{at}: compact_percent must be a percent from 1 to 100")
+          _ -> return error("#{at}: unknown limit #{key.inspect}")
+        end
+      end
+
+    _ -> return error("#{at} must be an object")
+  end
+
+  ok(limits)
 end
 
 # `keys` of the user's config file: an object from the name of an action to the name of a key. The full screen checks

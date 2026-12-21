@@ -49,7 +49,7 @@ def start(setup: Session.Setup, saved: Optional[Store.Saved] = none) -> Actor.Re
   init = -> {
     case saved
       some(s) -> restore(setup, s)
-      none -> Session.State(setup: setup, window: setup.window)
+      none -> Session.State(setup: setup, window: Session.window_of(setup))
     end
   }
 
@@ -920,7 +920,7 @@ def restore(setup: Session.Setup, saved: Store.Saved) -> Session.State
     usage: saved.usage,
     todos: Session.last_todos(events),
     cost: saved.usage.map { |u| u.session_cost }.unwrap_or(none),
-    window: setup.window,
+    window: Session.window_of(changed),
   )
 
   # A user message after the last `turn_started` belongs to no turn of the events.

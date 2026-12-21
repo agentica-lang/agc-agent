@@ -6,6 +6,7 @@ import LLM from "pkg/llm/llm"
 import Protocol from "pkg/protocol/protocol"
 import Agent from "../agent/agent"
 import Compaction from "../agent/compaction"
+import Config from "../config/config"
 import Extensions from "../config/registry"
 import Images from "../providers/images"
 import Spec from "../tools/spec"
@@ -499,11 +500,12 @@ end
 ## What writes the summary of a compaction: the compaction model, on the API that serves it.
 def compaction_of(setup: Session.Setup, window: Int) -> Compaction.Settings
   asked = setup.with(model: compact_model(setup))
+  limits = compact_limits(setup)
   settings = Compaction.Settings(
     window: window,
     model: asked.model,
-    compact_at: setup.compact_at,
-    percent: compact_percent(setup),
+    compact_at: limits.compact_at,
+    percent: limits.compact_percent,
     props_url: setup.props_url,
     api_key: setup.api_key,
     extra: setup.extra,
@@ -1435,10 +1437,16 @@ def compact_model(setup: Session.Setup) -> String
   setup.compact_model
 end
 
-def compact_percent(setup: Session.Setup) -> Int
-  return setup.compact_percent if setup.compact_percent > 0
+# Where a session on the model of `setup` compacts: the limits of the model when it has any, else the server's.
+def compact_limits(setup: Session.Setup) -> Config.ModelLimits
+  limits = Session.limits_of(setup)
+  if limits.compact_at == 0 and limits.compact_percent == 0
+    limits = Config.ModelLimits(compact_at: setup.compact_at, compact_percent: setup.compact_percent)
+  end
 
-  Compaction.PERCENT
+  return limits if limits.compact_percent > 0
+
+  limits.with(compact_percent: Compaction.PERCENT)
 end
 
 def answer_so_far(state: Session.State) -> Session.State

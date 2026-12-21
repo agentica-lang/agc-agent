@@ -2,6 +2,7 @@ import HTTP from "std/http"
 import Protocol from "pkg/protocol/protocol"
 import Exchange from "../src/providers/exchange"
 import Catalog from "../src/providers/catalog"
+import Config from "../src/config/config"
 import Core from "../src/core"
 import Builtins from "../src/session/builtins"
 import Jobs from "../src/tools/jobs"
@@ -676,7 +677,7 @@ end
 
 # Without any model call there is no measured prompt and no measured window: the limit is the real catalog
 # window of the session's model (the fixture's, computed here from the same catalog), and the estimated total
-# is the (empty) estimate, present as a field.
+# is the (empty) estimate, present as a field. A model with a window of its own in the config shows that one.
 def test_the_usage_of_a_session_without_calls_takes_its_limit_from_the_catalog() -> Result[Void]
   with_catalog do |catalog|
     try Test.assert(Catalog.wait(catalog, 10_000), "the catalog did not load")
@@ -694,6 +695,7 @@ def test_the_usage_of_a_session_without_calls_takes_its_limit_from_the_catalog()
       logins: ["openai"],
       catalog: some(catalog),
       compat_password: "secret",
+      model_limits: {"openai/#{listed[0]}": Config.ModelLimits(context_window: 1234)},
     )
 
     H.using(setup) do |h|
@@ -712,7 +714,10 @@ def test_the_usage_of_a_session_without_calls_takes_its_limit_from_the_catalog()
       try Test.eq(int_of(field(usage, "window"), "measured"), 0)
       try Test.eq(int_of(field(usage, "window"), "limit"), expected)
       try Test.eq(items_of(field(usage, "steps")).size, 0)
-      Test.eq(int_of(usage, "estimatedTotal"), 0)
+      try Test.eq(int_of(usage, "estimatedTotal"), 0)
+      own = try H.new_session_in(h, h.work, none, some("openai"), model: some(listed[0]))
+      shown = (try get(h, "/api/experimental/session/#{oc_session(own)}/context/usage")).text
+      Test.eq(int_of(field(field(try JSON.parse(shown), "data"), "window"), "limit"), 1234)
     end
   end
 end
