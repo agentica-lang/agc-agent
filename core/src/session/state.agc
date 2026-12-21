@@ -191,7 +191,8 @@ enum Msg
   Expire(String)
   Commit(String, List[LLM.Message], List[String], List[Agent.Queued])
   Compacted(String, Compaction.Compaction)
-  Window(Int)
+  ## The window of a model (see `model_key`).
+  Window(String, Int)
   ## The turn's id, how it stopped, and the output limit its last call sent.
   Finished(String, Protocol.StopReason, Optional[Int])
   Take(String, Int, Actor.Reply[List[Agent.Queued]])
@@ -239,9 +240,8 @@ end
 
 ## What a compaction that a client asked for needs, taken from the session while no turn runs.
 struct Fold
-  provider: LLM.Provider
-  refresh: Optional[Fn[Result[LLM.Provider]]] = none
-  settings: Compaction.Settings
+  own: Agent.Writer
+  holder: Optional[Agent.Writer] = none
   history: List[LLM.Message]
   span: Optional[Compaction.Compaction]
 end
@@ -366,6 +366,8 @@ struct State
   marks: List[String] = []
   ## The model's window: 0 until it is known, -1 when the provider does not say.
   window: Int = 0
+  ## The setup of the call that gave `context`; none when no call did since the start.
+  measured: Optional[Setup] = none
   ## The ids up to this one are saved or reserved in the file.
   reserved: Int = 0
   ## Loaded from the file: a client that attaches from before this id would miss deltas that were not saved.
@@ -394,6 +396,21 @@ end
 struct Lost
   to: Int
   frames: List[String]
+end
+
+## The model of a setup, by its provider.
+def model_key(setup: Setup) -> String = "#{setup.provider_name}/#{setup.model}"
+
+## `state` on `setup`: another model has a window of its own.
+def with_setup(state: State, setup: Setup) -> State
+  changed = state.with(setup: setup)
+  return changed if model_key(setup) == model_key(state.setup)
+
+  if state.measured.none? and state.context > 0
+    changed = changed.with(measured: some(state.setup))
+  end
+
+  changed.with(window: setup.window)
 end
 
 def busy?(state: State) -> Bool = state.turn.some? or state.compacting or state.shell.some?
@@ -427,11 +444,13 @@ def last_todos(events: List[Store.Logged]) -> List[Protocol.Todo]
   last
 end
 
+## `last_usage` has no context after a compaction: no call measured the new history.
 def last_usage(events: List[Store.Logged]) -> Protocol.Usage
   last = Protocol.Usage(input: 0, output: 0, cache_read: 0, cache_write: 0, context: 0)
   for logged in events
     case logged.event
       Protocol.Event.Usage(usage) -> last = usage
+      Protocol.Event.CompactionFinished(_) -> last = last.with(context: 0)
       _ -> nil
     end
   end

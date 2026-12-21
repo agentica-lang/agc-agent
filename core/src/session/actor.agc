@@ -13,7 +13,6 @@
 ## turn stops, and no turn starts until a write works again.
 
 import Actor from "std/actor"
-import LLM from "pkg/llm/llm"
 import Protocol from "pkg/protocol/protocol"
 import Agent from "../agent/agent"
 import Compaction from "../agent/compaction"
@@ -226,12 +225,7 @@ def compact_now(address: Address[Session.Msg]) -> Result[Bool]
   fold = try called(address) do |reply| Session.Msg.Fold(reply) end
   summary: Result[Optional[Compaction.Compaction]] = ok(none)
   for span in option_list(fold.span)
-    renewal = Agent.with_token(
-      fold.settings.provider.unwrap_or(fold.provider),
-      fold.refresh,
-      ->(p: LLM.Provider) { Compaction.summarize(p, fold.settings, fold.history, span) },
-    )
-
+    renewal = Agent.summarized(fold.own, fold.holder, fold.history, span)
     for provider in option_list(renewal.fresh)
       _ = Actor.cast(address, Session.Msg.Renewed(provider), Session.CALL_MS)
     end
@@ -415,7 +409,11 @@ def handle(state: Session.State, msg: Session.Msg) -> Actor.Step[Session.State]
       Actor.continue(if_current(state, turn_id, ->(s) { Turn.commit(s, history, marks, read) }))
     Session.Msg.Compacted(turn_id, compaction) ->
       Actor.continue(if_current(state, turn_id, ->(s) { Turn.compact(s, compaction, Protocol.COMPACTION_AUTO) }))
-    Session.Msg.Window(window) -> Actor.continue(state.with(window: window))
+    Session.Msg.Window(model, window) ->
+      # A turn that began before a change of model tells the window of its own.
+      return Actor.continue(state) if model != Session.model_key(state.setup)
+
+      Actor.continue(state.with(window: window))
     Session.Msg.Stripped(turn_id) -> Actor.continue(if_current(state, turn_id, ->(s) { Turn.stripped(s) }))
     Session.Msg.Renewed(provider) -> Actor.continue(state.with(setup: state.setup.with(provider: provider)))
     Session.Msg.Finished(turn_id, reason, limit) ->
@@ -586,7 +584,7 @@ def update_setup(
   saved = state
   if changes_setup?(change)
     case Stream.save(state, -> { Store.append_settings(state.setup.file, Session.choice(setup)) })
-      ok(_) -> saved = state.with(setup: setup, broken: none)
+      ok(_) -> saved = Session.with_setup(state, setup).with(broken: none)
       error(e) -> return write_failed(state, reply, e.message)
     end
   end

@@ -283,13 +283,14 @@ def start_turn(
     ctx = ctx.with(tools: [Spill.tool(port)] + ctx.tools)
   end
 
+  model = Session.model_key(setup)
   link = Agent.Link(
     emit: ->(event) { tell(address, Session.Msg.Emit(turn_id, event)) },
     approve: ->(call) { wait_approval(address, turn_id, call, setup.approval_timeout_ms) },
     commit: ->(history, marks, read) { tell(address, Session.Msg.Commit(turn_id, history, marks, read)) },
     take: ->(after) { taken(address, turn_id, after, setup.take_ms) },
     compacted: ->(compaction) { tell(address, Session.Msg.Compacted(turn_id, compaction)) },
-    window: ->(window) { tell(address, Session.Msg.Window(window)) },
+    window: ->(window) { tell(address, Session.Msg.Window(model, window)) },
     stripped: -> { tell(address, Session.Msg.Stripped(turn_id)) },
     renewed: ->(provider) { tell(address, Session.Msg.Renewed(provider)) },
   )
@@ -316,6 +317,7 @@ def start_turn(
     source: "#{setup.provider_name}/#{setup.api}",
     origin: setup.origin,
     compaction: compaction_of(state.setup, state.window),
+    holder: holder(state),
     last_context: state.context,
     code_mode: setup.code_mode,
     max_tokens: setup.max_tokens,
@@ -533,6 +535,24 @@ def compaction_of(setup: Session.Setup, window: Int) -> Compaction.Settings
   end
 
   settings
+end
+
+## The model that held the context when the session is on another one now. A configured compaction model goes first.
+def holder(state: Session.State) -> Optional[Agent.Writer]
+  return none if not state.setup.compact_model.empty?
+
+  for setup in option_list(state.measured)
+    next if Session.model_key(setup) == Session.model_key(state.setup)
+
+    return some(writer(setup, 0))
+  end
+
+  none
+end
+
+def writer(setup: Session.Setup, window: Int) -> Agent.Writer
+  served = routed(setup)
+  Agent.Writer(provider: served.provider, refresh: served.refresh, settings: compaction_of(setup, window))
 end
 
 def artifacts(setup: Session.Setup) -> Optional[Spill.Port]
@@ -779,13 +799,9 @@ def start_fold(state: Session.State, reply: Actor.Reply[Result[Session.Fold]]) -
     return state
   end
 
-  setup = routed(state.setup)
-  settings = compaction_of(state.setup, state.window)
-
   fold = Session.Fold(
-    provider: setup.provider,
-    refresh: setup.refresh,
-    settings: settings,
+    own: writer(state.setup, state.window),
+    holder: holder(state),
     history: state.history,
     span: Compaction.span(state.history),
   )
@@ -824,7 +840,13 @@ def compact(state: Session.State, compaction: Compaction.Compaction, reason: Str
   answer = state.turn.map { |t| t.texts }.unwrap_or([])
   case Stream.save(state, -> { Store.append_compaction(state.setup.file, compaction, answer) })
     ok(_) ->
-      folded = state.with(history: Compaction.apply(state.history, compaction), broken: none, stripped: false)
+      folded = state.with(
+        history: Compaction.apply(state.history, compaction),
+        context: 0,
+        broken: none,
+        stripped: false,
+      )
+
       Logger.info("session #{state.setup.id} compacted messages #{compaction.from} to #{compaction.to} (#{reason})")
       Stream.emit(
         folded,

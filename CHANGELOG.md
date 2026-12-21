@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- A session that moves to a model with a smaller context window is compacted before its first call there, with the summary written by the model it was on. It kept the window of the old model, so the history was compacted only when the provider refused it.
+- A session compacted with `/compact` is not compacted again by its next turn when that turn runs on a model with a smaller window.
 - The OpenCode app sees subagents under their parent even in separate worktrees, and receives their creation and deletion events.
 - The OpenCode app can read the output of a background command and stop it, and sees at once when one starts or ends. It said that the output was not available, and its stop did nothing. The ids of the jobs now name their session: two sessions had the same `job-1`.
 - A session deleted with a background command running and made again at once under the same id no longer takes the end of the old command for the end of its first one, which then could not be stopped. The note of the old command does not wake the new session either.
