@@ -50,7 +50,7 @@ The log says `OpenCode compat http://127.0.0.1:4096 (user opencode)` when it is 
 
 For the app on the same computer as Finn. No HTTPS is needed, because nothing leaves the machine. Get the app from [opencode.ai](https://opencode.ai/download).
 
-1. If the app opens on **Connect to a server**, go on with step 2. Else open **Settings**, then **Servers**, and add a server.
+1. If the app opens on **Connect to a server**, go on with step 2. Else open **Settings**, then **Server** (**Servers** when there are several), and choose **Add server**.
 2. The app asks for a pairing link. Finn has none: choose **Use password**.
 3. Fill in the form:
 
@@ -80,7 +80,9 @@ The simplest way, for your own devices only. Nothing is open to the internet.
    tailscale serve 4096
    ```
 
-4. Leave it running. It prints an address such as `https://MACHINE.TAILNET.ts.net`. In the app, follow the steps of [Desktop](#desktop) with this address as the server address.
+4. Leave it running. It prints an address such as `https://MACHINE.TAILNET.ts.net`.
+5. On the other device, connect Tailscale, and open the OpenCode app or `https://app.opencode.ai` in the browser.
+6. Follow the steps of [Desktop](#desktop) with this address as the server address.
 
 ### With your own domain
 
@@ -110,7 +112,11 @@ On Linux, systemd can start Finn with your user and restart it when it fails.
    cat ~/.config/finn/app.env
    ```
 
-2. Write `~/.config/systemd/user/finn.service`. `PATH` must have the folders of `finn` and `agentica`:
+2. Write `~/.config/systemd/user/finn.service`, with two changes for your machine:
+
+   - `ExecStart`: the path that `command -v finn` prints.
+   - `PATH`: the folder of `agentica` (`command -v agentica`), and those of the tools that the model should find, such as `%h/.cargo/bin`. Its commands get this `PATH`, not the one of your shell.
+
 
    ```ini
    [Unit]
@@ -140,9 +146,11 @@ The service runs while you are logged in. To start it with the computer, run `lo
 | To | Run |
 |---|---|
 | see the log | `journalctl --user -u finn` |
-| restart, after an update of Finn say | `systemctl --user restart finn` |
+| restart, after an update of Finn say | `finn stop`, then `systemctl --user start finn` |
 
-**Restart it with `systemctl` only.** After `finn restart`, or a yes to a client that offers to restart the server, another server takes the place of the service. That one has no password, so the app cannot connect, and its approvals may be off.
+`finn stop` waits for the running turns, up to a minute. `systemctl --user restart finn` cuts them.
+
+**Do not use `finn restart`.** After it, or a yes to a client that offers to restart the server, another server takes the place of the service. That one has no password, so the app cannot connect, and its approvals may be off.
 
 To keep the approvals on for any server, put `"approvals": true` in [the config file](config.md#the-users-config-file).
 
@@ -156,7 +164,7 @@ A key of a provider that you export in your shell is not there for the service. 
 
 Pick a folder in the app's project picker. It lists the folders of the machine that runs Finn, not those of the phone.
 
-Finding a folder by name leaves out hidden folders, and those of dependencies and build output.
+Links are not shown. Finding a folder by name leaves out hidden folders too, and those of dependencies and build output.
 
 ### Change the model
 
@@ -174,7 +182,9 @@ When Finn asks, the app shows the whole command, or the file and the change:
 - **Allow always** allows the same call for the rest of this session. For a command, it allows the pattern that the app shows. No rule is stored.
 - **Deny** does not run it.
 
-You can answer from the app or the terminal: the first answer counts. A change under `.git/` or `.finn/` always asks, so it has no **Allow always**.
+**Answer within 90 seconds.** After that, Finn refuses the call and the turn goes on without it. The app being open does not stop the clock: only a terminal client (`finn` or `finn chat`) open on the session does.
+
+You can answer from the app or the terminal: the first answer counts. An edit of a file under `.git/` or `.finn/` always asks, so it has no **Allow always**.
 
 **Leave "Auto-accept permissions" off**, in the app and in each project. It answers yes to every request for you.
 
@@ -216,8 +226,10 @@ A [deny rule](security.md#rules) of `read_file` hides a path from both.
 | It connects on the computer, not on the phone | Use the `https://` address, and check that the phone is on the VPN. |
 | The app stopped connecting after an update | A server that is not the service runs: `finn stop`, then `systemctl --user start finn`. |
 | The server does not start: a Finn server already runs | Run `finn stop` first. |
-| The server does not start: the port is taken | Another program, perhaps OpenCode's own server, has port 4096. Stop it, or set `FINN_COMPAT_PORT` to another port and use it in the address. |
+| The server does not start: the port is taken | Another program, perhaps OpenCode's own server, has port 4096. Stop it, or set `FINN_COMPAT_PORT` to another port (in `app.env` for the service). Use that port in the address, or in `tailscale serve`. |
 | Answers arrive late or all at once | The proxy holds them back: turn off its buffering for `/api/event`. |
+| A request went away before I answered | It waited 90 seconds, and Finn refused the call. Ask the model to try again. |
+| A command is not found, but it works in my terminal | The service has a `PATH` of its own: add the folder there ([Keep it running](#keep-it-running)). |
 | A model is missing | Log in to its provider with `finn login`. |
 | A session is missing | It may be archived, or its folder was deleted. It comes back with the folder. |
 
