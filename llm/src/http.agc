@@ -179,7 +179,7 @@ end
 def provider[S](name: String, config: Config, wire: Wire[S]) -> Api.Provider
   Api.Provider(
     name: name,
-    stream: ->(request) { start_stream(config, wire, request) },
+    stream: ->(request) { start_stream(tried_as(config, request), wire, request) },
     models: -> { list_models(config, wire) },
   )
 end
@@ -243,6 +243,10 @@ end
 
 struct ModelMeta
   n_ctx: Optional[Int]
+end
+
+def tried_as(config: Config, request: Types.Request) -> Config
+  config.with(options: config.options.with(tries: request.tries.unwrap_or(config.options.tries)))
 end
 
 def start_stream[S](config: Config, wire: Wire[S], request: Types.Request) -> Result[Api.Stream]

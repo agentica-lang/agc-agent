@@ -92,6 +92,7 @@ def emit_counted(state: Session.State, event: Protocol.Event) -> Session.State
       emitted.with(
         output: sum.output,
         context: usage.context,
+        measured: some(Session.Measured(setup: state.turn.map { |t| t.setup }.unwrap_or(none).unwrap_or(state.setup))),
         usage: some(sum.counted),
         cost: sum.cost,
         turn_cost: sum.turn_cost,

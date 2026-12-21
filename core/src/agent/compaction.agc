@@ -65,6 +65,8 @@ struct Settings
   ## Why no summary can be written (the summary model uses an API Finn does not speak); empty when one can.
   refused: String = ""
   artifacts: Optional[Spill.Port] = none
+  ## The tries of the summary's call; none takes the provider's.
+  tries: Optional[Int] = none
 end
 
 def due?(settings: Settings, context: Int) -> Bool
@@ -273,6 +275,7 @@ def request(settings: Settings, messages: List[LLM.Message]) -> LLM.Request
     headers: settings.headers,
     cache_key: settings.cache_key,
     max_tokens: some(SUMMARY_MAX_TOKENS),
+    tries: settings.tries,
   )
 end
 

@@ -71,6 +71,15 @@ struct Renewal[T]
   fresh: Optional[LLM.Provider] = none
 end
 
+## A model that writes the summary of a compaction: `settings.provider`, else `provider`, serves it.
+struct Writer
+  provider: LLM.Provider
+  refresh: Optional[Fn[Result[LLM.Provider]]] = none
+  settings: Compaction.Settings
+  ## How many messages of the history the model was sent, when others came since; it summarizes no more than those.
+  known: Optional[Int] = none
+end
+
 ## A call that waits for an approval. `allow_session` allows the same `tool` on the same `target` again.
 struct Ask
   call_id: String
@@ -114,6 +123,9 @@ struct Turn
   origin: String = ""
   ## `window` 0 asks the provider for it.
   compaction: Compaction.Settings
+  ## The model of the session's last call when it is not the turn's: it writes the summary until the turn's model
+  ## answered, since it is known to take the history.
+  holder: Optional[Writer] = none
   ## The context of the session's last call.
   last_context: Int = 0
   max_rounds: Int = MAX_ROUNDS
@@ -177,6 +189,11 @@ def run(started: Turn) -> Outcome
   marks = turn.marks
   folded = compacted(turn, turn.last_context, Folded(messages: messages, on: true), marks)
   turn = renewed(turn, folded.fresh)
+  if folded.just
+    # Its `known` counts the messages of the history before the fold.
+    turn = turn.with(holder: none)
+  end
+
   folded = folded.with(fresh: none)
   messages = folded.messages
   stripped = turn.stripped and not folded.just
@@ -218,7 +235,7 @@ def run(started: Turn) -> Outcome
     end
 
     case called
-      ok(_) -> nil
+      ok(_) -> turn = turn.with(holder: none)
       error(e) ->
         if refusal?(e) and not refused and not shown.get(SHOWN).unwrap_or(false)
           refused = true
@@ -318,6 +335,29 @@ def with_token[T](
   end
 
   Renewal(result: first)
+end
+
+## The summary of the span by `holder` (of the part that it was sent), else (none, or it failed) by `own`. The fresh
+## token of a holder is not the session's, so it is not given back.
+def summarized(
+  own: Writer,
+  holder: Optional[Writer],
+  history: List[LLM.Message],
+  span: Compaction.Compaction,
+) -> Renewal[Compaction.Compaction]
+  for first in option_list(holder)
+    seen = span.with(to: [span.to, first.known.unwrap_or(span.to)].min.unwrap!)
+    next if seen.to <= seen.from
+
+    case written(first, history, seen).result
+      ok(summary) ->
+        strip = summary.strip_thinking or own.provider.name == Compaction.ANTHROPIC
+        return Renewal(result: ok(summary.with(strip_thinking: strip)))
+      error(e) -> Logger.warning("#{first.settings.model} did not write the summary: #{e.message}")
+    end
+  end
+
+  written(own, history, span)
 end
 
 ## The text of the model's blocks, for the history a client draws.
@@ -438,12 +478,8 @@ end
 
 def fold(turn: Turn, folded: Folded, marks: List[String]) -> Folded
   for span in option_list(Compaction.span(folded.messages))
-    renewal = with_token(
-      turn.compaction.provider.unwrap_or(turn.provider),
-      turn.refresh,
-      ->(p: LLM.Provider) { Compaction.summarize(p, turn.compaction, folded.messages, span) },
-    )
-
+    own = Writer(provider: turn.provider, refresh: turn.refresh, settings: turn.compaction)
+    renewal = summarized(own, turn.holder, folded.messages, span)
     fresh = folded.with(fresh: renewal.fresh)
     case renewal.result
       ok(summary) ->
@@ -466,6 +502,14 @@ def fold(turn: Turn, folded: Folded, marks: List[String]) -> Folded
   end
 
   folded
+end
+
+def written(writer: Writer, history: List[LLM.Message], span: Compaction.Compaction) -> Renewal[Compaction.Compaction]
+  with_token(
+    writer.settings.provider.unwrap_or(writer.provider),
+    writer.refresh,
+    ->(p: LLM.Provider) { Compaction.summarize(p, writer.settings, history, span) },
+  )
 end
 
 # The provider refused the request as too long, which a fold of the history may cure once.
