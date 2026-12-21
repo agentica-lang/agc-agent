@@ -284,6 +284,7 @@ def start_turn(
   end
 
   model = Session.model_key(setup)
+  measured = known_to(state)
   link = Agent.Link(
     emit: ->(event) { tell(address, Session.Msg.Emit(turn_id, event)) },
     approve: ->(call) { wait_approval(address, turn_id, call, setup.approval_timeout_ms) },
@@ -292,7 +293,7 @@ def start_turn(
     compacted: ->(compaction) { tell(address, Session.Msg.Compacted(turn_id, compaction)) },
     window: ->(window) { tell(address, Session.Msg.Window(model, window)) },
     stripped: -> { tell(address, Session.Msg.Stripped(turn_id)) },
-    renewed: ->(provider) { tell(address, Session.Msg.Renewed(provider)) },
+    renewed: ->(provider) { tell(address, Session.Msg.Renewed(setup.provider_name, provider)) },
   )
 
   turn = Agent.Turn(
@@ -317,7 +318,7 @@ def start_turn(
     source: "#{setup.provider_name}/#{setup.api}",
     origin: setup.origin,
     compaction: compaction_of(state.setup, state.window),
-    holder: holder(state),
+    holder: holder(state.with(measured: measured)),
     last_context: state.context,
     code_mode: setup.code_mode,
     max_tokens: setup.max_tokens,
@@ -391,6 +392,7 @@ def start_turn(
     turn: some(running),
     turns: state.turns + 1,
     turn_cost: 0.0,
+    measured: measured,
     wakes: wakes,
     parked: fresh_parked,
     detached_turn: marked,
@@ -541,13 +543,22 @@ end
 def holder(state: Session.State) -> Optional[Agent.Writer]
   return none if not state.setup.compact_model.empty?
 
-  for setup in option_list(state.measured)
-    next if Session.model_key(setup) == Session.model_key(state.setup)
+  for by in option_list(state.measured)
+    next if Session.model_key(by.setup) == Session.model_key(state.setup)
 
-    return some(writer(setup, 0))
+    return some(writer(by.setup, 0).with(known: by.known))
   end
 
   none
+end
+
+# At the start of a turn: what a turn of another model adds to the history is not for the one that measured it.
+def known_to(state: Session.State) -> Optional[Session.Measured]
+  case state.measured
+    some(by) if Session.model_key(by.setup) == Session.model_key(state.setup) -> some(by.with(known: none))
+    some(by) -> some(by.with(known: some(by.known.unwrap_or(state.history.size))))
+    none -> none
+  end
 end
 
 def writer(setup: Session.Setup, window: Int) -> Agent.Writer
@@ -800,6 +811,7 @@ def start_fold(state: Session.State, reply: Actor.Reply[Result[Session.Fold]]) -
   end
 
   fold = Session.Fold(
+    provider_name: state.setup.provider_name,
     own: writer(state.setup, state.window),
     holder: holder(state),
     history: state.history,
@@ -843,6 +855,7 @@ def compact(state: Session.State, compaction: Compaction.Compaction, reason: Str
       folded = state.with(
         history: Compaction.apply(state.history, compaction),
         context: 0,
+        measured: none,
         broken: none,
         stripped: false,
       )

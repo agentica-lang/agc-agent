@@ -227,7 +227,7 @@ def compact_now(address: Address[Session.Msg]) -> Result[Bool]
   for span in option_list(fold.span)
     renewal = Agent.summarized(fold.own, fold.holder, fold.history, span)
     for provider in option_list(renewal.fresh)
-      _ = Actor.cast(address, Session.Msg.Renewed(provider), Session.CALL_MS)
+      _ = Actor.cast(address, Session.Msg.Renewed(fold.provider_name, provider), Session.CALL_MS)
     end
 
     summary = case renewal.result
@@ -415,7 +415,10 @@ def handle(state: Session.State, msg: Session.Msg) -> Actor.Step[Session.State]
 
       Actor.continue(state.with(window: window))
     Session.Msg.Stripped(turn_id) -> Actor.continue(if_current(state, turn_id, ->(s) { Turn.stripped(s) }))
-    Session.Msg.Renewed(provider) -> Actor.continue(state.with(setup: state.setup.with(provider: provider)))
+    Session.Msg.Renewed(name, provider) ->
+      return Actor.continue(state) if name != state.setup.provider_name
+
+      Actor.continue(state.with(setup: state.setup.with(provider: provider)))
     Session.Msg.Finished(turn_id, reason, limit) ->
       Actor.continue(if_current(state, turn_id, ->(s) { Turn.finish(s, reason, limit) }))
     Session.Msg.Update(change, reply) -> Actor.continue(update_setup(state, change, reply))

@@ -76,6 +76,8 @@ struct Writer
   provider: LLM.Provider
   refresh: Optional[Fn[Result[LLM.Provider]]] = none
   settings: Compaction.Settings
+  ## How many messages of the history the model was sent, when others came since; it summarizes no more than those.
+  known: Optional[Int] = none
 end
 
 ## A call that waits for an approval. `allow_session` allows the same `tool` on the same `target` again.
@@ -330,7 +332,7 @@ def with_token[T](
   Renewal(result: first)
 end
 
-## The summary of the span by `holder`, else (none, or it failed) by `own`. The fresh token of a holder is not the
+## The summary of the span (of its part that the holder was sent) by `holder`, else (none, or it failed) by `own`. The fresh token of a holder is not the
 ## session's, so it is not given back.
 def summarized(
   own: Writer,
@@ -339,7 +341,10 @@ def summarized(
   span: Compaction.Compaction,
 ) -> Renewal[Compaction.Compaction]
   for first in option_list(holder)
-    case written(first, history, span).result
+    seen = span.with(to: [span.to, first.known.unwrap_or(span.to)].min.unwrap!)
+    next if seen.to <= seen.from
+
+    case written(first, history, seen).result
       ok(summary) ->
         strip = summary.strip_thinking or own.provider.name == Compaction.ANTHROPIC
         return Renewal(result: ok(summary.with(strip_thinking: strip)))

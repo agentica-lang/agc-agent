@@ -202,7 +202,8 @@ enum Msg
   Fold(Actor.Reply[Result[Fold]])
   Folded(Optional[Compaction.Compaction], Actor.Reply[Result[Void]])
   Stripped(String)
-  Renewed(LLM.Provider)
+  ## A fresh token of the provider of that name.
+  Renewed(String, LLM.Provider)
   Tree(Actor.Reply[Result[Protocol.SessionTree]])
   Exported(Actor.Reply[Result[Protocol.SessionExport]])
   Branch(Int, Actor.Reply[Result[Protocol.Branched]])
@@ -240,10 +241,18 @@ end
 
 ## What a compaction that a client asked for needs, taken from the session while no turn runs.
 struct Fold
+  provider_name: String
   own: Agent.Writer
   holder: Optional[Agent.Writer] = none
   history: List[LLM.Message]
   span: Optional[Compaction.Compaction]
+end
+
+## The setup of a call that measured the context, and how much of the history it was sent, once a turn of another
+## model began.
+struct Measured
+  setup: Setup
+  known: Optional[Int] = none
 end
 
 struct Waiting
@@ -366,8 +375,8 @@ struct State
   marks: List[String] = []
   ## The model's window: 0 until it is known, -1 when the provider does not say.
   window: Int = 0
-  ## The setup of the call that gave `context`; none when no call did since the start.
-  measured: Optional[Setup] = none
+  ## Whose call gave `context`; none when no call did since the start, the last compaction or a move in the tree.
+  measured: Optional[Measured] = none
   ## The ids up to this one are saved or reserved in the file.
   reserved: Int = 0
   ## Loaded from the file: a client that attaches from before this id would miss deltas that were not saved.
@@ -403,14 +412,9 @@ def model_key(setup: Setup) -> String = "#{setup.provider_name}/#{setup.model}"
 
 ## `state` on `setup`: another model has a window of its own.
 def with_setup(state: State, setup: Setup) -> State
-  changed = state.with(setup: setup)
-  return changed if model_key(setup) == model_key(state.setup)
+  return state.with(setup: setup) if model_key(setup) == model_key(state.setup)
 
-  if state.measured.none? and state.context > 0
-    changed = changed.with(measured: some(state.setup))
-  end
-
-  changed.with(window: setup.window)
+  state.with(setup: setup, window: setup.window)
 end
 
 def busy?(state: State) -> Bool = state.turn.some? or state.compacting or state.shell.some?

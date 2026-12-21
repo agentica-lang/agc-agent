@@ -679,6 +679,65 @@ def test_the_new_model_writes_the_summary_when_the_old_one_cannot() -> Result[Vo
   end
 end
 
+# A message that only the new model was sent is not in the summary request to the old one, here by `/compact` after
+# turns that failed on the new model; it stays in the history.
+def test_the_old_model_never_gets_a_message_sent_to_the_new_one() -> Result[Void]
+  refused = "400:bad_request.json"
+  replies = ["text.sse", "text_cached.sse", refused, refused, "summary.sse", "text.sse"]
+  H.using(H.Setup(replies: replies, providers: ["other"])) do |h|
+    id = try H.new_session(h)
+    _ = try said_in_turns(h, id, ["Say hello.", "Again."])
+    try moved(h, id, "other", "m1")
+    try Test.eq((try said_in_turns(h, id, ["A secret.", "Again, please."])).size, 2)
+    try Test.eq((try H.post(h, Protocol.compact_path(id), "")).status, 200)
+    try Test.eq(try said_in_turns(h, id, ["Go on."]), [])
+    asked = (try requests(h, 6)).drop(4)
+    try Test.eq(asked.map { |r| r.path }, ["/v1/chat/completions", "/other/chat/completions"])
+    try Test.eq(asked.map { |r| r.body.include?("A secret.") }, [false, true])
+    Test.assert(asked[0].body.include?("Again."), "the summary leaves out what the old model was sent")
+  end
+end
+
+# A move in the tree gives the history of another branch, which the model of the last call may not have been sent.
+def test_a_move_in_the_tree_forgets_the_model_of_the_last_call() -> Result[Void]
+  replies = ["text.sse", "text_cached.sse", "text.sse", "summary.sse"]
+  H.using(H.Setup(replies: replies, providers: ["other"])) do |h|
+    id = try H.new_session(h)
+    first = try H.session(h, id)
+    _ = try said_in_turns(h, id, ["Say hello.", "Again."])
+    try moved(h, id, "other", "m1")
+    _ = try said_in_turns(h, id, ["Go on."])
+    tree = try Protocol.decode_session_tree((try H.get(h, Protocol.tree_path(id))).text)
+    last = tree.nodes.last
+    try Test.eq(
+      (try H.post(h, Protocol.branch_path(id), Protocol.encode_branch(Protocol.Branch(entry: last.id)))).status,
+      200,
+    )
+
+    try moved(h, id, first.provider, first.model)
+    try Test.eq((try H.post(h, Protocol.compact_path(id), "")).status, 200)
+    Test.eq((try requests(h, 4)).last.path, "/v1/chat/completions")
+  end
+end
+
+# A turn of the old provider that fetches its token after a move to another one does not take the session back.
+def test_a_token_fetched_after_a_move_stays_with_its_provider() -> Result[Void]
+  replies = ["401:unauthorized.json@hold", "text.sse", "openai_chat/text.sse"]
+  H.using(H.Setup(api: "anthropic", fresh_token: "fresh", replies: replies, providers: ["other"])) do |h|
+    id = try H.new_session(h)
+    sub = try H.subscribe(h, id)
+    _ = try H.send(h, id, "Hi.")
+    _ = try H.next_request(h)
+    try moved(h, id, "other", "m1")
+    H.release(h)
+    sub = try H.until(sub, Protocol.EventKind.TurnFinished)
+    H.close(sub)
+    _ = try H.next_request(h)
+    try Test.eq(try said_in_turns(h, id, ["Go on."]), [])
+    Test.eq((try H.next_request(h)).path, "/other/chat/completions")
+  end
+end
+
 # The other way round, the limit of the smaller model no longer counts.
 def test_a_move_to_a_larger_model_does_not_compact() -> Result[Void]
   replies = ["models_small.json", "text.sse", "text_cached.sse", "models_big.json", "text.sse"]
