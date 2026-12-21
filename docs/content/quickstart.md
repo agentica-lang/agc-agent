@@ -49,7 +49,7 @@ Some things to try:
 - `/resume` lists your sessions and switches to one.
 - Esc (`finn`) or Ctrl+C (`finn chat`) stops the running turn ([Stop](cli.md#stop)).
 
-The rest is on [CLI and TUI](cli.md).
+The rest is on [CLI and TUI](cli.md). For a graphical client on this computer or your phone, see [OpenCode app](opencode-app.md).
 
 ## One task, then exit
 

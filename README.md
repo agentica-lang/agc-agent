@@ -32,6 +32,7 @@ rule refuses. Run Finn in a sandbox or a container, or turn the approvals on wit
 |---|---|
 | [Quickstart](docs/content/quickstart.md) | install, a provider, a first session |
 | [CLI and TUI](docs/content/cli.md) | commands, options, slash and shell commands, keys, the server commands |
+| [OpenCode app](docs/content/opencode-app.md) | Finn from the OpenCode app, on the desktop and the phone |
 | [Providers](docs/content/providers.md) | APIs, presets, logins and keys |
 | [Configuration](docs/content/config.md) | environment variables and config files |
 | [Approvals and security](docs/content/security.md) | what asks, the rules, and what they cannot do |

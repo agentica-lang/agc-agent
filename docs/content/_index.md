@@ -13,11 +13,12 @@ bin/finn login        # set up a provider with its key
 bin/finn              # chat on the full screen in this folder
 ```
 
-[Quickstart](quickstart.md) · [Providers](providers.md) · [CLI and TUI](cli.md) · [Approvals and security](security.md)
+[Quickstart](quickstart.md) · [Providers](providers.md) · [CLI and TUI](cli.md) · [OpenCode app](opencode-app.md) · [Approvals and security](security.md)
 
 ## What Finn does
 
 - **One server, several clients.** The agent runs as a server on localhost. The full-screen client (`finn`) and the line-mode client (`finn chat`) talk to it over HTTP and Server-Sent Events. A session goes on when a client closes.
+- **On your phone too.** The [OpenCode app](opencode-app.md), on the desktop or a phone, can use Finn as its server.
 - **Many model providers.** Anthropic, OpenAI, OpenRouter, Fireworks, Groq, DeepSeek, OpenCode Go, a local llama.cpp server, and any OpenAI-compatible API of your config file.
 - **Tools.** Read, write and edit files, search them, and run bash commands. Code mode lets the model call the tools from a Python script in a sandbox.
 - **Sessions you can go back in.** Resume a session, go back to an earlier message, fork or clone it. Long histories fold into a summary.

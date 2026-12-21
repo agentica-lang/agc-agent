@@ -57,7 +57,7 @@ The file is `ID.md` in the folder the client runs in unless you give a path. Wit
 
 ## Archived sessions
 
-An archived session is left out of the lists of `finn`, `finn chat` and the web page, and opens by its id (`--session ID` or `/resume ID`). The [OpenCode app](opencode-app.md#archive-a-session) archives and restores sessions, and so does `PATCH /v1/sessions/ID` with `{"archived": true}` or `false`; Finn's own clients have no command for it. The state is kept with the session and survives a restart; a fork of an archived session is not archived. Archiving or restoring counts as a change of the session, so it moves to the top of a list ordered by the last change, as in OpenCode.
+An archived session is left out of the lists of `finn`, `finn chat` and the web page, and opens by its id (`--session ID` or `/resume ID`). The [OpenCode app](opencode-app.md#rename-archive-and-delete) archives and restores sessions, and so does `PATCH /v1/sessions/ID` with `{"archived": true}` or `false`; Finn's own clients have no command for it. The state is kept with the session and survives a restart; a fork of an archived session is not archived. Archiving or restoring counts as a change of the session, so it moves to the top of a list ordered by the last change, as in OpenCode.
 
 ## Send while a turn runs
 
