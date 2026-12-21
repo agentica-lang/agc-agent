@@ -56,23 +56,112 @@ Ephemeral subagent sessions cannot start background jobs; their session state ex
 - Redirects are not followed: the answer is the `3xx` response, with its `location` header.
 - A call fails with `ok: false`, an `error_code` and the reason, never an empty one: `web_fetch_invalid_url`, `web_fetch_private_address`, `web_fetch_timeout`, `web_fetch_invalid_request` or `web_fetch_failed`.
 - The limits: 10 seconds for the connect and the head (3 times that for the whole call), 16384 bytes of body (`truncated` is true when there was more; a page of HTML is read up to 2 MB, any other type up to 16384 bytes), and 16384 characters of text (`truncated_chars`). The cut part is not kept anywhere.
-- HTML comes as compact text (`processor_used` is `html_compact`): one line for each element that means something, indented by depth, with links keeping their targets (`a "Docs" /docs`), forms their action and method (`form POST /login`), inputs their type and name, tables as rows of pipes, and `pre` its lines; scripts, styles, SVG, comments, hidden elements, classes and other attributes are dropped. The compact text is still the page's own text, untrusted like any page, and an attribute or a `pre` line cannot add a line of its own (line breaks and control characters in them are spaces). Hidden elements are the ones minibot drops (`hidden`, `aria-hidden="true"`, `display:none` and `visibility:hidden` in `style`), no more: text a page hides in another way (off-screen, the same color as the background, a class) is read. The compaction reads the first 512,000 characters of a page and runs for at most 5 seconds in a task of its own; a page that is longer, takes longer, fails or gives no text comes as plain text (`plain`), with the markup in it. Plain text has its whitespace normalized (`plain`), and JSON comes as it is (`none`).
+- **HTML** comes as compact text (`processor_used` is `html_compact`): one line for each element that means something, indented by depth. Links keep their targets (`a "Docs" /docs`), forms their action and method, inputs their type and name, tables become rows of pipes, and `pre` keeps its lines. Scripts, styles, SVG, comments, hidden elements, classes and other attributes are dropped.
+- **Hidden text** is only what has `hidden`, `aria-hidden="true"`, or `display:none` or `visibility:hidden` in `style`. Text hidden in another way (off-screen, by color, by a class) is read. The compact text is untrusted, like any page, but it cannot add a line of its own through an attribute or a `pre`.
+- **A page that is too much** (over 512,000 characters or 5 seconds), fails or gives no text comes as plain text (`plain`), with the markup in it. Plain text has its whitespace normalized, and JSON comes as it is (`none`).
 - A header name must be an HTTP token and a value has no control character; `Host`, `Content-Length`, `Transfer-Encoding` and `Connection` are the client's.
 - With the approvals on it asks, showing the method, the URL, the headers and the body, and a rule matches its URL whatever the method: `allow web_fetch(https://docs.example.com/*)`. An answer for the session covers that call only. The `plan` profile does not show it. See [Approvals and security](security.md#what-asks).
 
 ## Sub-agents
 
-`agent` starts one child session per task: a subagent with its own provider, model and profile that works on its prompt and reports back, in parallel. `agent` names the profile each task runs (the session's own when empty), from the roster in the tool's description; a profile whose provider is not set up is left out. Every subagent runs in the background: `agent` answers at once with their ids, one per line, and each answer wakes the session later as a message of its own, under `NAME (provider/model): reason`, cut at 8000 characters and ended by the child's id (`[subagent ID]`), even one that is ready before the call returns. When the child's turn failed or was cut, the message says why (a usage limit of its provider, say) and that the child is idle, before the last text it wrote. `agent_send` sends a follow-up message to a child and answers with its id at once; the child's next answer wakes the session the same way. Sent while the child's turn runs, the message queues into that turn exactly like a user message landing mid-turn (held in the child's queue, written to its history when the turn reads it): it steers the running turn at its next step boundary without cancelling it, and takes no cap slot. A turn the parent did not start (a job's note started it) is taken over: its answer wakes the session, and the subagent timeout counts for it from the message on. A message sent while the child's turn is ending after its timeout or a stop is refused: send it again once that answer wakes the session. Neither takes a `wait` field: a call that sends one is refused before any child starts. `agent_stop` stops a child's turn (`stopped`, or `idle` when no turn runs).
+The model can start subagents: child sessions that work on a task of their own, in parallel, and report back.
 
-A user profile may name another provider; a project profile stays on the session's provider. A child never shows more tools than its parent and never shows the subagent tools, and the tools are on by default: a profile hides them with `tools_deny: [agent, agent_send, agent_stop, agent_list, agent_delete]`, and `plan` never shows them. They are calls of the model itself, not of code mode: a `run_script` script cannot call them. `FINN_SUBAGENTS_MAX` caps how many subagents of one session run at once (`0` for no cap; a batch that does not fit is refused whole before any child starts, and so is an `agent_send` that would start a turn on an idle child; one that joins a running turn takes no slot), and `FINN_SUBAGENT_TIMEOUT_MS` stops a child's turn past its milliseconds (`0` for no timeout): only the turn that send started (a follow-up queued into a running turn keeps that turn's deadline; the next turn it starts when it lands as the turn ends gets a full timeout of its own), whose wake then says `timed out after N ms` with the part of the answer there is; a stop of the parent's running turn (`/stop`) stops the parent only: its children keep running, and a child's turn ends only by finishing, `agent_stop`, `agent_delete` or its parent going away, or its timeout; a child that runs while the parent is idle is stopped with `agent_stop`, or with `s` in the `/agents` dialog of `finn`. The timeout timer is armed by the watcher as the child's turn starts, so it outlives the parent turn that sent the child and runs on to the child's deadline even after a stop of that turn. A session that had a client attached and then has none for at least `FINN_DISCONNECT_GRACE_MS` (default 30 s; `disconnect_grace_ms` in the config file; 0 disables) has its running subagent turns stopped by the server, even when its own turn already finished: the parent turn itself continues, the children stay open, and starting a subagent or sending to one (running or idle, retained or not) is refused until a client reconnects. A subagent's answer that would start a turn past the grace parks instead, and the next user message takes it: reconnecting alone does not resume it (job notes and extension wakes start their turn as before). Detached work (a message sent with `detach`, as `finn -p --detach` does) is exempt while its turn runs, and so are the subagents its sends reach, also after it ends, until their answer, with the turn that answer starts. The grace counts only from a client leaving: a session no client has attached to since the server loaded it is not subject to it. A child stays open for follow-up after its answer, until `agent_delete` removes it, its parent goes, or a server restart ends it (a retained child stays).
+| Tool | What it does |
+|---|---|
+| `agent` | starts one subagent per task, and answers at once with their ids |
+| `agent_send` | sends a follow-up message to a subagent |
+| `agent_stop` | stops its turn (`stopped`, or `idle` when none runs) |
+| `agent_list` | lists the [retained](#keep-a-subagent) ones |
+| `agent_delete` | deletes one |
 
-A task with `retain: true` keeps its child as a retained subagent, and its wakes end with `[retained as ID]`: the child's conversation stays on disk next to the parent's session file, out of the session list, until `agent_delete` removes it or the parent goes. `agent_list` names each retained child with its id, state (`idle`, `running`, or `interrupted (REASON)` when its last turn did not end as asked), provider/model, profile and folder; `agent_send` resumes one with its prior context, also after a server restart; `agent_delete` stops its turn first and removes its file with its artifacts. Only the session's own children list, resume and delete: a stranger's id, a deleted child and the session's own are refused as not found, and a resume is refused before anything is sent when its folder is gone or when it would escape the parent's confinement or trust; a send while it runs queues into its turn instead. A child keeps the parent's effective profile as its tool ceiling when it starts, so a later change of the parent's profile never widens it, also across a restart; a fork keeps neither the parent nor the ceiling.
+In a task, `agent` names the [profile](#profiles) that it runs, from the list in the tool's description; the session's own when empty. A profile whose provider is not set up is left out.
+
+### The answer of a subagent
+
+Every subagent runs in the background. Its answer wakes the session later as a message of its own: `NAME (provider/model): reason`, the text cut at 8000 characters, and the id (`[subagent ID]`).
+
+When its turn failed or was cut, the message says why (a usage limit of its provider, say) and that the subagent is idle, before the last text it wrote.
+
+A subagent stays open for follow-up after its answer, until `agent_delete` removes it, its parent goes, or the server restarts (a retained one stays).
+
+### Send a follow-up
+
+`agent_send` answers with the id at once, and the next answer wakes the session the same way.
+
+- **To an idle subagent**, it starts a turn.
+- **To one that works**, it queues into the turn, which reads it at its next step. It cancels nothing and takes no slot of the cap.
+- **To a turn that a job's note started**, it takes the turn over: its answer wakes the session, and the timeout counts from the message on.
+- **To a turn that is ending** after its timeout or a stop, it is refused. Send it again once that answer wakes the session.
+
+Neither `agent` nor `agent_send` takes a `wait` field: a call that sends one is refused before anything starts.
+
+### What a subagent may use
+
+- It never shows more tools than its parent, and never the subagent tools.
+- A user profile may name another provider. A project profile stays on the session's provider.
+- The subagent tools are on by default. A profile hides them with `tools_deny: [agent, agent_send, agent_stop, agent_list, agent_delete]`, and `plan` never shows them.
+- They are calls of the model itself: a `run_script` script cannot call them.
+
+### Limits of subagents
+
+| Setting | What |
+|---|---|
+| `FINN_SUBAGENTS_MAX` | how many of one session run at once; `0` for no cap |
+| `FINN_SUBAGENT_TIMEOUT_MS` | how long a turn may run; `0` for no timeout |
+| `FINN_DISCONNECT_GRACE_MS`, or `disconnect_grace_ms` in the config file | how long they run after the last client left (30 s); `0` turns it off |
+
+**The cap.** A batch that does not fit is refused whole, before any starts. So is an `agent_send` that would start a turn.
+
+**The timeout** is for the turn that a send started. A follow-up queued into a running turn keeps the deadline of that turn, and one that starts the next turn gets a new one. The answer then says `timed out after N ms`, with the part that there is.
+
+### What stops a subagent
+
+A `/stop` of the parent's turn does not: its subagents go on, with their timeouts. A turn of a subagent ends when it finishes, by its timeout, by `agent_stop` or `agent_delete`, when its parent goes away, or with `s` in the `/agents` dialog of `finn`.
+
+**When every client leaves** for longer than the grace, the server stops the running subagents of the session, even when its own turn has finished. The parent's turn goes on, and the subagents stay open. Until a client is back:
+
+- starting a subagent or sending to one is refused;
+- an answer that would start a turn waits, and your next message takes it. Connecting alone does not. Notes of jobs and wakes of extensions start their turn as before.
+
+The grace counts only from a client that leaves, so a session that no client has opened since the server loaded it has none. Work sent with `finn -p --detach` is exempt, with the subagents it starts, until their answers and the turns that those start are done.
+
+### Keep a subagent
+
+A task with `retain: true` keeps its subagent: its answers end with `[retained as ID]`. Its conversation stays on disk next to the parent's session file, out of the session list, until `agent_delete` removes it or the parent goes.
+
+- `agent_list` gives the id, the state, the provider and model, the profile and the folder of each. The state is `idle`, `running`, or `interrupted (REASON)` when its last turn did not end as asked.
+- `agent_send` resumes one with its context, also after a restart of the server. It is refused when the folder is gone, or when it would escape the confinement or trust of the parent.
+- `agent_delete` stops its turn, then removes its file with its artifacts.
+
+Only the session's own subagents can be named: any other id is refused as not found. A subagent keeps the tools that its parent's profile allowed when it started, also after a restart, so a later change never gives it more. A fork of it keeps neither the parent nor that limit.
 
 A restart that cuts a retained child's turn ends it as `cancelled` in its file, with no tool call replayed and no new turn started; `agent_list` then marks it `interrupted (cancelled)`, and the resumed turn reaches the model with the conversation so far but without the unfinished call. A retained child in a worktree or folder of its own keeps working there across a restart, and deleting it never merges or removes unmerged work: its worktree or folder is left in place for cleanup by hand (`git worktree remove PATH`, then `git branch -d BRANCH`).
 
-Both clients show a child's tool calls as a labelled `child ID` group, or under the open `agent` call in the rare case that exactly one child's call comes while that call still runs (children are never tied to a call by guesswork, and overlapping call ids of two children stay apart); a child's approval prompt names its child, with the child's cost in the usage line the server sums into the turn and session. A queued, delivered, parked or woken message reads as who answered (`child ID answered`, or `extension answered` for an extension's wake, which is also how a child's answer arrives, its text naming the child's id), never as typed input. A replay from the history shows the same call groups, but a wake's text there still reads as a user message: the file keeps no provenance for it.
+### Subagents on the screen
 
-Each task works in the session's folder unless it names `cwd` (an existing folder; a relative one resolves against the session's folder) or `worktree` (`{}` for a worktree on the session's own commit, or `{"base_ref": "REF"}` for a branch, tag or commit): a fresh `finn/SLUG` branch under `.finn/worktrees` of the session's repository, one per writer, which the answer names (`worktree: PATH (branch NAME)`, or `cwd: PATH` for an explicit folder). A worktree starts only in a repository your [trusted folders](config.md#trusted-folders) cover (by default every folder; with `require_trust`, those of `FINN_TRUSTED_DIRS`): a checkout can run what the repository carries, so an untrusted repository allocates nothing, and a child never gains trust its parent lacks. A rejected folder or ref starts nothing and leaves nothing behind; a confined session keeps a confined child and never moves under a trusted one. A worktree isolates the Git changes, not the operating system access (see [What rules cannot do](security.md#what-rules-cannot-do)). Nothing merges or deletes a worktree's unmerged work: not a stop, a failure, a restart or a delete of the child. Removing one is explicit and by hand once its work is merged or gone: `git worktree remove PATH`, then `git branch -d BRANCH`.
+Both clients show the tool calls of a subagent as a group with the label `child ID`. When exactly one subagent calls while the `agent` call still runs, they show under that call. An approval prompt names the subagent that asks, and its cost is in the usage line of the turn and the session.
+
+A message that a subagent or an extension sent reads as who answered (`child ID answered`, `extension answered`), never as text you typed. An answer to `agent` may come as an extension's, with the id in its text. After a reload, the calls show in the same groups, but such a message reads as yours, since the file does not say who sent it.
+
+### Where a subagent works
+
+Each task works in the session's folder, unless it names one of these:
+
+- `cwd`: an existing folder; a relative one is from the session's folder.
+- `worktree`: a new Git worktree, on a branch `finn/SLUG` under `.finn/worktrees` of the repository. `{}` starts from the session's commit, and `{"base_ref": "REF"}` from a branch, tag or commit. Each task gets its own.
+
+The answer names the place: `worktree: PATH (branch NAME)`, or `cwd: PATH`. A folder or ref that is refused starts nothing and leaves nothing behind.
+
+**Trust.** A checkout can run what the repository carries. So a worktree starts only in a repository that your [trusted folders](config.md#trusted-folders) cover: every folder by default, and those of `FINN_TRUSTED_DIRS` with `require_trust`. A subagent never gains trust that its parent lacks, and that of a confined session is confined too. A worktree isolates the Git changes, not what the commands can reach ([What rules cannot do](security.md#what-rules-cannot-do)).
+
+**Cleaning up.** Finn never merges or deletes the work of a worktree, not even when the subagent is stopped or deleted. Once it is merged or not needed, remove it by hand:
+
+```sh
+git worktree remove PATH
+git branch -d BRANCH
+```
+
+### Save the whole answer
 
 A task or follow-up with `deliverable: true` saves the child's whole answer as a Markdown deliverable in the session: the result carries a `[deliverable: ID]` reference with a bounded preview, and `read_tool_output` reads the whole answer back by that ID, also after the child is gone. The reference comes in the answer's wake, stays after the child's deletion and a server restart, and reads only in its own session. It shares the session's artifact limits (at most 1 MiB and 256 artifacts); a partial answer saves under its timeout head, and a write failure answers with a failure note and no reference.
 
@@ -108,7 +197,19 @@ A profile only hides tools from the model: a call to a hidden one is refused, an
 
 The file tools reach any path the server can: `read_file`, `write_file`, `edit_file`, `apply_patch`, `glob` and `grep` take a path in any folder, as `bash` does. A relative path starts at the session folder. The [deny and ask rules](security.md#rules) apply to every path. With the approvals on, a path outside the session folder asks, as it does for `bash` ([why and how to allow it](security.md#what-asks)), and the accept-edits mode runs only the writes inside the folder.
 
-To keep the file tools in the session folder, set `confine_files` to `true` in your [config file](config.md), or `FINN_CONFINE_FILES=1` for the server, or type `/confine on` in a session (`/confine off` undoes it, `/confine` shows it; it lasts until the server restarts). Then a path whose real path is outside the folder is refused, also through a `..` or a link, and `read_file` also reads the files of a skill the session can load. `glob` and `grep` never follow a link either way. A `glob` or `grep` that starts outside the folder (it may be `/`) stops after 5 seconds, 10000 files or 32 levels with a note, skips `/proc`, `/sys` and `/dev`, and leaves out the files a deny rule of `read_file` hides.
+To keep the file tools in the session folder, use one of these:
+
+- `"confine_files": true` in your [config file](config.md);
+- `FINN_CONFINE_FILES=1` for the server;
+- `/confine on` in a session, until the server restarts (`/confine off` undoes it, `/confine` shows it).
+
+Then a path whose real path is outside the folder is refused, also through a `..` or a link. `read_file` still reads the files of a skill that the session can load.
+
+`glob` and `grep` never follow a link, confined or not. One that starts outside the folder (it may be `/`):
+
+- stops after 5 seconds, 10000 files or 32 levels, with a note;
+- skips `/proc`, `/sys` and `/dev`;
+- leaves out the files that a deny rule of `read_file` hides.
 
 An `apply_patch` call is checked whole before any file changes. When a step fails, every file goes back as it was.
 
@@ -130,6 +231,13 @@ To keep the model in, run Finn in a container or a sandbox ([Approvals and secur
 
 Code mode is on by default: the `run_script` tool, where the model writes a short Python script that calls the tools as plain functions (`read_file(path="a.txt")`). The script runs in [Monty](https://github.com/pydantic/monty), pydantic's Python sandbox. Each call from the script goes through the same checks and approvals as a direct call; a denied call raises `PermissionError`. Only what the script prints and its last value go back to the model.
 
-The Monty worker is `FINN_MONTY` (a Monty 1.6.0 binary you trust: its hash is not checked), else the pinned Monty 1.6.0, fetched from PyPI at the first script (never at start) into `~/.cache/finn` with its sha256 checked. Where no Monty is pinned for the machine and `FINN_MONTY` is not set, `run_script` is not offered. The worker runs once (`--version`) before it is kept: one that cannot run here (a musl system, say) is not installed. A failed fetch is not tried again for 10 minutes. The cached worker is used only while `~/.cache/finn` and its `monty-1.6.0` folder are yours, no one else can write them, and the worker is a file, not a link. The worker runs with an empty environment, so it never sees your API keys.
+The scripts run in Monty 1.6.0. Finn fetches it from PyPI at the first script, never at start, into `~/.cache/finn`, and checks its sha256. `FINN_MONTY` names a Monty 1.6.0 binary of your own instead; you must trust it, since its hash is not checked.
+
+`run_script` is not offered when no Monty is pinned for the machine and `FINN_MONTY` is not set.
+
+- The worker runs with an empty environment, so it never sees your API keys.
+- It is tried once (`--version`) before it is kept. One that cannot run here (on a musl system, say) is not installed.
+- A failed fetch is not tried again for 10 minutes.
+- The cached worker is used only while `~/.cache/finn` and its `monty-1.6.0` folder are yours, no one else can write them, and the worker is a file, not a link.
 
 `finn --no-codemode` (also `finn chat`, `finn serve` and `finn server start` or `restart`) or `FINN_CODE_MODE=0` turns code mode off. It is set when the server starts: when the running server's code mode is not the one you ask for, the client says so in one line, and `finn server restart` (with `--no-codemode` to turn it off) applies it.

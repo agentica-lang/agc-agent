@@ -63,11 +63,28 @@ For a program that drives Finn, `--json` turns stdout into JSON lines, and every
 
 `answer` is the text after the turn's last tool call. `stop_reason` is `end_turn`, `cancelled`, `max_tokens`, `max_rounds`, `loop_guard`, `refusal`, `error` or another reason the provider gave, and `null` when the turn did not end while the client watched it. `usage` sums the turn's own calls: `context` is the last call's, and `cost` is the turn's in USD (`null` without prices). `error` is the last `{"kind","message"}` the turn or the send failed with, and `exit` is the exit status.
 
-`--detach` sends the task and exits as soon as the server takes it, without following the turn. With `--session ID` on a session whose turn runs, the message is queued into that turn, which reads it after its running tool call: this is how another program steers a session that a `finn -p` follows. Otherwise it starts a turn that runs on in the server with no client; with the approvals on, its calls that ask are denied once no client watches the session. Stderr says `[queued into turn T as M]` or `[turn T started]`, and with `--json` the line after the session line is `{"type":"accepted","session":"ID","turn_id":"T","message_id":"M"}` (`message_id` is `null` for a new turn), and no result line follows. With the approvals on, a message queued this way ends `--yolo` of the `finn -p` that follows the turn, for the rest of that turn: its later calls that ask are denied. `--detach` does not take `--yolo`. Its exit 0 means the server took the task; with `--session` the session line names the id as given, and a send that fails (no such session, a full queue) ends with the result line and exit 1.
+`--detach` sends the task and exits as soon as the server takes it, without following the turn:
+
+- **A new turn.** It runs on in the server with no client. Stderr says `[turn T started]`.
+- **A turn that runs already.** With `--session ID`, the message is queued into that turn, which reads it after its running tool call. So another program can steer a session that a `finn -p` follows. Stderr says `[queued into turn T as M]`.
+
+With `--json`, this line comes after the session line, and no result line follows (`message_id` is `null` for a new turn):
+
+```json
+{"type":"accepted","session":"ID","turn_id":"T","message_id":"M"}
+```
+
+Exit 0 means that the server took the task. A send that fails (no such session, a full queue) ends with the result line and exit 1. With `--session`, the session line names the id as given.
+
+With the approvals on, a call that asks is denied once no client watches the session. A queued message also ends the `--yolo` of the `finn -p` that follows the turn, until that turn ends. `--detach` does not take `--yolo`.
 
 ### The server
 
-`finn server stop` waits for the running turns to end (`FINN_DRAIN_MS`, a minute by default), and `--now` cancels them. A server that does not take the request (one of another version, or one that does not answer) is stopped by the pid of its `server.json`, which stops its running turns, and with `--now` it is forced; when it is still there after 30 s, the error names `finn server stop --now`. The pid is used only when that process proves to be the folder's server: a server holds the folder's lock, and the process is Agentica, started before `server.json` was written, with that state folder. The sessions are kept. `finn server logs` prints the end of the server's log, and `-f` follows it.
+`finn server stop` waits for the running turns to end (`FINN_DRAIN_MS`, a minute by default), and `--now` cancels them. The sessions are kept.
+
+A server that does not take the request (one of another version, or one that does not answer) is stopped by the pid of its `server.json`, which stops its running turns. When it is still there after 30 s, the error names `finn server stop --now`, which forces it. The pid is used only when that process proves to be the server of the folder: it is Agentica, it started before `server.json` was written, and it holds the lock of that state folder.
+
+`finn server logs` prints the end of the server's log, and `-f` follows it.
 
 ### Versions
 
@@ -75,7 +92,14 @@ The version of Finn is the UTC time of the commit it runs, `YYYYMMDDhhmmss`, and
 
 A server keeps running the code it started with, so after a `git pull` it can be older than the client. The client then says which side is older. A server of the same protocol still serves it, with one line such as `the server runs an older Finn (20261101093000) than this client (20261118123456)`, and `finn server restart` starts the new one; a server of another protocol is not used, and the client says the same. `finn server status` shows the comparison next to the server's version.
 
-A client that is not allowed to use a server of another version asks, when stdin and stdout are a terminal (`finn` and `finn chat` without `-p`): `Restart it and go on? It keeps the sessions. [Y/n]`. Yes does what `finn server restart` does and goes on; no prints why the server is not used and exits 1. When the server has running turns (it says how many), the question names them (`It waits for 2 running turns to end`) and the default is no (`[y/N]`). Without a terminal (a script, `finn -p`, a pipe) nothing is asked and the line is printed. `--restart` (or `FINN_RESTART=1`) answers yes without a question, for scripts, and also with `finn -p`; the restart waits for the running turns to end, as `finn server restart` does.
+A client that may not use a server of another version asks: `Restart it and go on? It keeps the sessions. [Y/n]`.
+
+- **Yes** does what `finn server restart` does, and goes on.
+- **No** prints why the server is not used, and exits 1.
+
+When the server has running turns, the question says so (`It waits for 2 running turns to end`) and the default is no.
+
+It asks only in a terminal, in `finn` and `finn chat` without `-p`. A script, a pipe or `finn -p` prints the line and asks nothing. There, `--restart` (or `FINN_RESTART=1`) answers yes: the restart waits for the running turns to end.
 
 ## Slash commands
 
@@ -141,7 +165,16 @@ The command runs as the `bash` tool would, with a timeout of 10 minutes. It neve
 
 ## The MCP panel
 
-`/mcp` in `finn` opens the [MCP servers](mcp.md) in a centered dialog over the session. The session remains visible around the dialog where space permits, but the dialog keeps keyboard focus until it closes. Up and Down or `j` and `k` move the cursor, `r` reconnects the selected server, `t` or Enter lists its tools by name (one row each, with a cursor; the title says how many; Enter on a tool shows its description), and `l` shows the end of its log. `?` opens a popup with the keys of the panel; the popup holds every key until Esc or `q` closes it. Esc or Backspace returns from a description to the tools, and from tools or logs to the list; Esc on the list closes the dialog. The list scrolls to keep the cursor in view, and the mouse wheel or page keys scroll the dialog.
+`/mcp` in `finn` opens the [MCP servers](mcp.md) in a dialog over the session. The dialog has the keyboard until it closes.
+
+| Key | What it does |
+|---|---|
+| Up, Down, `j`, `k` | move the cursor; the mouse wheel and the page keys scroll |
+| `r` | connect the selected server again |
+| `t`, Enter | list its tools by name; Enter on a tool shows its description |
+| `l` | show the end of its log |
+| `?` | show the keys of the panel, until Esc or `q` |
+| Esc, Backspace | go back one level; Esc on the list closes the dialog |
 
 ## The jobs panel
 
@@ -151,18 +184,29 @@ With the panel focused and the prompt empty, use Up and Down or `j` and `k` to s
 
 ## The subagents panel
 
-`/agents` (or `F4`) in `finn` opens the session's [subagents](tools.md#sub-agents) in a centered dialog over the session, showing each child's id, state, provider/model, profile, place (worktree branch or working directory) and retention (`(retained)` or `(ephemeral)`). Up and Down or `j` and `k` move the cursor, Enter opens a read-only transcript of the selected child (`Up`/`Down`/`PgUp`/`PgDn`/`j`/`k` scroll, Esc or Backspace returns to the roster), and `s` stops a running child after confirmation (`y` or Enter confirms, `n` or Esc cancels). Esc on the roster closes the dialog. Running subagents get their own line above the prompt, below any running jobs, with each child's ID, profile and model (`◉ 1 subagent · s2 coder (claude)`). Both lines shorten long previews and show `+N more` for additional items when space allows. Child tool calls stay out of the main transcript (child approval prompts still appear on the parent's screen).
+`/agents` (or `F4`) in `finn` opens the session's [subagents](tools.md#sub-agents) in a dialog over the session. Each row shows the id, the state, the provider and model, the profile, the place (the branch of its worktree or its folder), and `(retained)` or `(ephemeral)`.
+
+| Key | What it does |
+|---|---|
+| Up, Down, `j`, `k` | move the cursor |
+| Enter | read the transcript of the subagent; the same keys, PgUp and PgDn scroll it |
+| `s` | stop a running subagent; `y` or Enter confirms, `n` or Esc cancels |
+| Esc | go back from the transcript (Backspace too), or close the dialog |
+
+Running subagents have a line of their own above the prompt, below the running jobs: `◉ 1 subagent · s2 coder (claude)`. Both lines shorten long previews, and show `+N more` when not all fit.
+
+The tool calls of a subagent stay out of the main transcript. Its approval prompts still appear on the parent's screen.
 
 ## Keys of the full screen
 
-`/shortcuts` in `finn` lists the keys in effect. The keys below are the defaults. The `keys` map of [the config file](config.md#the-users-config-file) moves the keys of these actions: `cycle_profile` (Shift+Tab), `thinking_level` (F2), `agents` (F4), `show_thinking` (Ctrl+T), `show_tools` (Ctrl+O), `logs` (Ctrl+P), `side_focus` (F6), `edit_prompt` (Ctrl+G), `page_up` (PgUp) and `page_down` (PgDn), for example `{"keys": {"thinking_level": "f3", "logs": "f9"}}`. A key is `ctrl+x`, `alt+x` (a letter), `shift+tab`, `f1` to `f12`, `pgup` or `pgdn`; case is ignored and a name has no spaces inside. The old key of an action that moved stops working. Esc is fixed. A terminal sends Ctrl+I, Ctrl+M and Ctrl+H as Tab, Enter and Backspace, and cannot report `ctrl+[` or `ctrl+shift+x`, so those are refused. Line editing, Enter, Esc, Ctrl+C, Ctrl+D, Ctrl+J, Ctrl+V, Ctrl+Y, Ctrl+N, Ctrl+A, Ctrl+E, Ctrl+W, Ctrl+U, Ctrl+K, Alt+B and Alt+F are fixed, and a key they use is refused. An unknown action, a name that is no key, a refused key, or a key given to two actions is a warning (at the start of `finn` and in the report of `/reload`) and the default stays for that action; two actions may swap their keys. `/reload` applies a change; the hints and `/shortcuts` show the keys in effect.
+`/shortcuts` in `finn` lists the keys in effect. The keys below are the defaults, and [you can move some of them](#move-a-key).
 
 | Key | What it does |
 |---|---|
 | Enter | send; during a turn, the turn reads it before its next model call ([Sessions](sessions.md#send-while-a-turn-runs)) |
 | Alt+Enter | send after the running turn ends (a follow-up) |
 | Ctrl+J | a new line |
-| Ctrl+V | attach the image of the clipboard: the prompt gets a token `[Image 1]` (then `[Image 2]`, numbered among the images only) that stands for it. The text goes to the model with its tokens, so you can write "compare [Image 1] and [Image 2]", and the images follow it in the order of their tokens; deleting a token removes its image. A `/` or `!` command with a token is refused with a note. It reads the clipboard with `wl-paste` (`$WAYLAND_DISPLAY`) or `xclip` (`$DISPLAY`), not over SSH, where those would read the other machine; with no PNG image there, no such program, or SSH, a note says to name the file with `@path` and the prompt stays as it is. macOS and WSL have no one command for it, so use `@path` there. The terminal's own paste of text (Ctrl+Shift+V, Cmd+V) is not changed. The model must take images ([Sessions](sessions.md#images)); when the server refuses the message, the prompt, the tokens and the images come back as they were with the reason, so you can change the model or delete the token. Alt+Enter does not take images |
+| Ctrl+V | attach the image of the clipboard as `[Image 1]` ([Paste an image](#paste-an-image)) |
 | Ctrl+G | edit the prompt in `$VISUAL`, else `$EDITOR` (it may hold arguments, as `code -w`); what the editor saves becomes the prompt, with a large paste as its text. The text goes through a file only you can read in the state folder, removed afterwards. In the editor, Ctrl+C is a key for it and never quits `finn` |
 | Esc | with the [side panel](#the-side-panel) open, close it, whatever has the focus (a selection shown is cleared first); then stop the running turn |
 | Ctrl+C; Ctrl+D on an empty prompt while nothing runs and no approval waits | quit |
@@ -170,8 +214,8 @@ With the panel focused and the prompt empty, use Up and Down or `j` and `k` to s
 | F2 | the next thinking level (`/thinking` sets one by name) |
 | Ctrl+T | show or hide the thinking |
 | Ctrl+O | show or hide the tool output |
-| `@` | complete a file path of the session folder; an image file named so (`@shot.png`; png, jpg, jpeg, gif or webp, up to 3.75 MB) is also sent with the message as an image, after the images of the tokens, in `finn` and in the line-mode client (also a task of `finn chat -p`, piped or not). The client itself reads the file, from the session's folder or by its absolute path, so the file must be on the machine of the client; punctuation around the name (`(@shot.png)`, `@shot.png?`) is not part of it. A path that is not there or cannot be read stays text, as do the files past 12 MB in one message and any other file, which the model reads with its tools. When the server refuses the images (the model takes none, a file is not a real image, they are too large or too many) and every image of the message came from an `@` file, the message is sent again as text alone, with a note that says why, so the model's tools read the file; the paths come from the server, which walks the folder or runs the command of your config ([The files command](config.md#the-files-command)) |
-| `/` | complete a command; Esc then Enter sends the text as typed. After `/model `, `/resume `, `/tree `, `/fork ` or `/thinking ` the list holds the models, sessions, messages or levels the server gives, starting on the session's model or level: Tab puts the highlighted one in. On `/model `, `/resume `, `/tree `, `/fork ` and `/profile ` Enter runs the command with the highlighted row (the first one, or the one you moved to; for `/profile` the current one) in one step, with no picker; an argument you typed whole, such as `/model p/gpt-5`, is run as typed unless you moved; Tab only completes. On `/thinking ` Enter runs the row you moved to. After `/mcp reconnect ` the list holds the MCP servers, the failed ones first. Right after Enter completes a command name (`/prof` to `/profile `), the list is still being read from the server: Enter, Up and Down typed before it shows are dropped, so a quick second Enter never runs the bare command; press Enter again once the list shows (Esc ends the wait, and Enter then sends the bare command). With no row, the line is sent as typed, and the command alone opens its picker |
+| `@` | complete a file path of the session folder; an image file is also sent as an image ([Name a file with @](#name-a-file-with-)) |
+| `/` | complete a command and its argument ([Complete a command](#complete-a-command)); Esc then Enter sends the text as typed |
 | Up, Down | move between the rows of the prompt, keeping the column; Up on an empty prompt shows the earlier messages you sent, and while one is shown, Up from its first row and Down from its last row go through them |
 | Ctrl+A, Ctrl+E | the start or the end of the line |
 | Ctrl+Left, Ctrl+Right, Alt+Left, Alt+Right, Alt+B, Alt+F | the word before or after; a word move stops at the end of a line |
@@ -189,6 +233,65 @@ While the answer streams, the transcript follows it only when its end is on the 
 
 The mouse answers the keys of a panel, opens a tool call or the thinking, and moves the cursor in the prompt. The cursor of the prompt is the terminal's own (it blinks when the terminal is set to), hidden while a picker, a dialog or the approval panel takes the keyboard.
 
+### Paste an image
+
+Ctrl+V puts a token `[Image 1]` in the prompt, then `[Image 2]` and so on. The text goes to the model with its tokens, so you can write "compare [Image 1] and [Image 2]", and the images follow in that order. Delete a token to remove its image.
+
+- The model must take images ([Sessions](sessions.md#images)). When the server refuses the message, the prompt and the images come back with the reason, so you can change the model or delete the token.
+- It reads the clipboard with `wl-paste` (`$WAYLAND_DISPLAY`) or `xclip` (`$DISPLAY`). Over SSH it does not, since those would read the other machine.
+- With no PNG image or no such program, on macOS and in WSL, name the file with `@path` instead.
+- Alt+Enter, and a `/` or `!` command, do not take images.
+
+The terminal's own paste of text (Ctrl+Shift+V, Cmd+V) is not changed.
+
+### Name a file with @
+
+Type `@` and part of a name to complete a path of the session folder. The paths come from the server, which walks the folder or runs [your files command](config.md#the-files-command).
+
+An image named so (`@shot.png`; png, jpg, jpeg, gif or webp, up to 3.75 MB) is also sent as an image, after those of the tokens. This works in `finn`, in `finn chat` and in a task of `finn chat -p`.
+
+- The client reads the file, so it must be on the client's machine. The path is relative to the session's folder, or absolute.
+- Punctuation around the name (`(@shot.png)`, `@shot.png?`) is not part of it.
+- Any other file stays text, which the model reads with its tools. So does a path that cannot be read, and the images past 12 MB in one message.
+
+When the server refuses the images and all of them came from `@`, the message is sent again as text alone, with a note that says why. The model's tools can then read the files.
+
+### Complete a command
+
+After `/model `, `/resume `, `/tree `, `/fork ` or `/thinking `, the list holds the models, sessions, messages or levels that the server gives. After `/mcp reconnect ` it holds the MCP servers, the failed ones first.
+
+- **Tab** puts the highlighted row in the prompt, and runs nothing.
+- **Enter** runs the command with the highlighted row, on `/model `, `/resume `, `/tree `, `/fork ` and `/profile `. On `/thinking ` it does so only when you moved to a row.
+- An argument that you typed whole, such as `/model p/gpt-5`, runs as typed unless you moved.
+- With no row, the line is sent as typed, and the command alone opens its picker.
+
+Right after Enter completes a name (`/prof` to `/profile `), the list is still being read. Enter, Up and Down are dropped until it shows, so a quick second Enter never runs the bare command. Esc ends the wait.
+
+### Move a key
+
+The `keys` map of [the config file](config.md#the-users-config-file) moves the keys of these actions:
+
+| Action | Default | Action | Default |
+|---|---|---|---|
+| `cycle_profile` | Shift+Tab | `logs` | Ctrl+P |
+| `thinking_level` | F2 | `side_focus` | F6 |
+| `agents` | F4 | `edit_prompt` | Ctrl+G |
+| `show_thinking` | Ctrl+T | `page_up` | PgUp |
+| `show_tools` | Ctrl+O | `page_down` | PgDn |
+
+```json
+{"keys": {"thinking_level": "f3", "logs": "f9"}}
+```
+
+A key is `ctrl+x`, `alt+x` (a letter), `shift+tab`, `f1` to `f12`, `pgup` or `pgdn`. Case is ignored, and a name has no spaces inside. `/reload` applies a change, and the old key stops working. Two actions may swap their keys.
+
+Some keys cannot be used:
+
+- Esc, Enter and those of line editing are fixed: Ctrl+A, C, D, E, J, K, N, U, V, W and Y, Alt+B and Alt+F.
+- A terminal sends Ctrl+I, Ctrl+M and Ctrl+H as Tab, Enter and Backspace, and cannot report `ctrl+[` or `ctrl+shift+x`.
+
+A wrong name, a refused key or a key given to two actions is a warning, at the start of `finn` and in the report of `/reload`. That action keeps its default.
+
 ## The side panel
 
 Local output that is not part of the conversation opens in a panel on the right, so that the transcript holds only what the model sees: `/logs` (the server log, which the panel follows as the server writes), `/help`, `/shortcuts`, the report of `/reload` and the list of `/profile`. Short confirmations (`mouse on`, `copied 12 characters (xclip)`, `sent 12 characters to the terminal (OSC 52)`, `model X from the next turn`) stay in the transcript as notes, and so do the warnings of a profile and the end of a compaction.
@@ -197,7 +300,18 @@ Local output that is not part of the conversation opens in a panel on the right,
 
 On a screen of 100 columns or more, the panel sits beside the transcript, prompt and footer, which take the columns it leaves (40% of the screen, 40 to 80 columns). On a narrower one it takes the place of the transcript, and the prompt and the footer stay.
 
-The panel has its own scroll and its own focus. It has the focus when it opens, and on a narrow screen always. PgUp and PgDn scroll the side that has the focus, the mouse wheel the side it is over, and a click in a side, or F6, gives it the focus. Esc closes the panel whatever has the focus (with a selection shown, the first Esc clears it); the next Esc does what it did, such as stop a running turn. The panel's title row names F6 and Esc, the footer says `^P logs` while the panel is closed, and `/help` ends with the keys. Ctrl+P closes the panel, or opens it on the server log. A drag that begins in the transcript goes on over the panel and copies as usual, but the text of the panel itself cannot be selected yet (use Shift+drag, the terminal's own selection, or `finn server logs`). Opening another output replaces the one shown, and `/new` or `/resume` closes it.
+The panel has its own scroll and its own focus. It has the focus when it opens, and always on a narrow screen.
+
+| To | Do |
+|---|---|
+| move the focus | F6, or click in a side |
+| scroll | PgUp and PgDn for the side with the focus, the mouse wheel for the side it is over |
+| close it | Esc, whatever has the focus (with a selection shown, the first Esc clears it), or Ctrl+P |
+| open it on the server log | Ctrl+P while it is closed |
+
+Once the panel is closed, Esc does what it did, such as stop a running turn. Opening another output replaces the one shown, and `/new` or `/resume` closes the panel.
+
+The text of the panel cannot be selected yet: use Shift+drag, the terminal's own selection, or `finn server logs`. A drag that begins in the transcript goes on over the panel and copies as usual.
 
 The server log is read again every second while the panel follows its end. Scroll up and the panel stops where it is (its title says `paused`); PgDn to the end follows again. `/logs N` sets how many of the last lines it holds.
 
@@ -215,7 +329,16 @@ User messages draw one column further in than the rest, like a bubble; the extra
 
 The note says what happened: `copied 12 characters (xclip)` when a program took the text, and `sent 12 characters to the terminal (OSC 52)` for the sequence, since nothing can confirm that the terminal used it. A program that fails (not installed after all, no display, a nonzero exit) is named in the note with the first line it wrote, and the text goes to the terminal as OSC 52. A program that runs more than 3 seconds is killed and counts as failed. The text is not read from the clipboard back, so `copied` means that the program ended well.
 
-With tmux, `-w` sends the text on only "if possible": the outer terminal must have the `clipboard` feature in tmux (`terminal-features`, or the `Ms` capability of its terminfo entry). `finn` asks `tmux display -p '#{client_termfeatures}'`, and when the list has no `clipboard` the note says `copied 12 characters to the tmux buffer; this terminal may not get it (no clipboard feature in tmux)`; add the feature with `set -as terminal-features ',xterm*:clipboard'` in `tmux.conf` (and `set -g set-clipboard on` or `external`, which is what tmux needs to pass an application's own OSC 52 on). tmux inside tmux keeps the text in a tmux buffer that the terminal never sees, and `finn` cannot tell: the note still says `(tmux)`. Paste with the tmux key (`prefix ]`) to check, or force `osc52` below.
+With tmux, the text reaches your terminal only when tmux knows that it has a clipboard. When it does not, the note says `copied 12 characters to the tmux buffer; this terminal may not get it (no clipboard feature in tmux)`. Add this to `tmux.conf`:
+
+```
+set -as terminal-features ',xterm*:clipboard'
+set -g set-clipboard on
+```
+
+`external` works for `set-clipboard` too. `finn` asks `tmux display -p '#{client_termfeatures}'`; the `Ms` capability of the terminfo entry gives the feature as well.
+
+tmux inside tmux keeps the text in a buffer that the terminal never sees, and `finn` cannot tell: the note still says `(tmux)`. Paste with the tmux key (`prefix ]`) to check, or force `osc52` below.
 
 Native Windows is not covered: `finn` does not run there, and `clip.exe` is used only from WSL.
 
@@ -240,8 +363,18 @@ On a short screen the first row goes first, so an approval keeps its rows.
 
 The counts read `↑4.8k ↓40 R3.6k 75% cached $0.013 15.0%/32k`. All but `$` are about the last model call: `↑` its whole prompt (the cached part too), `↓` its output, `R` the prompt read from the cache and the part of the prompt it was, and the prompt as a part of the model's window (its size in tokens while the window is not known). `$` is the session's cost, when the [catalog](providers.md) has prices.
 
-After the counts, `42 tok/s` is how fast the model wrote its last reply: when the provider reports its reasoning tokens apart and the answer lasted at least a second, the answer tokens of the call over the time from its first answer piece (text or a tool call) to its end, reasoning excluded; otherwise all its output tokens, reasoning included, over the time from its first output to its end. The exact rate is shown only when the interval it measures is at least one second, to avoid misleading figures from very short calls. While a reply streams, `~42 tok/s` is an estimate from the text of its last second streamed, or since its first piece when no piece falls outside that second (about 4 characters a token; a pause of over a second starts a new segment, measured from the piece after it). The rate stays until the next measurable one — a call too short to measure leaves it as it was — and a narrow row drops it early.
+After the counts, `42 tok/s` is how fast the model wrote its last reply:
 
-In a ChatGPT session the row also shows what is left of your plan, as `5h 62% · 7d 80%`: the percentages of the five-hour and the seven-day window. The server asks ChatGPT, with your login, for the numbers (about once a minute for all clients; a failed read is not tried again for five to ten minutes, and never renews the login), and the row refreshes them every few seconds. A read that fails keeps the numbers on the row. A narrow row drops the quota before the rate. The numbers come from an internal ChatGPT endpoint that can change; when it fails nothing is shown. `status_line` in [the config file](config.md#the-status-line) changes which segments the row has and their order.
+- **While it streams**, `~42 tok/s` is an estimate from the text of the last second, about 4 characters a token. A pause of over a second starts a new measure.
+- **At the end**, it is the tokens of the answer over the time from its first piece (text or a tool call) to its end, without the reasoning.
+- **When the provider does not count the reasoning apart**, or the answer lasted under a second, it is all the output over the whole time.
+
+A call of under a second is not measured, since the figure would mislead: the last rate stays. A narrow row drops the rate early.
+
+In a ChatGPT session the row also shows what is left of your plan, as `5h 62% · 7d 80%`: the percentages of the five-hour and the seven-day window. A narrow row drops them before the rate.
+
+The server asks ChatGPT with your login, about once a minute for all clients. After a failed read it waits five to ten minutes, and the row keeps the last numbers. It never renews the login. The numbers come from an internal ChatGPT endpoint that can change: when it never answers, nothing is shown.
+
+`status_line` in [the config file](config.md#the-status-line) changes which segments the row has, and their order.
 
 In `finn chat`, answer an approval with `y`, `n` or `a` and Enter. The answers are on [Approvals and security](security.md#answer).

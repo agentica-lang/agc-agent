@@ -49,7 +49,15 @@ The new session keeps the folder, the system prompt, the provider, the model and
 
 `/export [PATH]` in either client, or `finn export SESSION [PATH]`, writes the branch the session is on to a Markdown file: the title and date, your messages and the answers in order, each tool call on one line (its name, what it was called on, and ok or error, without its output), and the todo list. The other branches of the tree are left out.
 
-The file is `ID.md` in the folder the client runs in unless you give a path. With `/export` the path is the rest of the line, spaces kept; a relative path is from the client's folder, and `~` is your home folder. A file that exists is refused; `--force`, given first, replaces it in one step, so a failure keeps the old file. A link or a folder is never replaced. The file is made readable by you alone, and it holds what the session holds, with nothing hidden: the tool summaries are copied as they are, bash commands and MCP arguments included, so check the file before you share it. Each message is in a code fence, so its text cannot pass for a heading, and a control or bidi character is written as its code (`\u001b`), so the file shows nothing a terminal would act on. A line marks where the history was compacted.
+The file is `ID.md` in the folder that the client runs in, unless you give a path. A relative path is from that folder, and `~` is your home folder. With `/export`, the path is the rest of the line, spaces kept.
+
+- A file that exists is refused. `--force`, given first, replaces it in one step, so a failure keeps the old file.
+- A link or a folder is never replaced.
+- Only you can read the file.
+
+**Check the file before you share it.** It holds what the session holds, with nothing hidden: bash commands and MCP arguments are copied as they are.
+
+Each message is in a code fence, so its text cannot pass for a heading. A control or bidirectional character is written as its code (`\u001b`), so nothing acts on your terminal. A line marks where the history was compacted.
 
 ## Name a session
 
@@ -63,7 +71,13 @@ An archived session is left out of the lists of `finn`, `finn chat` and the web 
 
 A message you send while the model works waits in the turn's queue: the turn reads it before its next model call, so you can steer it. The full screen shows the message above the prompt until then, and draws it as a user message when the turn reads it. The queue holds 20 messages at most.
 
-Every user message has an id, kept in the session file. `POST /v1/sessions/ID/messages` takes one as `"id"` (letters, digits, `_` and `-`, up to 128 characters) and answers the id the message has. Sending the same id to the session again starts no turn and answers the same id (whatever its text, as OpenCode does), so a client can repeat a send it is not sure of. Messages that wait while a turn runs and start the next one together keep one id each. A `PATCH` that names a `title` and other fields checks them together before anything is written. A message id from a branch you have left (after `/tree` or a rewind) can be sent again and starts a turn.
+Every user message has an id, kept in the session file. `POST /v1/sessions/ID/messages` takes one as `"id"` (letters, digits, `_` and `-`, up to 128 characters), and answers the id that the message has.
+
+- Sending the same id to the session again starts no turn and answers the same id, whatever its text. So a client can repeat a send that it is not sure of.
+- Messages that wait while a turn runs, and start the next one together, keep one id each.
+- An id from a branch that you left (after `/tree` or a rewind) can be sent again, and starts a turn.
+
+A `PATCH` that names a `title` and other fields checks them together before anything is written.
 
 In `finn`, Alt+Enter sends a message after the turn ends instead.
 
@@ -71,15 +85,63 @@ A turn stops after 500 tool rounds (`max_rounds`), and the loop guard (`loop_gua
 
 ## Images
 
-A message can carry images beside its text, for a model that takes them: `POST /v1/sessions/ID/messages` takes `"images": [{"data": "BASE64", "name": "shot.png"}]` (`name` is optional, only shown), and a message of images alone has `"text": ""`. The server reads the type from the first bytes of each image (PNG, JPEG, GIF or WebP; never from the name or from what the client says) and sends the model the text first and then the images in order, natively: Anthropic `image` blocks, chat completions `image_url` and Responses `input_image` parts with a base64 data URL. There is no resizing and no OCR: an image the provider refuses is the provider's error, and when a request fails as invalid while the history has images, the error says that an image may be the cause and how to go on (`/tree` back before it, or a fork from before it).
+A message can carry images beside its text, for a model that takes them. In the API, `POST /v1/sessions/ID/messages` takes them as base64; `name` is optional and only shown, and a message of images alone has `"text": ""`:
 
-A model takes images when the models.dev catalog lists `image` among its input types (for a ChatGPT login, those of the same OpenAI model), when its provider lists it under `image_models` in the config file ([Providers](providers.md#your-own-provider)), or when `FINN_IMAGE_MODELS` names it ([Configuration](config.md)). A model that nothing says anything about is taken to have none for a new image: the message is refused with `image.unsupported` (`409`) before anything is stored or sent, and says how to turn it on, so a client keeps its draft. A message sent while a turn runs is checked against the model that turn started with, since a switch with `/model` or `PATCH` applies from the next turn. A history with images goes on with a model that is not known to take them (the catalog may not have loaded yet), and is refused with `image.unsupported` only for a model that the catalog lists as text only: switch back to a model that takes images, or fork the session from before the images. Messages that waited while the model changed are checked again when the next turn starts: when the new model cannot take their images, or the history's, the whole queue is dropped and told with `queue_dropped`, as a stop does; a note from a job or a subagent that cannot start a turn for the same reason is told the same way.
+```json
+{"text": "What is wrong here?", "images": [{"data": "BASE64", "name": "shot.png"}]}
+```
 
-The limits keep every request inside what the strictest provider takes (5 MB of base64 for an image; 20 MB for a request on Amazon Bedrock): 3.75 MB for an image (`FINN_MAX_IMAGE_BYTES`), 12 MB of images for a request, which sends those of the whole history again (`FINN_MAX_REQUEST_IMAGE_BYTES`), and, fixed, 20 images for a message and 100 for a request; a byte setting is at most what a record of the session file can hold. Past a limit the message is refused with `image.too_large` (`413`) naming the setting; so is a message whose record, text and images together, would be over the 16 MiB line of the session file, also in the queue of a running turn; bytes that are not an image, not base64, or a file that ends before its header, are `image.invalid` (`400`). A body of a message with images may be 20 MiB.
+The model gets the text first and then the images in order, in the native form of its API. The type comes from the first bytes of each image (PNG, JPEG, GIF or WebP), never from its name. Finn does no resizing and no OCR.
 
-The session file keeps each image as base64 in the record of its message, so reopening, forking and exporting need no original file; a session with many large images is a large file (up to 16 MiB for the line of one message), which a load reads whole. The history and the events (`message_queued`, `message_delivered`) tell each image by `media_type`, `size` and `name`, never its bytes, and an export has a line for each image. A compaction folds an image of the span into its summary request as a note of its type and size, so the summary does not describe it; an image of a message the compaction keeps is sent again. A message sent while a turn runs, with images, queues like any other and reaches the model with its images; one that the turn did not read when it stopped is dropped with its images. A Finn from before images, opening such a file, shows the messages with their text and sends the model no image; the record of a queued message with an image is one it cannot read, so it skips that round.
+When a request fails as invalid while the history has images, the error says that an image may be the cause. Go back before it with `/tree`, or fork from before it.
 
-The model can also look at an image by itself: `read_file` on a PNG, JPEG, GIF or WebP file, known by its first bytes, gives the image with the result, so you can ask it to describe the pictures of a folder. The approval rules are those of any `read_file`. Anthropic and the Responses API get the image inside the tool result; chat completions, which takes only text there, gets it in a user message after the results. The limits above hold, and besides them a PNG over 8000 pixels wide or high is refused, and any image once the request has 20 (Anthropic holds more than that to a smaller size), until `/compact` folds them; past a limit, or with a model that is not known to take images, the call answers with an error and the turn goes on. After a switch to a model without images, those that tools read are left out of its calls and their text stays, so the session goes on. A `run_script` script cannot read images.
+### Which models take images
+
+A model takes images when one of these says so:
+
+- the models.dev catalog lists `image` among its inputs (for a ChatGPT login, that of the same OpenAI model);
+- its provider lists it under `image_models` in the config file ([Providers](providers.md#your-own-provider));
+- `FINN_IMAGE_MODELS` names it ([Configuration](config.md)).
+
+For any other model, a message with images is refused with `image.unsupported` (`409`) before anything is stored or sent. The error says how to turn it on, and the client keeps your draft.
+
+**After a change of model.** A history with images goes on with a model that is not known to take them, since the catalog may not have loaded yet. It is refused only for a model that the catalog lists as text only: switch back, or fork the session from before the images.
+
+**While a turn runs.** A message is checked against the model that the turn started with, since a change of model applies from the next turn. Messages that waited are checked again when that turn starts. When the new model cannot take their images, or those of the history, the whole queue is dropped and told with `queue_dropped`, as a stop does. So is a note from a job or a subagent that cannot start a turn for that reason.
+
+### Limits of images
+
+| Limit | Value | Setting |
+|---|---|---|
+| one image | 3.75 MB | `FINN_MAX_IMAGE_BYTES` |
+| images in a request, those of the whole history included | 12 MB | `FINN_MAX_REQUEST_IMAGE_BYTES` |
+| images in a message | 20 | fixed |
+| images in a request | 100 | fixed |
+| a message in the session file, text and images | 16 MiB | fixed |
+| the body of a message with images | 20 MiB | fixed |
+
+The values fit the strictest provider: 5 MB of base64 for an image, and 20 MB for a request on Amazon Bedrock. A byte setting is at most what a record of the session file can hold.
+
+Past a limit, the message is refused with `image.too_large` (`413`), which names the setting. Bytes that are not an image, not base64, or cut before the end of the header are `image.invalid` (`400`).
+
+### Where images are kept
+
+The session file keeps each image as base64 in its message, so reopening, forking and exporting need no original file. A session with many large images is a large file, which a load reads whole.
+
+- **History and events** tell each image by `media_type`, `size` and `name`, never its bytes. An export has a line for each.
+- **A compaction** tells the summary only the type and size of the images it folds, so the summary does not describe them. An image of a message that it keeps is sent again.
+- **A queued message** reaches the model with its images. One that the turn did not read when it stopped is dropped with them.
+- **A Finn from before images** shows such messages with their text, and sends the model no image. It cannot read the record of a queued message with an image, so it skips that round.
+
+### Images that the model reads
+
+The model can look at an image by itself: `read_file` on a PNG, JPEG, GIF or WebP file gives the image with the result. So you can ask it to describe the pictures of a folder. The approval rules are those of any `read_file`, and a `run_script` script cannot read images.
+
+The limits above hold, and two more: a PNG over 8000 pixels wide or high is refused, and so is any image once the request has 20, until `/compact` folds them. Anthropic holds more than 20 to a smaller size. Past a limit, or with a model that is not known to take images, the call answers with an error and the turn goes on.
+
+After a change to a model without images, those that tools read are left out of its calls and their text stays, so the session goes on.
+
+Anthropic and the Responses API get the image inside the tool result. Chat completions takes only text there, so it gets the image in a user message after the results.
 
 ## Compaction
 
@@ -93,7 +155,15 @@ Past the limit — a percent of the model's context window (95 % by default), or
 - On Anthropic, the history folds only between turns. Past the limit inside a turn, the rest of the turn sends no thinking blocks; only a refusal of the provider (below) folds inside a turn, and the kept messages lose their thinking blocks.
 - A [skill](skills.md) that the folded part had loaded comes back after the summary.
 
-Finn sets no limit of its own on the size of a request; the provider decides. If the provider refuses the next request as too large (HTTP 413), Finn shortens tool results for that request, even in sessions saved before artifacts existed, and tries again without rerunning tools. It does not silently shorten your messages. If the provider still refuses it as too large, or refuses it because it passes the model's context (the error names the context length), Finn folds the history into a summary as `/compact` does and asks again, once per turn; the retry runs only when no text of that call reached you yet. If the second request is refused too, or there is nothing to fold (a single huge first message), the turn ends with an error that suggests `/compact` (not after a failed summary), `/tree` to go back before the large input, or start a new session with a shorter input. The fold needs no known window, so it also runs when the window is unknown. It folds only older history: a large message of the running turn stays whole, so a refusal caused by it is not cured, and a failed summary ends the turn at once. A refusal that comes when the input plus the output limit passes the window may not be cured by the fold either.
+### When the provider refuses the size
+
+Finn sets no limit of its own on the size of a request; the provider decides. When it refuses one, Finn tries to go on:
+
+1. **Too large (HTTP 413).** Finn shortens tool results for that request and asks again, without running the tools again. It never shortens your messages.
+2. **Still too large, or past the context of the model.** Finn folds the history into a summary, as `/compact` does, and asks again. This happens once per turn, and only when no text of that call reached you yet. It needs no known window.
+3. **Refused again, or nothing to fold.** The turn ends with an error that says what you can do: `/compact`, `/tree` to go back before the large input, or a new session with a shorter one.
+
+A fold does not help in every case. It folds only older history, so a large message of the running turn stays whole. It may not help either when the input fits, but not together with the output limit. A summary that fails ends the turn at once.
 
 To stop a turn, see [CLI and TUI](cli.md#stop).
 

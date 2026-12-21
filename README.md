@@ -36,7 +36,7 @@ rule refuses. Run Finn in a sandbox or a container, or turn the approvals on wit
 | [Configuration](docs/content/config.md) | environment variables and config files |
 | [Approvals and security](docs/content/security.md) | what asks, the rules, and what they cannot do |
 | [Tools](docs/content/tools.md), [Sessions](docs/content/sessions.md), [Skills](docs/content/skills.md), [MCP](docs/content/mcp.md) | what the agent can use and keep |
-| [Extensions](docs/content/extensions.md), [Server API](docs/content/server.md), [Architecture](docs/content/architecture.md) | building on Finn |
+| [Extensions](docs/content/extensions.md), [Server API](docs/content/server.md), [OpenCode API](docs/content/opencode-api.md), [Architecture](docs/content/architecture.md) | building on Finn |
 
 ## Packages
 
