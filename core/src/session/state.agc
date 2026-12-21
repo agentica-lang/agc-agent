@@ -9,6 +9,7 @@ import Catalog from "../providers/catalog"
 import Images from "../providers/images"
 import CodeMode from "../tools/code_mode"
 import Compaction from "../agent/compaction"
+import Config from "../config/config"
 import Extensions from "../config/registry"
 import Profiles from "../config/profiles"
 import Store from "store"
@@ -53,6 +54,8 @@ struct Setup
   compact_at: Int = 0
   ## The percent of the window past which the history compacts; 0 takes the default, 95.
   compact_percent: Int = 0
+  ## The limits of single models, by `model_key`, over the three above.
+  model_limits: Map[String, Config.ModelLimits] = {}
   props_url: String = ""
   api_key: String = ""
   extra: Map[String, JSON.Value] = {}
@@ -410,11 +413,23 @@ end
 ## The model of a setup, by its provider.
 def model_key(setup: Setup) -> String = "#{setup.provider_name}/#{setup.model}"
 
+def limits_of(setup: Setup) -> Config.ModelLimits
+  setup.model_limits.get(model_key(setup)).unwrap_or(Config.ModelLimits())
+end
+
+## The window that the config sets for the model of a setup, 0 to ask the provider.
+def window_of(setup: Setup) -> Int
+  own = limits_of(setup).context_window
+  return own if own > 0
+
+  setup.window
+end
+
 ## `state` on `setup`: another model has a window of its own.
 def with_setup(state: State, setup: Setup) -> State
   return state.with(setup: setup) if model_key(setup) == model_key(state.setup)
 
-  state.with(setup: setup, window: setup.window)
+  state.with(setup: setup, window: window_of(setup))
 end
 
 def busy?(state: State) -> Bool = state.turn.some? or state.compacting or state.shell.some?

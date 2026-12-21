@@ -2,6 +2,7 @@ import HTTP from "std/http"
 import Protocol from "pkg/protocol/protocol"
 import Exchange from "../src/providers/exchange"
 import Catalog from "../src/providers/catalog"
+import Config from "../src/config/config"
 import Core from "../src/core"
 import Builtins from "../src/session/builtins"
 import Jobs from "../src/tools/jobs"
@@ -364,6 +365,32 @@ def test_the_context_reads_and_the_lists_answer_their_shapes() -> Result[Void]
   end
 end
 
+# The window that the config sets for a model shows before a call of that model, over the one of the last call.
+def test_a_model_with_a_window_of_its_own_shows_it_after_a_move() -> Result[Void]
+  setup = H.Setup(
+    replies: ["text.sse"],
+    providers: ["other"],
+    compat_password: "secret",
+    model_limits: {"other/m1": Config.ModelLimits(context_window: 1234)},
+  )
+
+  H.using(setup) do |h|
+    id = try H.new_session(h)
+    sub = try H.subscribe(h, id)
+    _ = try H.send(h, id, "Say hello.")
+    H.close(try H.until(sub, Protocol.EventKind.TurnFinished))
+    limit = -> {
+      reply = get(h, "/api/experimental/session/#{oc_session(id)}/context/usage").unwrap!
+      int_of(field(field(JSON.parse(reply.text).unwrap!, "data"), "window"), "limit")
+    }
+
+    try Test.eq(limit.call(), 1_000_000)
+    move = Protocol.UpdateSession(provider: some("other"), model: some("m1"))
+    try Test.eq((try H.update(h, id, move)).status, 200)
+    Test.eq(limit.call(), 1234)
+  end
+end
+
 # After a compaction the usage counts it (from the session records) and `context` starts at the turn that
 # was running when it folded, leaving out the folded first turn. The window is the small one of the fake
 # `/props`, past which the second turn folds the first.
@@ -676,7 +703,7 @@ end
 
 # Without any model call there is no measured prompt and no measured window: the limit is the real catalog
 # window of the session's model (the fixture's, computed here from the same catalog), and the estimated total
-# is the (empty) estimate, present as a field.
+# is the (empty) estimate, present as a field. A model with a window of its own in the config shows that one.
 def test_the_usage_of_a_session_without_calls_takes_its_limit_from_the_catalog() -> Result[Void]
   with_catalog do |catalog|
     try Test.assert(Catalog.wait(catalog, 10_000), "the catalog did not load")
@@ -694,6 +721,7 @@ def test_the_usage_of_a_session_without_calls_takes_its_limit_from_the_catalog()
       logins: ["openai"],
       catalog: some(catalog),
       compat_password: "secret",
+      model_limits: {"openai/#{listed[0]}": Config.ModelLimits(context_window: 1234)},
     )
 
     H.using(setup) do |h|
@@ -712,7 +740,10 @@ def test_the_usage_of_a_session_without_calls_takes_its_limit_from_the_catalog()
       try Test.eq(int_of(field(usage, "window"), "measured"), 0)
       try Test.eq(int_of(field(usage, "window"), "limit"), expected)
       try Test.eq(items_of(field(usage, "steps")).size, 0)
-      Test.eq(int_of(usage, "estimatedTotal"), 0)
+      try Test.eq(int_of(usage, "estimatedTotal"), 0)
+      own = try H.new_session_in(h, h.work, none, some("openai"), model: some(listed[0]))
+      shown = (try get(h, "/api/experimental/session/#{oc_session(own)}/context/usage")).text
+      Test.eq(int_of(field(field(try JSON.parse(shown), "data"), "window"), "limit"), 1234)
     end
   end
 end

@@ -87,7 +87,7 @@ Past the limit — a percent of the model's context window (95 % by default), or
 
 - `FINN_COMPACT_PERCENT` (else `compact_percent` of the user's config file, [Configuration](config.md#the-users-config-file)) sets that percent, from 1 to 100.
 - `FINN_COMPACT_AT` (else `compact_at` of the user's config file) sets a fixed context in tokens, such as 400000, at which the history compacts, even when the window is not known; a fixed context past the window itself does not count, and the percent of the window limits instead.
-- The window is `FINN_CONTEXT_WINDOW` when set. Else, for a local server: llama-server's `/props`, then the provider's `GET /models`, then the models.dev catalog. For the other providers: the catalog, then `GET /models`.
+- The window is the `context_window` of the model ([below](#limits-per-model)), else `FINN_CONTEXT_WINDOW` when set. Else, for a local server: llama-server's `/props`, then the provider's `GET /models`, then the models.dev catalog. For the other providers: the catalog, then `GET /models`.
 - `FINN_COMPACT_MODEL` names the model that writes the summary, for the sessions on the server's own provider and API. Else, and for the other sessions, it is the session's model. Its tokens are not in the session's usage or cost.
 - A session that moves to another model takes the window of that model at once: when the history is past its limit, it is compacted before the first call. The model that the session was on writes that summary, since it is known to take the history, and gets only the messages it was sent before; if it fails, or after a restart of the server or a move with `/tree`, the new one writes it. With a `FINN_COMPACT_MODEL` for the session, only that model writes summaries.
 - On Anthropic, the history folds only between turns. Past the limit inside a turn, the rest of the turn sends no thinking blocks; only a refusal of the provider (below) folds inside a turn, and the kept messages lose their thinking blocks.
@@ -96,3 +96,22 @@ Past the limit — a percent of the model's context window (95 % by default), or
 Finn sets no limit of its own on the size of a request; the provider decides. If the provider refuses the next request as too large (HTTP 413), Finn shortens tool results for that request, even in sessions saved before artifacts existed, and tries again without rerunning tools. It does not silently shorten your messages. If the provider still refuses it as too large, or refuses it because it passes the model's context (the error names the context length), Finn folds the history into a summary as `/compact` does and asks again, once per turn; the retry runs only when no text of that call reached you yet. If the second request is refused too, or there is nothing to fold (a single huge first message), the turn ends with an error that suggests `/compact` (not after a failed summary), `/tree` to go back before the large input, or start a new session with a shorter input. The fold needs no known window, so it also runs when the window is unknown. It folds only older history: a large message of the running turn stays whole, so a refusal caused by it is not cured, and a failed summary ends the turn at once. A refusal that comes when the input plus the output limit passes the window may not be cured by the fold either.
 
 To stop a turn, see [CLI and TUI](cli.md#stop).
+
+### Limits per model
+
+`models` of the user's config file gives single models limits of their own, by the name of the provider and the id of the model:
+
+```json
+{
+  "models": {
+    "chatgpt/gpt-6.3-astra": { "context_window": 400000, "compact_at": 350000 },
+    "opencode-go/muse-ember-1.1": { "compact_percent": 80 }
+  }
+}
+```
+
+- `context_window` is the window of the model in tokens, in place of the one that its provider or the catalog gives. Finn does not check that the provider takes that much.
+- `compact_at` and `compact_percent` mean what they mean for the server. A model that sets one of them takes neither from the server, also when a variable sets it: with only `compact_at`, the percent is 95.
+- A model that is not listed, or sets only `context_window`, compacts by the limits of the server.
+- A model whose window is not known and that sets only `compact_percent` has nothing to take the percent of: give it a `context_window` or a `compact_at` too.
+- A name with no provider stops the start; a provider that is not offered gives a warning in the log. A local server without `FINN_MODEL` is `local/default`.

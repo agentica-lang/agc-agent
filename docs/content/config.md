@@ -38,6 +38,7 @@ Finn reads environment variables when the server starts, and a few JSON files. A
 | `files` | `{"command": ["rg", "--files"]}`: the program that lists the files for the `@` completion, in place of the built-in walk ([The files command](#the-files-command)) |
 | `compact_at` | a fixed context in tokens, such as `400000`, past which the history compacts, even when the model's window is not known; past the window itself it does not count and the percent limits instead; `FINN_COMPACT_AT` wins over it ([Compaction](sessions.md#compaction); read when the server starts: restart it after a change) |
 | `compact_percent` | the percent of the model's window past which the history compacts, from 1 to 100 (95 by default); `FINN_COMPACT_PERCENT` wins over it ([Compaction](sessions.md#compaction); read when the server starts: restart it after a change) |
+| `models` | limits of single models, an object from `provider/model` to `context_window`, `compact_at` and `compact_percent` ([Limits per model](sessions.md#limits-per-model); read when the server starts: restart it after a change) |
 | `tries`, `retry_base_ms`, `retry_max_ms`, `retry_after_max_ms` | how often a failed call is tried again while nothing of its answer reached you: `tries` in all (3 by default; 1 turns the retry off), waiting `retry_base_ms` first (500), doubled each time to at most `retry_max_ms` (30000), or what `Retry-After` asks, up to `retry_after_max_ms` (120000); `FINN_TRIES` and the like win over them (read when the server starts: restart it after a change) |
 
 Every key is optional, and so is the file. How the rules work is on [Approvals and security](security.md#rules), and where they fall short in [What rules cannot do](security.md#what-rules-cannot-do).
@@ -136,11 +137,11 @@ A config file that does not read stays as it was, with the reason as a warning: 
 | `FINN_CODE_MODE` | `0` turns off code mode, the `run_script` tool, as `--no-codemode` does; on by default ([Tools](tools.md#code-mode)) |
 | `FINN_RESTART` | `1` restarts a server of another version without asking, as `--restart` does ([versions](cli.md#versions)) |
 | `FINN_MONTY` | a Monty 1.6.0 binary you trust, for code mode |
-| `FINN_CONTEXT_WINDOW` | the model's context window in tokens, for compaction |
+| `FINN_CONTEXT_WINDOW` | the model's context window in tokens, for compaction; a limit of the model in `models` goes first |
 | `FINN_MAX_TOKENS` | the most tokens of one reply, thinking included; by default the model's own limit from the models.dev catalog, else none on the OpenAI APIs (the provider's maximum) and 64000 on Anthropic |
 | `FINN_COMPACT_MODEL` | the model that writes the summary of a compaction ([Sessions](sessions.md#compaction)) |
-| `FINN_COMPACT_AT` | a fixed context in tokens past which the history compacts, over `compact_at` of the config file; past the model's window the percent limits instead ([Sessions](sessions.md#compaction)) |
-| `FINN_COMPACT_PERCENT` | the percent of the model's window past which the history compacts (95 by default), over `compact_percent` of the config file ([Sessions](sessions.md#compaction)) |
+| `FINN_COMPACT_AT` | a fixed context in tokens past which the history compacts, over `compact_at` of the config file; past the model's window the percent limits instead ([Sessions](sessions.md#compaction)); a limit of the model in `models` goes first |
+| `FINN_COMPACT_PERCENT` | the percent of the model's window past which the history compacts (95 by default), over `compact_percent` of the config file ([Sessions](sessions.md#compaction)); a limit of the model in `models` goes first |
 | `FINN_MODELS_URL` | the models.dev catalog of prices and windows; `off` for none |
 | `FINN_MODELS_PROVIDER` | the provider of the model in that catalog |
 | `FINN_DRAIN_MS` | how long `finn server stop` waits for the running turns (60000) |

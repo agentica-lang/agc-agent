@@ -765,6 +765,15 @@ def session_jobs(sessions: Sessions, id: Optional[String], descendants: Bool) ->
   ok(out)
 end
 
+## The window that the config sets for `model` on `provider`.
+def set_window(sessions: Sessions, provider: String, model: String) -> Optional[Int]
+  for limits in option_list(sessions.options.model_limits.get("#{provider}/#{model}"))
+    return some(limits.context_window) if limits.context_window > 0
+  end
+
+  none
+end
+
 ## The window the catalog gives `model` on the provider `provider` (as Finn names it), after the short wait a
 ## turn takes for a catalog that still loads: none when the server has no catalog, the provider is not offered
 ## or the catalog does not know the model (or its window).
@@ -1987,6 +1996,7 @@ def entry(
     window: options.context_window.unwrap_or(0),
     compact_at: options.compact_at,
     compact_percent: options.compact_percent,
+    model_limits: options.model_limits,
     code_mode: options.code_mode,
     max_tokens: options.max_tokens,
     catalog: options.catalog,

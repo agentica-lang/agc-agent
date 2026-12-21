@@ -648,14 +648,18 @@ def context_usage(sessions: Sessions.Sessions, hub: Optional[Hub.Hub], conn: Bon
   end
 end
 
-## The measured window of the last call when it is known, else the real catalog window of the session's
+## The window that the config sets, else the measured one of the last call when it is known, else the real catalog window of the session's
 ## resolved model, else 0. Never a default: a limit Finn does not know is 0, not a guessed context size.
 def window_limit(sessions: Sessions.Sessions, snapshot: Protocol.Session) -> Int
+  provider = Translate.provider_of(snapshot.provider, snapshot.api)
+  for window in option_list(Sessions.set_window(sessions, provider, snapshot.model))
+    return window
+  end
+
   for usage in option_list(snapshot.usage)
     return usage.window.unwrap! if usage.window.unwrap_or(0) > 0
   end
 
-  provider = Translate.provider_of(snapshot.provider, snapshot.api)
   for named in option_list(resolved_model_id(sessions, snapshot.model, snapshot.provider, snapshot.api))
     for window in option_list(Sessions.model_window(sessions, provider, named))
       return window
