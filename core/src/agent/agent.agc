@@ -189,6 +189,11 @@ def run(started: Turn) -> Outcome
   marks = turn.marks
   folded = compacted(turn, turn.last_context, Folded(messages: messages, on: true), marks)
   turn = renewed(turn, folded.fresh)
+  if folded.just
+    # Its `known` counts the messages of the history before the fold.
+    turn = turn.with(holder: none)
+  end
+
   folded = folded.with(fresh: none)
   messages = folded.messages
   stripped = turn.stripped and not folded.just
@@ -332,8 +337,8 @@ def with_token[T](
   Renewal(result: first)
 end
 
-## The summary of the span (of its part that the holder was sent) by `holder`, else (none, or it failed) by `own`. The fresh token of a holder is not the
-## session's, so it is not given back.
+## The summary of the span by `holder` (of the part that it was sent), else (none, or it failed) by `own`. The fresh
+## token of a holder is not the session's, so it is not given back.
 def summarized(
   own: Writer,
   holder: Optional[Writer],

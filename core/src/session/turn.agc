@@ -546,7 +546,8 @@ def holder(state: Session.State) -> Optional[Agent.Writer]
   for by in option_list(state.measured)
     next if Session.model_key(by.setup) == Session.model_key(state.setup)
 
-    return some(writer(by.setup, 0).with(known: by.known))
+    # The model itself: a compaction model of its provider never held the context.
+    return some(writer(by.setup.with(compact_model: ""), 0).with(known: by.known))
   end
 
   none
@@ -555,7 +556,7 @@ end
 # At the start of a turn: what a turn of another model adds to the history is not for the one that measured it.
 def known_to(state: Session.State) -> Optional[Session.Measured]
   case state.measured
-    some(by) if Session.model_key(by.setup) == Session.model_key(state.setup) -> some(by.with(known: none))
+    some(by) if Session.model_key(by.setup) == Session.model_key(state.setup) -> some(by)
     some(by) -> some(by.with(known: some(by.known.unwrap_or(state.history.size))))
     none -> none
   end
