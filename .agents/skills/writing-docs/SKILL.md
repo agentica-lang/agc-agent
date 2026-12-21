@@ -23,7 +23,7 @@ The reader is a person with a task and little time. They scan the headings, stop
 
 ## Shape of the text
 
-- One idea per paragraph, up to 3 sentences and about 60 words. Never over 120.
+- One idea per paragraph, up to 3 sentences and about 60 words. Never over 120: `make check` fails.
 - One fact per sentence. When a sentence needs a second comma pair, a semicolon or brackets inside brackets, make it two.
 - Say what the reader does or sees first, then the reason if it helps. Leave out how it works inside.
 - Three or more parallel facts are a list. Facts with the same fields (option, default, meaning) are a table with short cells.

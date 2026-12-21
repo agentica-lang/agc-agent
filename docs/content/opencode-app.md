@@ -254,4 +254,4 @@ A [deny rule](security.md#rules) of `read_file` hides a path from both.
 - Forking a session.
 - The context size in the app's list of models, which says 200,000 for every model. The session's context view has the right one.
 
-The routes and events behind the app are in [Server API and events](server.md#opencode-app-compatibility).
+The routes and events behind the app are in [OpenCode API](opencode-api.md).
