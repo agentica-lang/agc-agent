@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- In `finn`, Ctrl+G still opens the editor after `/new`, `/resume`, `/tree` or `/fork`. It said "no private folder to edit the prompt in". The keys of the config file and `/mouse` off are kept too: they went back to the defaults.
+
 ## [finn-20261221104450] - 2026-12-21
 
 - `models` in the config file gives a model its own `context_window`, `compact_at` and `compact_percent`, over those of the server.
