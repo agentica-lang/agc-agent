@@ -60,6 +60,8 @@ For the app on the same computer as Finn. No HTTPS is needed, because nothing le
    | Server name, if it asks | any name, such as `Finn` |
    | Password | the one of `FINN_COMPAT_PASSWORD` |
 
+4. Choose **Connect** or **Add server**.
+
 Ignore the hint under the password: `opencode service get password` gives the one of OpenCode's own server. An older app may ask for a user too: it is `opencode`.
 
 The app may run a server of its own. That one is not Finn: pick the server you added.
@@ -80,6 +82,8 @@ The simplest way, for your own devices only. Nothing is open to the internet.
    tailscale serve 4096
    ```
 
+   On Linux it may need `sudo`.
+
 4. Leave it running. It prints an address such as `https://MACHINE.TAILNET.ts.net`.
 5. On the other device, connect Tailscale, and open the OpenCode app or `https://app.opencode.ai` in the browser.
 6. Follow the steps of [Desktop](#desktop) with this address as the server address.
@@ -98,7 +102,14 @@ Another proxy works too. It must pass `/api/event` on with no buffering, or the 
 
 ### Inside a VPN, with no HTTPS
 
-`FINN_COMPAT_HOST` makes Finn listen on a network address. Use it only inside a VPN that encrypts the traffic, never on a public network or a forwarded port.
+`FINN_COMPAT_HOST` makes Finn listen on another address of the machine. Use it only inside a VPN that encrypts the traffic, never on a public network or a forwarded port.
+
+```sh
+export FINN_COMPAT_HOST=10.8.0.2    # the address of this machine in the VPN
+finn serve --approvals
+```
+
+The server address in the app is then `http://10.8.0.2:4096`. This works in the installed app only: a browser refuses plain HTTP from `https://app.opencode.ai`.
 
 ## Keep it running
 
@@ -116,7 +127,6 @@ On Linux, systemd can start Finn with your user and restart it when it fails.
 
    - `ExecStart`: the path that `command -v finn` prints.
    - `PATH`: the folder of `agentica` (`command -v agentica`), and those of the tools that the model should find, such as `%h/.cargo/bin`. Its commands get this `PATH`, not the one of your shell.
-
 
    ```ini
    [Unit]
@@ -146,9 +156,9 @@ The service runs while you are logged in. To start it with the computer, run `lo
 | To | Run |
 |---|---|
 | see the log | `journalctl --user -u finn` |
-| restart, after an update of Finn say | `finn stop`, then `systemctl --user start finn` |
+| restart, after an update of Finn say | `finn stop`, then `systemctl --user restart finn` |
 
-`finn stop` waits for the running turns, up to a minute. `systemctl --user restart finn` cuts them.
+`finn stop` waits for the running turns, up to a minute; `restart` alone cuts them. Stop the server before you update Finn: a newer `finn stop` may have to cut the turns of an older server.
 
 **Do not use `finn restart`.** After it, or a yes to a client that offers to restart the server, another server takes the place of the service. That one has no password, so the app cannot connect, and its approvals may be off.
 
@@ -156,7 +166,7 @@ To keep the approvals on for any server, put `"approvals": true` in [the config 
 
 A key of a provider that you export in your shell is not there for the service. Log in with `finn login`, or add it to `app.env`.
 
-`tailscale serve` stops with its terminal. For a phone that connects at any time, run it in the background: `tailscale serve --bg 4096`. On Linux it may need `sudo`.
+`tailscale serve` stops with its terminal. For a phone that connects at any time, run it in the background: `tailscale serve --bg 4096`.
 
 ## Work in the app
 
@@ -164,7 +174,7 @@ A key of a provider that you export in your shell is not there for the service. 
 
 Pick a folder in the app's project picker. It lists the folders of the machine that runs Finn, not those of the phone.
 
-Links are not shown. Finding a folder by name leaves out hidden folders too, and those of dependencies and build output.
+The list shows hidden folders, but no links. The search by name skips hidden folders, and those of dependencies and build output.
 
 ### Change the model
 
@@ -179,10 +189,10 @@ The compact command of the app folds the history when you ask, while nothing run
 When Finn asks, the app shows the whole command, or the file and the change:
 
 - **Allow once** runs this call.
-- **Allow always** allows the same call for the rest of this session. For a command, it allows the pattern that the app shows. No rule is stored.
+- **Allow always** allows the same call in this session, until the server restarts. For a command, it allows the pattern that the app shows. No rule is stored.
 - **Deny** does not run it.
 
-**Answer within 90 seconds.** After that, Finn refuses the call and the turn goes on without it. The app being open does not stop the clock: only a terminal client (`finn` or `finn chat`) open on the session does.
+**Answer within 90 seconds.** After that, Finn refuses the call and the turn goes on without it. The app being open does not stop the clock: only a client of Finn (`finn`, `finn chat` or its web page) open on the session does.
 
 You can answer from the app or the terminal: the first answer counts. An edit of a file under `.git/` or `.finn/` always asks, so it has no **Allow always**.
 
@@ -191,6 +201,8 @@ You can answer from the app or the terminal: the first answer counts. An edit of
 ### Stop a turn or a background command
 
 Stopping a turn in the app stops the model. Closing the app does not: the turn goes on.
+
+A turn that you sent from `finn` goes on too when you quit `finn`. Its subagents do not: they stop after 30 seconds, also with the app open. `FINN_DISCONNECT_GRACE_MS=0` for the server turns that off.
 
 The app also lists the commands that the model left running. Open one to read its output as it grows, or stop it. Finn then ends the command with everything it started, and tells the model.
 
@@ -224,7 +236,7 @@ A [deny rule](security.md#rules) of `read_file` hides a path from both.
 |---|---|
 | The app cannot connect | Check that the server runs and that its log has the `OpenCode compat` line. Without it, `FINN_COMPAT_PASSWORD` was not set. |
 | It connects on the computer, not on the phone | Use the `https://` address, and check that the phone is on the VPN. |
-| The app stopped connecting after an update | A server that is not the service runs: `finn stop`, then `systemctl --user start finn`. |
+| The app stopped connecting after an update | A server that is not the service runs: `finn stop`, then `systemctl --user restart finn`. |
 | The server does not start: a Finn server already runs | Run `finn stop` first. |
 | The server does not start: the port is taken | Another program, perhaps OpenCode's own server, has port 4096. Stop it, or set `FINN_COMPAT_PORT` to another port (in `app.env` for the service). Use that port in the address, or in `tailscale serve`. |
 | Answers arrive late or all at once | The proxy holds them back: turn off its buffering for `/api/event`. |
