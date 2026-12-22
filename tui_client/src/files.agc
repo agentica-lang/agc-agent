@@ -85,8 +85,16 @@ end
 ## none once Esc closed it.
 def mention_list(app: State.Model) -> Optional[Input.Mention]
   # A prompt Up recalled shows none: Up and Down go on through the history. Nor does a list without room, or under an
-  # approval, which takes the panel.
-  return none if app.picker.some? or app.recall.some? or not app.approvals.pending.empty? or list_room(app) <= 0
+  # approval or a question, which take the panel.
+  if (
+    app.picker.some? or
+    app.recall.some? or
+    not app.approvals.pending.empty? or
+    State.asks?(app) or
+    list_room(app) <= 0
+  )
+    return none
+  end
 
   found = Input.command_word(app.prompt, State.cursor(app))
   if found.none? or mention_choices(app, found.unwrap!).empty?

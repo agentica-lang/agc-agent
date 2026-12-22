@@ -1,0 +1,12 @@
+id: 4
+event: question_resolved
+data: {"question_id":"q1","source":"client"}
+
+id: 5
+event: tool_finished
+data: {"call_id":"c1","ok":false,"summary":"nobody can answer","duration_ms":31}
+
+id: 6
+event: turn_finished
+data: {"turn_id":"t1","stop_reason":"end_turn"}
+

@@ -200,7 +200,7 @@ You can answer from the app or the terminal: the first answer counts. An edit of
 
 ### Answer a question
 
-The model can ask you something in the middle of its work, once you turn it on: put `"questions": true` in [the config file](config.md#the-users-config-file) and restart the server.
+The model can ask you something in the middle of its work. To never be asked, put `"questions": false` in [the config file](config.md#the-users-config-file) and restart the server.
 
 The app shows the questions with their options. Pick one, or write your own answer. The turn waits until you do. Closing the questions without an answer stops the turn.
 

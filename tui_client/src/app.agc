@@ -13,6 +13,7 @@ import TUI from "pkg/tui/tui"
 import JobsPanel from "jobs_panel"
 import AgentsPanel from "agents_panel"
 import Approvals from "approvals"
+import Questions from "questions"
 import Args from "args"
 import Clipboard from "clipboard"
 import Screen from "screen"
@@ -152,6 +153,7 @@ def terminal_cursor(model: State.Model) -> Optional[TUI.Cursor]
   return none if model.picker.some? or model.key_for.some? or model.device.some?
   return none if model.mcp.some? or model.agents_panel.some? or model.popup.some?
   return none if model.approvals.focused and not model.approvals.pending.empty?
+  return none if State.asks?(model) and model.questions.focused
 
   Views.cursor(model)
 end
@@ -243,6 +245,16 @@ end
 
 def update(model: State.Model, msg: State.Msg) -> TUI.Step[State.Model, State.Msg]
   app = Sides.fit(handled(model.with(now: Time.monotonic_ms, clock_s: Time.now_ms / 1000), msg))
+  if State.asks?(app) and (not State.asks?(model) or not app.questions.seen)
+    busy = app.prompt != "" or app.editing or Sides.active?(app)
+    app = app.with(questions: Questions.appeared(app.questions, busy, app.now))
+  elsif app.questions.focused and not model.questions.focused
+    app = Sides.unfocused(app)
+  elsif app.prompt != model.prompt or (Sides.active?(app) and not Sides.active?(model))
+    # The question's own keys never change the prompt: the text came from an editor, an image or a message put back.
+    app = app.with(questions: app.questions.with(focused: false))
+  end
+
   if model.device_serial != app.device_serial or app.exit.some? or app.failure.some?
     for pending in State.option_list(model.copying_code)
       pending.close
@@ -376,6 +388,11 @@ def handled(app: State.Model, msg: State.Msg) -> State.Model
         none -> answered
       end
 
+    State.Msg.QuestionAnswered(opened, _, _) if opened != app.opened -> app
+    State.Msg.QuestionAnswered(_, question_id, result) ->
+      outcome = Questions.answered(app.questions, question_id, result)
+      settled = app.with(questions: outcome.panel)
+      outcome.note.map { |text| State.noted(settled, text) }.unwrap_or(settled)
     State.Msg.Stream(generation, items) if generation == app.generation and not app.outbox.empty? ->
       app.with(held: app.held + items)
     State.Msg.Stream(generation, items) if generation == app.generation -> Session.streamed(app, items)

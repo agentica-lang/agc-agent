@@ -7,6 +7,7 @@ import JobsPanel from "jobs_panel"
 import AgentsPanel from "agents_panel"
 import Answering from "answering"
 import Approvals from "approvals"
+import Questions from "questions"
 import Clipboard from "clipboard"
 import Commands from "commands"
 import Editor from "editor"
@@ -98,6 +99,12 @@ def keyed(app: State.Model, event: TUI.Event) -> State.Model
   end
 
   return app if Approvals.captures?(app.approvals, event)
+
+  # Esc closes an open side panel first, as the hints say.
+  closing = app.side.some? and State.escape?(event)
+  if State.asks?(app) and not closing and not Views.panel(app).empty? and Questions.captures?(app.questions, event)
+    return Answering.questioned(app, event)
+  end
 
   for closed in State.option_list(Files.cancelled(app, event))
     return closed
@@ -399,7 +406,11 @@ def clicked_on(app: State.Model, frame: Screen.Frame, x: Int, y: Int) -> State.M
     Screen.Hit.Banner -> app.with(banner: [])
     Screen.Hit.Bottom -> Scroll.bottom(app)
     Screen.Hit.Prompt(column, row) ->
-      app.with(cursor: Prompt.index_at(app.prompt, State.cursor(app), frame.width, frame.height, column, row))
+      app.with(
+        cursor: Prompt.index_at(app.prompt, State.cursor(app), frame.width, frame.height, column, row),
+        questions: app.questions.with(focused: false),
+      )
+
     Screen.Hit.Nothing -> app
   end
 end

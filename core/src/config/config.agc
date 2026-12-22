@@ -209,9 +209,9 @@ struct Options
   ## The file tools of new sessions reach only the session folder (`FINN_CONFINE_FILES=1`, `confine_files` of the user's
   ## config file).
   confine_files: Bool = false
-  ## The model may ask the user (the tool `question`): `FINN_QUESTIONS=1`, or `questions` of the user's config file. Off,
-  ## since the clients cannot answer yet.
-  questions: Bool = false
+  ## The model may ask the user (the tool `question`): `FINN_QUESTIONS=0`, or `questions: false` of the user's config
+  ## file, turns it off.
+  questions: Bool = true
   ## The full screen turns the mouse on: `"mouse": false` of the user's config file turns it off.
   mouse: Bool = true
   ## How the full screen copies a selection: `"clipboard"` and `"clipboard_command"` of the user's config file.
@@ -841,21 +841,27 @@ def program(files: JSON.Value) -> Result[List[String]] = program_of(try JSON.get
 
 # `FINN_CONFINE_FILES` (0 or 1), else `confine_files` of the user's config file, else off.
 def confine_files(read: Fn[String, Result[String]], found: UserFile) -> Result[Bool]
-  switched(read, found, "FINN_CONFINE_FILES", "confine_files")
+  switched(read, found, "FINN_CONFINE_FILES", "confine_files", false)
 end
 
-# `FINN_QUESTIONS` (0 or 1), else `questions` of the user's config file, else off.
+# `FINN_QUESTIONS` (0 or 1), else `questions` of the user's config file, else on.
 def questions(read: Fn[String, Result[String]], found: UserFile) -> Result[Bool]
-  switched(read, found, "FINN_QUESTIONS", "questions")
+  switched(read, found, "FINN_QUESTIONS", "questions", true)
 end
 
-# The variable `name` (0 or 1), else `key` of the user's config file, else off.
-def switched(read: Fn[String, Result[String]], found: UserFile, name: String, key: String) -> Result[Bool]
+# The variable `name` (0 or 1), else `key` of the user's config file, else `missing`.
+def switched(
+  read: Fn[String, Result[String]],
+  found: UserFile,
+  name: String,
+  key: String,
+  missing: Bool,
+) -> Result[Bool]
   case set(read, name)
     some("1") -> ok(true)
     some("0") -> ok(false)
     some(other) -> error("#{name} must be 0 or 1, not #{other.inspect}")
-    none -> flag(found, key, false)
+    none -> flag(found, key, missing)
   end
 end
 

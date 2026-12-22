@@ -166,6 +166,12 @@ def approve(server: Server, id: String, approval_id: String, decision: Protocol.
   ok()
 end
 
+## Answers or dismisses the questions `question_id` of the session.
+def answer_question(server: Server, id: String, question_id: String, request: Protocol.AnswerQuestion) -> Result[Void]
+  _ = try call(server, "POST", Protocol.question_path(id, question_id), Protocol.encode_answer_question(request))
+  ok()
+end
+
 def delete_session(server: Server, id: String) -> Result[Void]
   _ = try call(server, "DELETE", Protocol.session_path(id), "")
   ok()

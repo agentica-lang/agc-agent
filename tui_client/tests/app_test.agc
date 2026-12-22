@@ -3,6 +3,7 @@ import Protocol from "pkg/protocol/protocol"
 import TUI from "pkg/tui/tui"
 import App from "../src/app"
 import Approvals from "../src/approvals"
+import Questions from "../src/questions"
 import Args from "../src/args"
 import Clipboard from "../src/clipboard"
 import Editor from "../src/editor"
@@ -1530,6 +1531,197 @@ def test_the_command_list_follows_the_selection_on_a_small_screen() -> Result[Vo
   tiny = App.update(model_of(80, 4).with(id: "s1"), key_char("/")).model
   try Test.eq(App.update(tiny, down()).model.mention_selected, 0)
   Test.eq(texts(App.update(tiny, enter()).model.outbox), ["/"])
+end
+
+def questions_asked() -> Protocol.QuestionAsked
+  options = [
+    Protocol.QuestionOption(label: "Postgres", description: "One server"),
+    Protocol.QuestionOption(label: "SQLite"),
+  ]
+
+  checks = [Protocol.QuestionOption(label: "Lint"), Protocol.QuestionOption(label: "Tests")]
+  Protocol.QuestionAsked(
+    question_id: "q1",
+    call_id: "c1",
+    questions: [
+      Protocol.Question(question: "Which database?", header: "Database", options: options),
+      Protocol.Question(question: "Which checks?", header: "Checks", options: checks, multiple: true),
+    ],
+  )
+end
+
+def asked_model(prompt: String, replies: Channel[Protocol.AnswerQuestion]) -> App.Model
+  start = model_of(70, 24)
+  backend = start.backend.with(
+    answer_question: ->(_id, _question, request) {
+      _ = replies.send(request, 1000)
+      ok()
+    },
+  )
+
+  ready = start.with(id: "s1", backend: backend, prompt: prompt, cursor: prompt.length, turn: true)
+  shown = streamed(ready, 1, Protocol.Event.QuestionAsked(questions_asked()))
+  # The keys count at once: the guard has its own test.
+  shown.with(questions: guarded(shown.questions, 0))
+end
+
+def guarded(panel: Questions.Panel, ms: Int) -> Questions.Panel = panel.with(guard_ms: ms)
+
+# The keys pick an option of each question, or type an answer of the user's own, and the last Enter sends them all.
+def test_the_panel_answers_the_questions_of_the_model() -> Result[Void]
+  replies: Channel[Protocol.AnswerQuestion] = Channel.new(2)
+  model = asked_model("", replies)
+  screen = rows(model).join("\n")
+  for text in ["question 1/2 · Database: Which database?", "1. Postgres — One server", "3. Your own answer:"]
+    try Test.assert(screen.include?(text), screen)
+  end
+
+  for msg in [key_char("3"), key_char("M"), key_char("y"), backspace(), enter()]
+    model = App.update(model, msg).model
+  end
+
+  try Test.assert(rows(model).join("\n").include?("question 2/2 · Checks"), rows(model).join("\n"))
+  down = key(TUI.Key.Down, TUI.Mods())
+  back = key(TUI.Key.Left, TUI.Mods())
+  for msg in [
+    back,
+    key_char("x"),
+    enter(),
+    key_char(" "),
+    down,
+    key_char(" "),
+    down,
+    key_char("z"),
+    key(TUI.Key.Ctrl("u"), TUI.Mods()),
+    key_char("o"),
+    key_char("k"),
+    back,
+    enter(),
+  ]
+    model = App.update(model, msg).model
+  end
+
+  try Test.assert(rows(model).join("\n").include?("[x] Your own answer: ok"), rows(model).join("\n"))
+  sent = App.update(model, enter())
+  reply = run(sent.cmds[0])[0]
+  answers = [["Mx"], ["Lint", "Tests", "ok"]]
+  try Test.eq(replies.recv(1000), ok(Protocol.AnswerQuestion(answers: some(answers))))
+  done = App.update(sent.model, reply).model
+  try Test.eq([done.questions.pending.size.to_s, done.prompt], ["0", ""])
+
+  stopped = App.update(asked_model("", replies), escape())
+  _ = run(stopped.cmds[0])
+  Test.eq(replies.recv(1000), ok(Protocol.AnswerQuestion(dismiss: some(true))))
+end
+
+# The first frame comes before any message. Letters typed over the options are the user's own answer, so an Enter after
+# them picks no option.
+def test_a_session_opens_on_its_waiting_question_and_letters_answer_it() -> Result[Void]
+  session = Protocol.Session(
+    id: "s1",
+    cwd: ".",
+    model: "m",
+    last_event_id: 5,
+    turn_id: some("t1"),
+    turn_from_event_id: some(4),
+    pending_approvals: [],
+    history: [],
+    pending_questions: [questions_asked()],
+  )
+
+  start = model_of(70, 24)
+  opened = try Session.resume(start.with(backend: start.backend.with(session: ->(_id: String) { ok(session) })), "s1")
+  try Test.assert(rows(opened).join("\n").include?("question 1/2 · Database"), rows(opened).join("\n"))
+  shown = App.update(opened, App.Msg.StatusTick).model
+  try Test.eq(shown.questions.focused, true)
+  ready = shown.with(questions: guarded(shown.questions, 0))
+  typed = App.update(App.update(ready, key_char("n")).model, key_char("o")).model
+  try Test.assert(rows(typed).join("\n").include?("Your own answer: no"), rows(typed).join("\n"))
+  for c in ["2", " ", "D", "B"]
+    ready = App.update(ready, key_char(c)).model
+  end
+
+  Test.assert(rows(ready).join("\n").include?("Your own answer: 2 DB"), rows(ready).join("\n"))
+end
+
+# The side panel takes the keys when it opens, and Esc closes it, also with the keys back at the question.
+def test_esc_closes_the_side_panel_and_not_the_question() -> Result[Void]
+  replies: Channel[Protocol.AnswerQuestion] = Channel.new(2)
+  model = asked_model("", replies)
+  log = Protocol.ServerLog(lines: ["ready"], warnings: [], warning_count: 0)
+  model = model.with(backend: model.backend.with(server_log: ->(_lines: Int) { ok(log) }))
+  logs = key(TUI.Key.Ctrl("p"), TUI.Mods())
+  opened = App.update(model, logs).model
+  try Test.eq([opened.side.some?, opened.questions.focused], [true, false])
+  for before in [opened, App.update(opened, tab()).model]
+    closed = App.update(before, escape()).model
+    try Test.eq([closed.side.some?, closed.stopping, closed.questions.sending.some?], [false, false, false])
+  end
+
+  Test.eq(opened.questions.pending.size, 1)
+end
+
+# The question comes while the editor of Ctrl+G is open, and is handled before the text that the editor gives.
+def test_text_from_the_editor_keeps_the_keys_from_a_question() -> Result[Void]
+  start = model_of(70, 24).with(id: "s1", turn: true, editing: true)
+  asked = streamed(start, 1, Protocol.Event.QuestionAsked(questions_asked()))
+  try Test.eq(asked.questions.focused, false)
+  # Also when the question had the keys.
+  held = asked.with(questions: guarded(App.update(asked, tab()).model.questions.with(focused: true), 0))
+  edited = App.update(held, App.Msg.Edited(ok("use the other branch"))).model
+  try Test.eq([edited.prompt, edited.questions.focused.to_s], ["use the other branch", "false"])
+  sent = App.update(edited, enter()).model
+  Test.eq([sent.prompt, sent.questions.sending.some?.to_s, sent.questions.at.to_s], ["", "false", "0"])
+end
+
+# With the question's Tab the side panel gives the keys up, and one owner is left.
+def test_tab_takes_the_keys_from_the_side_panel() -> Result[Void]
+  replies: Channel[Protocol.AnswerQuestion] = Channel.new(2)
+  model = asked_model("", replies)
+  log = Protocol.ServerLog(lines: ["ready"], warnings: [], warning_count: 0)
+  wide = App.update(model, App.Msg.Key(TUI.Event.Resize(160, 24))).model
+  wide = wide.with(backend: wide.backend.with(server_log: ->(_lines: Int) { ok(log) }))
+  opened = App.update(wide, key(TUI.Key.Ctrl("p"), TUI.Mods())).model
+  tabbed = App.update(opened, tab()).model
+  try Test.eq([tabbed.questions.focused, tabbed.side.unwrap!.focused], [true, false])
+  back = App.update(tabbed, key(TUI.Key.F(6), TUI.Mods())).model
+  Test.eq([back.questions.focused, back.side.unwrap!.focused], [false, true])
+end
+
+# An approval hides the question; what the user types meanwhile keeps the keys when the question is back.
+def test_a_question_that_an_approval_hid_does_not_take_the_keys_of_a_prompt() -> Result[Void]
+  replies: Channel[Protocol.AnswerQuestion] = Channel.new(2)
+  model = asked_model("", replies)
+  try Test.eq(model.questions.focused, true)
+  request = Protocol.ApprovalRequested(approval_id: "a1", call_id: "c2", tool: "bash", preview: "make", detail: "")
+  done = Protocol.ApprovalResolved(
+    approval_id: "a1",
+    decision: Protocol.Decision.Allow,
+    source: Protocol.ApprovalSource.Client,
+  )
+
+  hidden = streamed(model, 2, Protocol.Event.ApprovalRequested(request))
+  back = streamed(App.update(hidden, key_char("h")).model, 3, Protocol.Event.ApprovalResolved(done))
+  try Test.eq([back.prompt, back.questions.focused.to_s], ["h", "false"])
+  sent = App.update(back, enter()).model
+  try Test.eq([sent.prompt, sent.questions.pending.size.to_s], ["", "1"])
+  Test.eq(sent.questions.sending, none)
+end
+
+def streamed(model: App.Model, id: Int, event: Protocol.Event) -> App.Model
+  App.update(model, App.Msg.Stream(model.generation, [Client.Item.Event(some(id), event)])).model
+end
+
+# Questions that come while the user writes leave the keys to the prompt until Tab, and none counts right after it.
+def test_the_questions_do_not_take_the_keys_of_a_prompt() -> Result[Void]
+  replies: Channel[Protocol.AnswerQuestion] = Channel.new(2)
+  model = App.update(asked_model("draf", replies), key_char("t")).model
+  try Test.eq([model.prompt, model.questions.focused.to_s], ["draft", "false"])
+  focused = App.update(model, tab()).model
+  try Test.eq(focused.questions.focused, true)
+  early = App.update(focused.with(questions: guarded(focused.questions, 60_000)), enter())
+  try Test.eq([early.cmds.size.to_s, early.model.prompt], ["0", "draft"])
+  Test.eq(early.model.questions.sending, none)
 end
 
 # A pending approval takes the panel: the list is hidden and Tab goes to the approval. While a turn runs, Esc closes

@@ -1,0 +1,12 @@
+id: 1
+event: turn_started
+data: {"turn_id":"t1"}
+
+id: 2
+event: tool_started
+data: {"call_id":"c1","name":"question","summary":"2 questions","questions":[{"question":"Which database?","header":"Database","options":[{"label":"Postgres","description":"One server"},{"label":"SQLite","description":""}],"multiple":false},{"question":"Which checks?","header":"Checks","options":[{"label":"Lint","description":""},{"label":"Tests","description":""}],"multiple":true}]}
+
+id: 3
+event: question_asked
+data: {"question_id":"q1","call_id":"c1","questions":[{"question":"Which database?","header":"Database","options":[{"label":"Postgres","description":"One server"},{"label":"SQLite","description":""}],"multiple":false},{"question":"Which checks?","header":"Checks","options":[{"label":"Lint","description":""},{"label":"Tests","description":""}],"multiple":true}]}
+

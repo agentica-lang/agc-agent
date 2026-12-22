@@ -15,6 +15,9 @@ SEND_MS = 30_000
 RECONNECT_MS = 300
 MAX_RECONNECTS = 3
 MAX_RESYNCS = 2
+## What the model reads when no one can answer its questions.
+NOBODY = "nobody can answer: go on with your best judgement"
+ANSWER_TRIES = 3
 EXIT_INTERRUPTED = 130
 EXIT_TERMINATED = 143
 EXIT_FAILED = 1
@@ -99,6 +102,10 @@ struct Chat
   sources: Map[String, String] = {}
   pending: List[Protocol.ApprovalRequested] = []
   asked: Bool = false
+  ## The questions of the model that wait, the answers to the first ones so far, and whether the next is on the screen.
+  questions: List[Protocol.QuestionAsked] = []
+  answers: List[List[String]] = []
+  question_shown: Bool = false
   flow: Render.Flow = Render.Flow.Idle
   eof: Bool = false
   ## Streams that ended in a row without a subscription the server accepted.
@@ -255,6 +262,9 @@ def attach(chat: Chat, session: Protocol.Session, skip_replay: Bool) -> Chat
     shell: session.shell_id.some?,
     stopping: false,
     pending: session.pending_approvals,
+    questions: session.pending_questions,
+    answers: [],
+    question_shown: false,
     yolo: Yolo.attached(shown.yolo, session.turn_id, not skip_replay),
     asked: false,
     replay_until: session.last_event_id,
@@ -378,6 +388,9 @@ def on_event(chat: Chat, id: Optional[Int], event: Protocol.Event) -> Result[Ste
       )
     Protocol.Event.ApprovalRequested(request) -> shown.with(pending: added(shown.pending, request))
     Protocol.Event.ApprovalResolved(resolved) -> forgotten(shown, resolved.approval_id)
+    Protocol.Event.QuestionAsked(asked) if shown.questions.any? { |q| q.question_id == asked.question_id } -> shown
+    Protocol.Event.QuestionAsked(asked) -> shown.with(questions: shown.questions.push(asked))
+    Protocol.Event.QuestionResolved(resolved) -> unasked(shown, resolved.question_id)
     Protocol.Event.MessageQueued(queued) -> shown.with(yolo: Yolo.steered(shown.yolo, queued))
     Protocol.Event.ShellStarted(_) -> shown.with(used: true)
     Protocol.Event.ShellFinished(_) -> shown.with(shell: false, stopping: false, used: true)
@@ -398,6 +411,7 @@ def on_line(chat: Chat, raw: String) -> Result[Step]
   return answered(chat, text) if chat.asked
 
   return ok(Step(chat: chat)) if text == ""
+  return settled(prompted(question_answered(chat, text))) if chat.question_shown
 
   for request in option_list(Client.parse_shell(text))
     return shell(chat, request)
@@ -942,6 +956,64 @@ def forgotten(chat: Chat, approval_id: String) -> Chat
   chat.with(pending: rest)
 end
 
+# The questions with the id wait no more, and the next ones are asked.
+def unasked(chat: Chat, question_id: String) -> Chat
+  head = not chat.questions.empty? and chat.questions[0].question_id == question_id
+  rest = chat.with(questions: chat.questions.select { |q| q.question_id != question_id })
+  return rest.with(answers: [], question_shown: false) if head
+
+  rest
+end
+
+# The answer to the question on the screen; the last one sends them all.
+def question_answered(chat: Chat, text: String) -> Chat
+  asked = chat.questions[0].questions
+  answers = chat.answers.push(Render.answer_to(asked[chat.answers.size], text))
+  return chat.with(answers: answers, question_shown: false) if answers.size < asked.size
+
+  question_sent(chat, Protocol.AnswerQuestion(answers: some(answers)))
+end
+
+# Another client may have answered first: that is not a failure. A POST that failed leaves the last question to be
+# answered again.
+def question_sent(chat: Chat, request: Protocol.AnswerQuestion) -> Chat
+  id = chat.questions[0].question_id
+  case Client.answer_question(chat.server, chat.id, id, request)
+    ok(_) -> unasked(chat, id)
+    error(e) if e.kind == Protocol.KIND_QUESTION_RESOLVED or e.kind == Protocol.KIND_QUESTION_NOT_FOUND ->
+      unasked(note(chat, "[question] already answered"), id)
+    error(e) -> note(chat, "[error] the answer was not sent: #{e.message}")
+  end
+end
+
+# Asks the next question of the model. With the input at its end nobody can answer: the model is told, and goes on.
+def questioned(chat: Chat) -> Chat
+  state = chat
+  tries = 0
+  while state.eof and not state.questions.empty?
+    # The turn waits for the answer with no limit, so this client does not wait for the turn.
+    if tries == ANSWER_TRIES
+      message = "a question of the model could not be answered: its turn still waits"
+      return note(failed(state, "client.unanswered", message), "[error] #{message}").with(
+        questions: [],
+        turn: false,
+        status: EXIT_FAILED,
+      )
+    end
+
+    before = state.questions.size
+    state = question_sent(state, Protocol.AnswerQuestion(dismiss: some(true), message: some(NOBODY)))
+    tries += 1
+    if state.questions.size < before
+      tries = 0
+    end
+  end
+
+  return state if state.questions.empty? or state.question_shown
+
+  show(state, some(Render.question(state.questions[0].questions, state.answers.size))).with(question_shown: true)
+end
+
 # Asks the first pending approval once the replay is over; `--yolo` allows those of an own turn (see `Yolo`). With the
 # input at its end nobody can answer: every pending approval left is denied, however many come.
 def prompted(chat: Chat) -> Chat
@@ -955,11 +1027,14 @@ def prompted(chat: Chat) -> Chat
     else
       return state if state.asked
 
-      return show(state, some(Render.prompt(head))).with(asked: true)
+      # A question that was on the screen is asked again after it.
+      return show(state, some(Render.prompt(head))).with(asked: true, question_shown: false)
     end
   end
 
-  state
+  return state if not state.pending.empty? or state.last_event_id < state.replay_until
+
+  questioned(state)
 end
 
 # Answers the first pending approval; one whose answer failed is dropped, so nothing waits for it.

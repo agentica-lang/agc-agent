@@ -97,6 +97,14 @@ def toggled_focus(app: State.Model) -> State.Model
   end
 end
 
+## On a wide screen the side panel gives the keys back.
+def unfocused(app: State.Model) -> State.Model
+  case app.side
+    some(side) if Side.wide?(app.screen_width) -> app.with(side: some(side.with(focused: false)))
+    _ -> app
+  end
+end
+
 ## A press of the left button: on a wide screen the focus goes to the side it is on.
 def focused_by(app: State.Model, event: TUI.Event) -> State.Model
   case event

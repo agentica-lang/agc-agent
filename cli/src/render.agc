@@ -83,6 +83,43 @@ def answer(text: String) -> Optional[Protocol.Decision]
   end
 end
 
+## The question `index` of the ones asked together, with its options numbered.
+def question(asked: List[Protocol.Question], index: Int) -> Out
+  one = asked[index]
+  place = ""
+  if asked.size > 1
+    place = " #{index + 1}/#{asked.size}"
+  end
+
+  lines = ["[question#{place}] #{Client.printable(one.header)}: #{Client.printable(one.question)}"]
+  for i in 0...one.options.size
+    about = Client.printable(one.options[i].description)
+    if not about.empty?
+      about = " — #{about}"
+    end
+
+    lines = lines.push("  #{i + 1}. #{Client.printable(one.options[i].label)}#{about}")
+  end
+
+  line(lines.push(question_hint(one)).join("\n"))
+end
+
+def question_hint(question: Protocol.Question) -> String
+  return "type the answer (/stop to stop)" if question.options.empty?
+  return "answer? numbers such as 1,3, or your own text (/stop to stop)" if question.multiple
+
+  "answer? a number, or your own text (/stop to stop)"
+end
+
+## The answer that a line of the terminal gives: the options that its numbers name, else the line itself.
+def answer_to(question: Protocol.Question, text: String) -> List[String]
+  numbers = text.split(",").map { |part| part.strip.to_i.unwrap_or(0) }
+  named = numbers.all? { |n| n >= 1 and n <= question.options.size }
+  return [text] if not named or (numbers.size > 1 and not question.multiple)
+
+  numbers.uniq.map { |n| question.options[n - 1].label }
+end
+
 def history(messages: List[Protocol.Message], style: Style) -> String
   lines: List[String] = []
   for message in messages

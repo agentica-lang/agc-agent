@@ -45,14 +45,18 @@ struct Row
   buttons: List[Button] = []
 end
 
-## `head` is wrapped to `width` and `keys` packed into rows of it; `body` gets the number of rows left for it.
-def fit(head: String, keys: List[Key], body: Fn[Int, List[Row]], width: Int, room: Int) -> List[Row]
+## `head` is wrapped to `width` and `keys` packed into rows of it; `body` gets the number of rows left for it, at least
+## `least` when there is room for them and one row of the head.
+def fit(head: String, keys: List[Key], body: Fn[Int, List[Row]], width: Int, room: Int, least: Int = 0) -> List[Row]
   return [] if room <= 0
 
   # The first row of the head stays, so the panel always says what it asks; the last key rows go first.
-  packed = key_rows(keys, width).take(room - 1)
+  packed = key_rows(keys, width).take([room - 1 - least, 0].max.unwrap!)
   left = room - packed.size
-  head_rows = Transcript.wrap(head, width).take(left).map { |line| Row(text: line, look: Look.Head) }
+  head_rows = Transcript.wrap(head, width)
+    .take([left - least, 1].max.unwrap!)
+    .map { |line| Row(text: line, look: Look.Head) }
+
   body_rows = body.call(left - head_rows.size)
   head_rows + body_rows + packed
 end

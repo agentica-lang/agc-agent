@@ -50,7 +50,10 @@ def test_the_page_and_a_turn_over_the_cookie() -> Result[Void]
       "the served approval path does not restore colons for child approvals",
     )
 
-    for field in ["pending_approvals", "turn_from_event_id", "stop_reason", "\"allow\"", "\"deny\""]
+    for field in [
+      "pending_approvals", "pending_questions", "question_asked", "/questions/", "turn_from_event_id", "stop_reason",
+      "\"allow\"", "\"deny\"",
+    ]
       try Test.assert(page_text.include?(field), "the page is missing #{field}")
     end
 

@@ -4,6 +4,7 @@ import Client from "pkg/client/client"
 import TUI from "pkg/tui/tui"
 import Protocol from "pkg/protocol/protocol"
 import Approvals from "approvals"
+import Questions from "questions"
 import Components from "components"
 import Footer from "footer"
 import Input from "input"
@@ -322,12 +323,13 @@ def picker_rows(app: State.Model, room: Int) -> List[Layout.Row]
   end
 end
 
-# The approval asked, under the editor; none while the picker is open.
+# The approval asked, else the question of the model, under the editor; none while the picker is open.
 def approval_rows(app: State.Model, room: Int) -> List[Layout.Row]
   return [] if app.picker.some?
 
   asked = Approvals.rows(app.approvals, app.width, room)
   return asked if not asked.empty?
+  return Questions.rows(app.questions, app.width, room, app.side.none?) if State.asks?(app)
 
   case Files.mention_list(app)
     some(found) ->
@@ -359,6 +361,8 @@ def status(app: State.Model, width: Int) -> List[Footer.Span]
 
   if not app.approvals.pending.empty?
     state = state.push("approval waiting")
+  elsif not app.questions.pending.empty?
+    state = state.push("question waiting")
   end
 
   model = ""
