@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [finn-20261222105727] - 2026-12-22
+
 - The model can ask you with the new tool `question`, with options to pick or your own answer, and the turn waits for it. Answer in `finn`, `finn chat`, the web page or the OpenCode app; Esc (or `/stop`) dismisses the questions and stops the turn. `"questions": false` in the config file or `FINN_QUESTIONS=0` turns it off: do so for a program that uses the server API and does not answer `question_asked` (`POST /v1/sessions/ID/questions/QID`). A turn left with `--detach` that asks waits until you open its session. An older `finn` cannot answer: update it with the server. An extension can no longer name a tool `question`.
 - In `finn`, the line of the running subagents and the rows of `/agents` show how long each one has been running, in minutes: `◉ 1 subagent · s2 coder 3m (claude)`.
 
