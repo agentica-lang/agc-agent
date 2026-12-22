@@ -1735,7 +1735,9 @@ def test_the_next_question_has_its_guard() -> Result[Void]
   model = asked_model("", replies)
   ready = model.with(questions: long_shown(model.questions))
   twice = App.update(App.update(ready, enter()).model, enter()).model
-  Test.eq([twice.questions.at.to_s, twice.questions.sending.some?.to_s], ["1", "false"])
+  try Test.eq([twice.questions.at.to_s, twice.questions.sending.some?.to_s], ["1", "false"])
+  # The keys that end nothing do not wait.
+  Test.eq(App.update(twice, key(TUI.Key.Left, TUI.Mods())).model.questions.at, 0)
 end
 
 # The keys that the user gave to the prompt stay there after an approval, and an answer half written keeps them when a
@@ -1754,6 +1756,13 @@ def test_a_question_does_not_take_the_keys_back_nor_lose_them_while_writing() ->
   asked = streamed(away, 2, Protocol.Event.ApprovalRequested(request))
   back = streamed(asked, 3, Protocol.Event.ApprovalResolved(done))
   try Test.eq(back.questions.focused, false)
+
+  hidden = streamed(typing(model, "my"), 2, Protocol.Event.ApprovalRequested(request))
+  sent = App.update(typing(hidden, "go"), enter()).model
+  try Test.eq(
+    [sent.prompt, streamed(sent, 3, Protocol.Event.ApprovalResolved(done)).questions.focused.to_s],
+    ["", "false"],
+  )
 
   returned = App.update(typing(model, "my").with(editing: true), App.Msg.Edited(ok("!make"))).model
   Test.eq([returned.prompt, returned.questions.focused.to_s], ["!make", "true"])

@@ -215,7 +215,7 @@ In `finn` the question takes the place under the prompt, with its options:
 | Esc | close the side panel when one is open; else dismiss the questions and stop the turn |
 | Tab | go back to the prompt, or to the question |
 
-If you were writing when the question came, or a side panel has the keys, press Tab to answer. An approval that waits is asked first.
+If you were writing when the question came, or a side panel or a dialog had the keys, press Tab to answer. Once the keys are in the prompt, the question takes them only with Tab, and Esc there stops the turn as always. An approval that waits is asked first.
 
 In `finn chat`, type the number of an option, several as `1,3` when the question takes them, or your own text. While a question waits, any line you send is its answer. `/stop` dismisses the questions. `finn -p` has nobody to answer, so the model is told to go on by itself. In a session that you share with it, that also ends a question that waits on another screen.
 

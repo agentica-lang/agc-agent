@@ -344,12 +344,12 @@ end
 private
 
 # Whether something else took the keys from a question: a side panel or a dialog that opened, or text that came to the
-# prompt from elsewhere (an image, a message put back), but for a user who is writing an answer.
+# prompt from elsewhere (an image, a message put back). That text does not take them from an answer half written.
 def taken?(before: State.Model, app: State.Model) -> Bool
   return true if Sides.active?(app) and not Sides.active?(before)
   return true if State.dialog?(app) and not State.dialog?(before)
 
-  app.prompt != before.prompt and not Questions.writing?(app.questions)
+  app.prompt != before.prompt and not (State.asks?(app) and Questions.writing?(app.questions))
 end
 
 def handled(app: State.Model, msg: State.Msg) -> State.Model
