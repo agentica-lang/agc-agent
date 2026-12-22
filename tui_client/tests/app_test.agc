@@ -2661,6 +2661,32 @@ def test_running_subagents_line_shows_while_running_and_hides_when_idle() -> Res
   )
 end
 
+def test_each_poll_brings_the_run_time_of_a_subagent() -> Result[Void]
+  agent = Protocol.AgentSummary(
+    id: "s2",
+    state: "running",
+    provider: "anthropic",
+    model: "claude",
+    profile: "coder",
+    cwd: ".",
+    retained: false,
+  )
+
+  list = ->(ms: Int) { ok(Protocol.AgentList(agents: [agent.with(running_ms: some(ms))])) }
+  model = App.update(model_of(80, 10).with(id: "s1"), App.Msg.AgentsRead(0, list.call(59_999))).model
+  try Test.assert(rows(model).include?("◉ 1 subagent · s2 coder (claude) <1m"), "#{rows(model)}")
+
+  shown_at = {185_000: "3m", 3_900_000: "1h 5m"}
+  for ms in shown_at.keys
+    backend = model.backend.with(list_agents: ->(_id) { list.call(ms) })
+    ticked = App.update(model.with(backend: backend), App.Msg.StatusTick)
+    model = App.update(ticked.model, run(ticked.cmds[0])[0]).model
+    try Test.assert(rows(model).include?("◉ 1 subagent · s2 coder (claude) #{shown_at[ms]}"), "#{rows(model)}")
+  end
+
+  ok()
+end
+
 def test_agents_modal_lists_opens_transcript_and_stops_with_confirmation() -> Result[Void]
   c1 = Protocol.AgentSummary(
     id: "s2",
@@ -2671,6 +2697,7 @@ def test_agents_modal_lists_opens_transcript_and_stops_with_confirmation() -> Re
     cwd: ".",
     retained: false,
     worktree: some("feat-a"),
+    running_ms: some(185_000),
   )
 
   c2 = Protocol.AgentSummary(
@@ -2720,13 +2747,16 @@ def test_agents_modal_lists_opens_transcript_and_stops_with_confirmation() -> Re
     },
   )
 
-  model = model_of(90, 16).with(id: "s1", cwd: ".", backend: backend, prompt: "/agents", cursor: 7)
+  model = model_of(95, 16).with(id: "s1", cwd: ".", backend: backend, prompt: "/agents", cursor: 7)
   opened = App.update(model, enter())
   try Test.eq(opened.model.agents_panel.some?, true)
   try Test.eq(opened.cmds.size, 1)
   loaded = App.update(opened.model, run(opened.cmds[0])[0]).model
   screen = rows(loaded).join("\n")
-  try Test.assert(screen.include?("s2 · running · anthropic/claude · coder · worktree (feat-a) · (ephemeral)"), screen)
+  try Test.assert(
+    screen.include?("s2 · running 3m · anthropic/claude · coder · worktree (feat-a) · (ephemeral)"),
+    screen,
+  )
 
   try Test.assert(screen.include?("s3 · idle · openai/gpt-5 · tester · /other · (retained)"), screen)
 

@@ -1348,6 +1348,7 @@ def agent_summary(sessions: Sessions, parent_cwd: String, child: Entry) -> Proto
         cwd: snap.cwd,
         retained: child.header.retained,
         worktree: Agents.worktree_branch(parent_cwd, snap.cwd, sessions.options.env),
+        running_ms: running_ms(child, snap),
       )
     error(e) ->
       state = "idle"
@@ -1366,6 +1367,19 @@ def agent_summary(sessions: Sessions, parent_cwd: String, child: Entry) -> Proto
         worktree: Agents.worktree_branch(parent_cwd, child.summary.cwd, sessions.options.env),
       )
   end
+end
+
+def running_ms(child: Entry, snap: Protocol.Session) -> Optional[Int]
+  return none if snap.turn_id.none?
+
+  for actor in option_list(child.session)
+    case SessionActor.load(actor.address)
+      ok(load) -> return load.turn_ms
+      error(_) -> return none
+    end
+  end
+
+  none
 end
 
 def terminate(registry: Registry) -> Void

@@ -321,7 +321,13 @@ def handle(state: Session.State, msg: Session.Msg) -> Actor.Step[Session.State]
       Actor.continue(state)
     Session.Msg.Load(reply) ->
       running = state.turn.some? or state.shell.some?
-      Actor.reply(reply, Session.Load(running: running, asking: running and not state.pending.empty?))
+      load = Session.Load(
+        running: running,
+        asking: running and not state.pending.empty?,
+        turn_ms: state.turn.map { |turn| Time.monotonic_ms - turn.started_ms },
+      )
+
+      Actor.reply(reply, load)
       Actor.continue(state)
     Session.Msg.Subscribe(last, reply) -> Actor.continue(Stream.attach(state, last, reply))
     Session.Msg.Send(text, images, detached, id, reply) ->

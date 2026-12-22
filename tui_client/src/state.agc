@@ -478,3 +478,16 @@ end
 def running_agents(agents: List[Protocol.AgentSummary]) -> List[Protocol.AgentSummary]
   agents.select { |agent| agent.state == "running" }
 end
+
+## How long the turn of a child has run, in minutes, after a space; "" when the server does not say.
+def run_time(agent: Protocol.AgentSummary) -> String
+  for ms in option_list(agent.running_ms)
+    minutes = ms / 60_000
+    return " <1m" if minutes < 1
+    return " #{minutes}m" if minutes < 60
+
+    return " #{minutes / 60}h #{minutes % 60}m"
+  end
+
+  ""
+end

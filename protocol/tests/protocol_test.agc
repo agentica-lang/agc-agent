@@ -875,6 +875,7 @@ def test_agent_list_round_trips_with_and_without_worktree() -> Result[Void]
     cwd: "/tmp/repo/.finn/worktrees/c1",
     retained: true,
     worktree: some("finn/c1"),
+    running_ms: some(185_000),
   )
 
   without_worktree = Protocol.AgentSummary(
