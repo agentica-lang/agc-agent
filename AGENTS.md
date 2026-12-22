@@ -24,8 +24,8 @@ core/                the server: agent loop, tools, approval, sessions, extensio
                      of extensions)
 core/src/            one folder per domain: config/ (settings, CLI, the extension registry), http/ (the routes),
                      session/ (the registry of sessions; one session's actor, which calls turn.agc, stream.agc (the
-                     event fan-out) and branch.agc, with its state in state.agc; store.agc, the records of a session
-                     file, which reach the files only through the port of storage.agc (`disk`, or `memory` for tests);
+                     event fan-out), questions.agc (what the model asks the user) and branch.agc, with its state in
+                     state.agc; store.agc, the records of a session file, which reach the files only through the port of storage.agc (`disk`, or `memory` for tests);
                      the prompt; builtins.agc: the skills, MCP and the approval on the extension registry), agent/ (the
                      loop, compaction), providers/ (the presets and the user's providers, what a server offers, the
                      stored keys and logins, the model catalog, the images of a message: formats, limits, which
@@ -178,8 +178,8 @@ A package is added by the phase that needs it, never as an empty folder.
     `session` only `session/session`. No folder imports `http`. Every folder
     may import the top-level files `log.agc` and `xdg.agc`, which import no
     core folder. Inside `session`, only the actor's files (`actor`, `turn`,
-    `stream`, `branch`, `state`) import `turn`, `stream`, `branch` and
-    `state`. An import never has a `..` after its first folder.
+    `stream`, `branch`, `questions`, `state`) import `turn`, `stream`,
+    `branch`, `questions` and `state`. An import never has a `..` after its first folder.
   - There are no member tags, only `finn-<ts>` (below). A member's pin of a
     sibling names a `finn-<ts>` tag; inside the workspace it is read in place,
     so the pin only matters outside the repository. The `VERSION` constant of

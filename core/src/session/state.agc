@@ -8,6 +8,7 @@ import Agent from "../agent/agent"
 import Catalog from "../providers/catalog"
 import Images from "../providers/images"
 import CodeMode from "../tools/code_mode"
+import Question from "../tools/question"
 import Compaction from "../agent/compaction"
 import Config from "../config/config"
 import Extensions from "../config/registry"
@@ -110,6 +111,8 @@ struct Setup
   ceiling: Optional[String] = none
   ## Whether the session's profile shows a tool to the model; none shows every tool.
   shows: Optional[Fn[String, Bool]] = none
+  ## Whether the model has the tool `question`.
+  questions: Bool = false
   ## The session's profile as clients see it, and why it does not load (empty when it does): a turn is refused then,
   ## also after a provider switch. `system` is `base_system` with the profile's text.
   profile: Optional[Protocol.Profile] = none
@@ -191,6 +194,9 @@ enum Msg
   ## A child deleted since: detached work keeps it no longer.
   ChildGone(String)
   Ask(String, Agent.Ask, Channel[Protocol.Decision])
+  ## The turn's id, the call that asks, and its questions.
+  AskUser(String, String, List[Protocol.Question], Channel[Question.Reply])
+  AnswerQuestion(String, Protocol.AnswerQuestion, Actor.Reply[Result[Void]])
   Expire(String)
   Commit(String, List[LLM.Message], List[String], List[Agent.Queued])
   Compacted(String, Compaction.Compaction)
@@ -264,6 +270,12 @@ struct Waiting
   asked_ms: Int
 end
 
+## Questions that wait for the user.
+struct Asking
+  request: Protocol.QuestionAsked
+  reply: Channel[Question.Reply]
+end
+
 ## A message sent while a turn runs, until the turn reads it: the `message_id` its sender got, its text, and who
 ## sent it when the user did not (`child:ID` or `extension`; none for a user's message).
 struct Unread
@@ -331,6 +343,9 @@ struct State
   approvals: Int = 0
   ## The approvals answered, so a late answer is told it came late.
   resolved: List[String] = []
+  questions: List[Asking] = []
+  ## How many `question_asked` the session had, which number the next.
+  asked: Int = 0
   ## Since when no client is attached.
   alone_since: Optional[Int] = none
   ## Whether a client (an SSE subscriber, never an internal observer) attached at least once since the load: the

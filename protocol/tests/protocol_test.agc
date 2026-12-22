@@ -572,6 +572,53 @@ def test_requests_refuse_unknown_keys_and_empty_strings_but_events_and_replies_d
   Test.eq(Protocol.decode_event("resync", "{\"later\": 1}"), ok(Protocol.Event.Resync))
 end
 
+def test_the_questions_read_back_as_they_were_written() -> Result[Void]
+  question = Protocol.Question(
+    question: "Which one?",
+    header: "Pick",
+    options: [Protocol.QuestionOption(label: "A", description: "the first")],
+    multiple: true,
+  )
+
+  asked = Protocol.QuestionAsked(question_id: "q1", call_id: "c", questions: [question])
+  resolved = Protocol.QuestionResolved(question_id: "q1", source: Protocol.ApprovalSource.Client)
+  answers = [["A", "B"], []]
+  events = [
+    Protocol.Event.QuestionAsked(asked),
+    Protocol.Event.QuestionResolved(resolved.with(answers: some(answers))),
+    Protocol.Event.QuestionResolved(resolved.with(source: Protocol.ApprovalSource.Stop)),
+    Protocol.Event.ToolStarted(
+      Protocol.ToolStarted(call_id: "c", name: "question", summary: "s", questions: some([question])),
+    ),
+    Protocol.Event.ToolFinished(
+      Protocol.ToolFinished(call_id: "c", ok: true, summary: "s", duration_ms: 1, answers: some(answers)),
+    ),
+  ]
+
+  for event in events
+    try Test.eq(Protocol.decode_event(Protocol.event_name(event), Protocol.encode_event(event)), ok(event))
+  end
+
+  requests = [
+    Protocol.AnswerQuestion(answers: some(answers)),
+    Protocol.AnswerQuestion(dismiss: some(true)),
+    Protocol.AnswerQuestion(dismiss: some(true), message: some("nobody")),
+  ]
+
+  for request in requests
+    try Test.eq(Protocol.decode_answer_question(Protocol.encode_answer_question(request)), ok(request))
+  end
+
+  for bad in [
+    "{}", "{\"answers\": [], \"dismiss\": true}", "{\"answers\": [], \"message\": \"x\"}", "{\"dismiss\": false}",
+    "{\"dismiss\": true, \"message\": \"\"}",
+  ]
+    try Test.eq([bad, error_kind(Protocol.decode_answer_question(bad))], [bad, "protocol.invalid"])
+  end
+
+  ok()
+end
+
 def test_negative_numbers_are_refused() -> Result[Void]
   usage = "{\"input\": 1, \"output\": 1, \"cache_read\": 1, \"cache_write\": 1, \"context\": -1}"
   try Test.eq(error_kind(Protocol.decode_event("usage", usage)), "protocol.invalid")

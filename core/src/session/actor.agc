@@ -21,6 +21,7 @@ import Extensions from "../config/registry"
 import Branch from "branch"
 import Export from "export"
 import Profiles from "../config/profiles"
+import Questions from "questions"
 import Session from "state"
 import Store from "store"
 import Stream from "stream"
@@ -141,6 +142,10 @@ end
 
 def answer(address: Address[Session.Msg], approval_id: String, decision: Protocol.Decision) -> Result[Void]
   called_void(address) do |reply| Session.Msg.Answer(approval_id, decision, reply) end
+end
+
+def answer_question(address: Address[Session.Msg], id: String, request: Protocol.AnswerQuestion) -> Result[Void]
+  called_void(address) do |reply| Session.Msg.AnswerQuestion(id, request, reply) end
 end
 
 ## Ends the session when no turn runs; `session.busy` while one does.
@@ -290,10 +295,11 @@ end
 
 private
 
-# A turn that a restart cut, with its approvals still waiting.
+# A turn that a restart cut, with its approvals and questions still waiting.
 struct Cut
   turn_id: String
   approvals: List[String]
+  questions: List[String] = []
 end
 
 # A stop for a turn that is no longer the running one stops nothing.
@@ -321,7 +327,11 @@ def handle(state: Session.State, msg: Session.Msg) -> Actor.Step[Session.State]
       Actor.continue(state)
     Session.Msg.Load(reply) ->
       running = state.turn.some? or state.shell.some?
-      Actor.reply(reply, Session.Load(running: running, asking: running and not state.pending.empty?))
+      Actor.reply(
+        reply,
+        Session.Load(running: running, asking: running and not (state.pending.empty? and state.questions.empty?)),
+      )
+
       Actor.continue(state)
     Session.Msg.Subscribe(last, reply) -> Actor.continue(Stream.attach(state, last, reply))
     Session.Msg.Send(text, images, detached, id, reply) ->
@@ -352,6 +362,11 @@ def handle(state: Session.State, msg: Session.Msg) -> Actor.Step[Session.State]
       Actor.continue(state.with(watchers: watchers))
     Session.Msg.Answer(approval_id, decision, reply) ->
       Actor.continue(Turn.answer_approval(state, approval_id, decision, reply))
+    Session.Msg.AnswerQuestion(id, request, reply) ->
+      outcome = Questions.answered(state, id, request, reply)
+      return Actor.continue(Turn.stop_turn(outcome.state)) if outcome.stops
+
+      Actor.continue(outcome.state)
     Session.Msg.ParentAt(parent) -> Actor.continue(state.with(setup: state.setup.with(parent_at: some(parent))))
     Session.Msg.Close(reply) ->
       if state.turn.some? or state.shell.some?
@@ -403,6 +418,8 @@ def handle(state: Session.State, msg: Session.Msg) -> Actor.Step[Session.State]
       Actor.continue(state.with(detached_children: state.detached_children.select { |kept| kept != id }))
     Session.Msg.Ask(turn_id, call, reply) ->
       Actor.continue(if_current(state, turn_id, ->(s) { Turn.ask(s, call, reply) }))
+    Session.Msg.AskUser(turn_id, call_id, questions, reply) ->
+      Actor.continue(if_current(state, turn_id, ->(s) { Questions.ask(s, call_id, questions, reply) }))
     Session.Msg.Expire(turn_id) -> Actor.continue(if_current(state, turn_id, ->(s) { Turn.expire(s) }))
     Session.Msg.Take(turn_id, after, reply) -> Actor.continue(Turn.take(state, turn_id, after, reply))
     Session.Msg.Commit(turn_id, history, marks, read) ->
@@ -558,6 +575,7 @@ def session(state: Session.State) -> Protocol.Session
     profile: state.setup.profile,
     title: state.title,
     archived_ms: state.archived_ms,
+    pending_questions: state.questions.map { |waiting| waiting.request },
   )
 end
 
@@ -914,6 +932,7 @@ def restore(setup: Session.Setup, saved: Store.Saved) -> Session.State
     job_receipts: Turn.job_receipts_of(saved.job_receipts, saved.parked.map { |p| p.source }),
     turns: saved.turns,
     approvals: saved.approvals,
+    asked: saved.questions,
     resolved: resolved_ids(events),
     output: saved.usage.map { |u| u.output }.unwrap_or(0),
     context: Session.last_usage(events).context,
@@ -1020,6 +1039,10 @@ def cut_turn(events: List[Store.Logged]) -> Optional[Cut]
         cut = cut.map { |c| c.with(approvals: c.approvals.push(request.approval_id)) }
       Protocol.Event.ApprovalResolved(resolved) ->
         cut = cut.map { |c| c.with(approvals: c.approvals.select { |a| a != resolved.approval_id }) }
+      Protocol.Event.QuestionAsked(request) ->
+        cut = cut.map { |c| c.with(questions: c.questions.push(request.question_id)) }
+      Protocol.Event.QuestionResolved(resolved) ->
+        cut = cut.map { |c| c.with(questions: c.questions.select { |q| q != resolved.question_id }) }
       _ -> nil
     end
   end
@@ -1038,6 +1061,10 @@ def end_cut_turn(state: Session.State, cut: Cut, messages: Int, folded: Optional
     )
 
     out = Stream.emit(out.with(resolved: out.resolved.push(approval_id)), Protocol.Event.ApprovalResolved(resolved))
+  end
+
+  for question_id in cut.questions
+    out = Questions.resolved(out, question_id, Protocol.ApprovalSource.Stop, none)
   end
 
   history = out.history.take(messages)

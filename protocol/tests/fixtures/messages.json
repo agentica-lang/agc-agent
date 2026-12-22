@@ -24,6 +24,7 @@
     "turn_id": null,
     "turn_from_event_id": null,
     "shell_id": null,
+    "pending_questions": [],
     "pending_approvals": [],
     "history": [
       {"role": "user", "text": "Write hello.txt.", "id": "msg_1"},
@@ -53,6 +54,7 @@
     "turn_id": "t2",
     "turn_from_event_id": 50,
     "shell_id": null,
+    "pending_questions": [{"question_id": "q1", "call_id": "call_2", "questions": [{"question": "Which one?", "header": "Pick", "options": [], "multiple": false}]}],
     "pending_approvals": [
       {"approval_id": "a1", "call_id": "call_2", "tool": "bash", "preview": "rm -r b", "detail": "", "prefix": "rm"}
     ],

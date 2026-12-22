@@ -9,6 +9,7 @@
 import Errors from "errors"
 import Images from "images"
 import Kinds from "kinds"
+import Questions from "questions"
 import Requests from "requests"
 import Wire from "wire"
 
@@ -38,6 +39,8 @@ enum EventKind
   ShellFinished
   Todos
   CompactionFinished
+  QuestionAsked
+  QuestionResolved
 end
 
 ## Who resolved an approval.
@@ -115,6 +118,8 @@ struct ToolStarted
   name: String
   summary: String
   session: Optional[String] = none
+  ## What a call of `question` asks; none for another tool.
+  questions: Optional[List[Questions.Question]] = none
 end
 
 ## `summary` is the first line of the result; `output` its first lines (none when it has one line at most), cut to a
@@ -129,6 +134,8 @@ struct ToolFinished
   diff: Optional[String] = none
   ## The child session whose call it is; none for a call of the session itself.
   session: Optional[String] = none
+  ## What the user answered to a call of `question`, one list for each question.
+  answers: Optional[List[List[String]]] = none
 end
 
 ## `preview` is what the call touches: the path, or the command for `bash`; an `allow_session` answer allows the same
@@ -150,6 +157,14 @@ struct ApprovalResolved
   approval_id: String
   decision: Requests.Decision
   source: ApprovalSource
+end
+
+## The end of what `question_asked` told: the `answers` of a client, or none when it was dismissed (`source` is
+## `client`) or ended with its turn (`stop`).
+struct QuestionResolved
+  question_id: String
+  source: ApprovalSource
+  answers: Optional[List[List[String]]] = none
 end
 
 ## Token counts after a model call. `input`, `cache_read` and `cache_write` are that call's, `output` is the sum over
@@ -211,6 +226,7 @@ struct ToolStartedWire
   name: String
   summary: String
   session: JSON.Field[String]
+  questions: JSON.Field[List[Questions.Question]]
 end
 
 struct ToolFinishedWire
@@ -221,6 +237,7 @@ struct ToolFinishedWire
   output: Optional[String] = none
   diff: Optional[String] = none
   session: JSON.Field[String]
+  answers: JSON.Field[List[List[String]]]
 end
 
 struct ApprovalRequestedWire
@@ -347,10 +364,12 @@ enum Event
   ShellFinished(ShellFinished)
   Todos(Todos)
   CompactionFinished(CompactionFinished)
+  QuestionAsked(Questions.QuestionAsked)
+  QuestionResolved(QuestionResolved)
 end
 
 ## Every kind of event, in a fixed order.
-def event_kinds() -> List[EventKind] = Wire.chain(EventKind.TurnStarted, &following_kind)
+def event_kinds() -> List[EventKind] = EventKind.values
 
 def event_kind(event: Event) -> EventKind
   case event
@@ -371,6 +390,8 @@ def event_kind(event: Event) -> EventKind
     Event.ShellFinished(_) -> EventKind.ShellFinished
     Event.Todos(_) -> EventKind.Todos
     Event.CompactionFinished(_) -> EventKind.CompactionFinished
+    Event.QuestionAsked(_) -> EventKind.QuestionAsked
+    Event.QuestionResolved(_) -> EventKind.QuestionResolved
   end
 end
 
@@ -393,13 +414,15 @@ def kind_name(kind: EventKind) -> String
     EventKind.ShellFinished -> "shell_finished"
     EventKind.Todos -> "todos"
     EventKind.CompactionFinished -> "compaction_finished"
+    EventKind.QuestionAsked -> "question_asked"
+    EventKind.QuestionResolved -> "question_resolved"
   end
 end
 
 def parse_kind(name: String) -> Result[EventKind] = Wire.lookup(event_kinds(), &kind_name, "event", name)
 
 ## Every source of an approval's resolution, in a fixed order.
-def approval_sources() -> List[ApprovalSource] = Wire.chain(ApprovalSource.Client, &following_source)
+def approval_sources() -> List[ApprovalSource] = ApprovalSource.values
 
 def source_name(source: ApprovalSource) -> String
   case source
@@ -486,6 +509,15 @@ def encode_event(event: Event) -> String
     Event.ShellFinished(data) -> JSON.encode(data)
     Event.Todos(data) -> JSON.encode(data)
     Event.CompactionFinished(data) -> JSON.encode(data)
+    Event.QuestionAsked(data) -> JSON.encode(data)
+    Event.QuestionResolved(data) ->
+      JSON.encode(
+        QuestionResolvedWire(
+          question_id: data.question_id,
+          source: source_name(data.source),
+          answers: Wire.field(data.answers),
+        ),
+      )
   end
 end
 
@@ -584,6 +616,18 @@ def decode_event(name: String, data: String) -> Result[Event]
       return error("invalid compaction span", kind: Kinds.KIND_INVALID) if finished.from > finished.to
 
       ok(Event.CompactionFinished(finished))
+    EventKind.QuestionAsked -> ok(Event.QuestionAsked(try Wire.decode(data, Questions.QuestionAsked.codec)))
+    EventKind.QuestionResolved ->
+      wire = try Wire.decode(data, QuestionResolvedWire.codec)
+      ok(
+        Event.QuestionResolved(
+          QuestionResolved(
+            question_id: wire.question_id,
+            source: try parse_source(wire.source),
+            answers: Wire.optional(wire.answers),
+          ),
+        ),
+      )
   end
 end
 
@@ -625,6 +669,11 @@ def shape() -> List[String]
     Wire.record("Todo", Todo.members),
     Wire.record("Todos", Todos.members),
     Wire.record("CompactionFinished", CompactionFinished.members),
+    Wire.record("QuestionOption", Questions.QuestionOption.members),
+    Wire.record("Question", Questions.Question.members),
+    Wire.record("QuestionAsked", Questions.QuestionAsked.members),
+    Wire.record("QuestionResolved", QuestionResolved.members),
+    Wire.record("QuestionResolvedWire", QuestionResolvedWire.members),
     Wire.record("TurnFinished", TurnFinished.members),
     Wire.record("ResolvedWire", ResolvedWire.members),
     Wire.record("TurnStartedWire", TurnStartedWire.members),
@@ -761,7 +810,13 @@ end
 
 ## The call `wire` names, with its child session when it has one.
 def tool_started_of(wire: ToolStartedWire) -> ToolStarted
-  ToolStarted(call_id: wire.call_id, name: wire.name, summary: wire.summary, session: Wire.optional(wire.session))
+  ToolStarted(
+    call_id: wire.call_id,
+    name: wire.name,
+    summary: wire.summary,
+    session: Wire.optional(wire.session),
+    questions: Wire.optional(wire.questions),
+  )
 end
 
 def tool_finished_of(wire: ToolFinishedWire) -> ToolFinished
@@ -773,6 +828,7 @@ def tool_finished_of(wire: ToolFinishedWire) -> ToolFinished
     output: wire.output,
     diff: wire.diff,
     session: Wire.optional(wire.session),
+    answers: Wire.optional(wire.answers),
   )
 end
 
@@ -795,6 +851,7 @@ def started_wire(started: ToolStarted) -> ToolStartedWire
     name: started.name,
     summary: started.summary,
     session: text_field(started.session),
+    questions: Wire.field(started.questions),
   )
 end
 
@@ -807,6 +864,7 @@ def finished_wire(finished: ToolFinished) -> ToolFinishedWire
     output: finished.output,
     diff: finished.diff,
     session: text_field(finished.session),
+    answers: Wire.field(finished.answers),
   )
 end
 
@@ -839,6 +897,12 @@ struct ResolvedWire
   source: String
 end
 
+struct QuestionResolvedWire
+  question_id: String
+  source: String
+  answers: JSON.Field[List[List[String]]]
+end
+
 struct TurnStartedWire
   turn_id: String
   history_size: JSON.Field[Int]
@@ -854,37 +918,6 @@ struct TurnFinishedWire
   stop_reason: String
   history_size: JSON.Field[Int]
   max_tokens: JSON.Field[Int]
-end
-
-def following_kind(kind: EventKind) -> Optional[EventKind]
-  case kind
-    EventKind.TurnStarted -> some(EventKind.TextDelta)
-    EventKind.TextDelta -> some(EventKind.ThinkingDelta)
-    EventKind.ThinkingDelta -> some(EventKind.ToolStarted)
-    EventKind.ToolStarted -> some(EventKind.ToolFinished)
-    EventKind.ToolFinished -> some(EventKind.ApprovalRequested)
-    EventKind.ApprovalRequested -> some(EventKind.ApprovalResolved)
-    EventKind.ApprovalResolved -> some(EventKind.Usage)
-    EventKind.Usage -> some(EventKind.TurnFinished)
-    EventKind.TurnFinished -> some(EventKind.Error)
-    EventKind.Error -> some(EventKind.Resync)
-    EventKind.Resync -> some(EventKind.MessageQueued)
-    EventKind.MessageQueued -> some(EventKind.MessageDelivered)
-    EventKind.MessageDelivered -> some(EventKind.ShellStarted)
-    EventKind.ShellStarted -> some(EventKind.ShellFinished)
-    EventKind.ShellFinished -> some(EventKind.Todos)
-    EventKind.Todos -> some(EventKind.CompactionFinished)
-    EventKind.CompactionFinished -> none
-  end
-end
-
-def following_source(source: ApprovalSource) -> Optional[ApprovalSource]
-  case source
-    ApprovalSource.Client -> some(ApprovalSource.Timeout)
-    ApprovalSource.Timeout -> some(ApprovalSource.Stop)
-    ApprovalSource.Stop -> some(ApprovalSource.Rule)
-    ApprovalSource.Rule -> none
-  end
 end
 
 def following_reason(reason: StopReason) -> Optional[StopReason]

@@ -30,6 +30,7 @@ Finn reads environment variables when the server starts, and a few JSON files. A
 | `providers` | OpenAI-compatible APIs of your own ([Providers](providers.md#your-own-provider)) |
 | `require_trust` | `true` lets only the [trusted folders](#trusted-folders) load their own rules, skills, commands, profiles and MCP servers, and start worktrees; by default every folder does (read when the server starts: restart it after a change) |
 | `confine_files` | `true` keeps the file tools in the session folder; by default they reach any path ([The session folder](tools.md#the-session-folder)) |
+| `questions` | `true` gives the model the tool `question`, which asks the user and waits for the answer. Off by default: only a program that uses the [server API](server.md) can answer for now |
 | `mouse` | `false` starts `finn` with the mouse reporting off (the server reads it when it starts: restart it after a change), so the terminal selects text with a plain drag; `/mouse` turns it on ([Copying text](cli.md#copying-text)) |
 | `clipboard`, `clipboard_command` | how `finn` copies a selection: `auto` (the default) picks tmux, a tool of the local display or OSC 52; `osc52`, `tmux` or `command` forces one, and `command` runs the program that `clipboard_command` lists, such as `["xclip", "-selection", "clipboard"]` ([Copying text](cli.md#copying-text)) |
 | `keys` | change the keys of `finn`: an object from an action to a key, such as `{"thinking_level": "f3", "logs": "f9"}`; case is ignored, a name has no spaces inside, the old key of an action that moved stops working, and Esc is fixed ([Keys of the full screen](cli.md#keys-of-the-full-screen)) |
@@ -152,6 +153,7 @@ A config file that does not read stays as it was, with the reason as a warning: 
 | `FINN_HOME` | the install, the folder with `docs/`: `bin/finn` sets it, for the [skill `finn`](skills.md#the-finn-skill) and `finn docs` |
 | `FINN_MCP_CONFIG` | the JSON file of MCP servers, in place of `~/.config/finn/mcp.json` ([MCP](mcp.md)) |
 | `FINN_CODE_MODE` | `0` turns off code mode, the `run_script` tool, as `--no-codemode` does; on by default ([Tools](tools.md#code-mode)) |
+| `FINN_QUESTIONS` | `1` turns on the tool `question`, `0` turns it off, over `questions` of the config file |
 | `FINN_RESTART` | `1` restarts a server of another version without asking, as `--restart` does ([versions](cli.md#versions)) |
 | `FINN_MONTY` | a Monty 1.6.0 binary you trust, for code mode |
 | `FINN_CONTEXT_WINDOW` | the model's context window in tokens, for compaction; a limit of the model in `models` goes first |

@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- The model can ask the user with the new tool `question`, and waits for the answer. It is off until the clients can answer: `"questions": true` in the config file or `FINN_QUESTIONS=1` turns it on for a program that uses the server API (`question_asked`, `POST /v1/sessions/ID/questions/QID`). An extension can no longer name a tool `question`.
+
 ## [finn-20261221121108] - 2026-12-21
 
 - In `finn`, Ctrl+G still opens the editor after `/new`, `/resume`, `/tree` or `/fork`. It said "no private folder to edit the prompt in". The keys of the config file and `/mouse` off are kept too: they went back to the defaults.

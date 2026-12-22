@@ -965,6 +965,16 @@ def answer(sessions: Sessions, id: String, approval_id: String, decision: Protoc
   end
 end
 
+## Answers or dismisses the questions `question_id` of the session.
+def answer_question(
+  sessions: Sessions,
+  id: String,
+  question_id: String,
+  request: Protocol.AnswerQuestion,
+) -> Result[Void]
+  SessionActor.answer_question(try find(sessions, id), question_id, request)
+end
+
 ## The full id of a bare `approval_id` on its own session, for a client that answers without the owner part (`aN`
 ## for `SESSION:aN`); none when the session has no such pending ask. A session of its own needs no alias: its ids
 ## are bare already.
@@ -1998,6 +2008,7 @@ def entry(
     compact_percent: options.compact_percent,
     model_limits: options.model_limits,
     code_mode: options.code_mode,
+    questions: options.questions,
     max_tokens: options.max_tokens,
     catalog: options.catalog,
     take_ms: options.take_ms,

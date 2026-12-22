@@ -37,6 +37,11 @@ KIND_APPROVAL_NOT_FOUND = "approval.not_found"
 ## turn stopped (`409`). The `approval_resolved` event tells who answered.
 KIND_APPROVAL_RESOLVED = "approval.resolved"
 
+KIND_QUESTION_NOT_FOUND = "question.not_found"
+
+## An answer that came after the question was answered, dismissed or ended with its turn (`409`).
+KIND_QUESTION_RESOLVED = "question.resolved"
+
 ## A shell command that a deny rule of the config refuses (`403`).
 KIND_SHELL_DENIED = "shell.denied"
 
@@ -83,6 +88,8 @@ def shape() -> List[String]
     KIND_SESSION_UNAVAILABLE,
     KIND_APPROVAL_NOT_FOUND,
     KIND_APPROVAL_RESOLVED,
+    KIND_QUESTION_NOT_FOUND,
+    KIND_QUESTION_RESOLVED,
     KIND_SHELL_DENIED,
     KIND_LOGIN_REJECTED,
     KIND_LOGIN_STORAGE,

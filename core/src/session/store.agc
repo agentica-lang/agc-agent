@@ -106,6 +106,7 @@ struct Saved
   ## The last event id of the whole file, the number of its approval requests and of its turns, and its last `usage`.
   last_id: Int = 0
   approvals: Int = 0
+  questions: Int = 0
   turns: Int = 0
   usage: Optional[Protocol.Usage] = none
   ## The output of the commands since the last user message that go to the model before the next one.
@@ -1033,6 +1034,7 @@ def totals(saved: Saved, entries: Entries) -> Saved
   last_id = 0
   reserved = 0
   approvals = 0
+  questions = 0
   users = 0
   started = 0
   usage: Optional[JSON.Value] = none
@@ -1055,6 +1057,10 @@ def totals(saved: Saved, entries: Entries) -> Saved
 
         if name == "approval_requested"
           approvals = approvals + 1
+        end
+
+        if name == "question_asked"
+          questions = questions + 1
         end
 
         if name == "turn_started"
@@ -1080,6 +1086,7 @@ def totals(saved: Saved, entries: Entries) -> Saved
     last_id: last_id,
     reserved: reserved,
     approvals: approvals,
+    questions: questions,
     turns: [users, started].max.unwrap!,
     usage: usage_of(usage),
     model: settings.model,

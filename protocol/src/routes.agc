@@ -32,6 +32,10 @@ def approval_path(session_id: String, approval_id: String) -> String
   "#{session_path(session_id)}/approvals/#{approval_id}"
 end
 
+def question_path(session_id: String, question_id: String) -> String
+  "#{session_path(session_id)}/questions/#{question_id}"
+end
+
 def stop_path(session_id: String) -> String = "#{session_path(session_id)}/stop"
 
 def compact_path(session_id: String) -> String = "#{session_path(session_id)}/compact"
@@ -88,6 +92,7 @@ def shape() -> List[String]
     events_path("ID"),
     messages_path("ID"),
     approval_path("ID", "A"),
+    question_path("ID", "Q"),
     stop_path("ID"),
     compact_path("ID"),
     tree_path("ID"),

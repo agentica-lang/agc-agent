@@ -301,7 +301,7 @@ end
 def test_the_confinement_of_the_file_tools_is_off_unless_asked() -> Result[Void]
   dir = "#{System.env("TMPDIR").unwrap_or("/tmp")}/core-confine-#{Random.int(0, 999999999)}"
   try Dir.mkdir_private(dir)
-  try File.write_text("#{dir}/on.json", "{\"confine_files\": true}")
+  try File.write_text("#{dir}/on.json", "{\"confine_files\": true, \"questions\": true}")
   bare = try Config.from_env(->(n) { located({}, n) })
   from_file = try Config.from_env(->(n) { located({"FINN_CONFIG": "#{dir}/on.json"}, n) })
   from_env = try Config.from_env(->(n) { located({"FINN_CONFINE_FILES": "1"}, n) })
@@ -323,6 +323,7 @@ def test_the_confinement_of_the_file_tools_is_off_unless_asked() -> Result[Void]
     [false, true, true, false],
   )
 
+  try Test.eq([bare.questions, from_file.questions], [false, true])
   try Test.eq(set_over_bad.confine_files, true)
   try Test.eq(set_over_bad.files_command, ["rg"])
   try Test.eq([odd.ok?, bad_key.ok?, bad_mouse.ok?], [false, false, false])
