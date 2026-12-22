@@ -329,7 +329,7 @@ def approval_rows(app: State.Model, room: Int) -> List[Layout.Row]
 
   asked = Approvals.rows(app.approvals, app.width, room)
   return asked if not asked.empty?
-  return Questions.rows(app.questions, app.width, room) if State.asks?(app)
+  return Questions.rows(app.questions, app.width, room, app.side.none?) if State.asks?(app)
 
   case Files.mention_list(app)
     some(found) ->

@@ -1637,7 +1637,29 @@ def test_a_session_opens_on_its_waiting_question_and_letters_answer_it() -> Resu
   try Test.eq(shown.questions.focused, true)
   ready = shown.with(questions: guarded(shown.questions, 0))
   typed = App.update(App.update(ready, key_char("n")).model, key_char("o")).model
-  Test.assert(rows(typed).join("\n").include?("Your own answer: no"), rows(typed).join("\n"))
+  try Test.assert(rows(typed).join("\n").include?("Your own answer: no"), rows(typed).join("\n"))
+  for c in ["2", " ", "D", "B"]
+    ready = App.update(ready, key_char(c)).model
+  end
+
+  Test.assert(rows(ready).join("\n").include?("Your own answer: 2 DB"), rows(ready).join("\n"))
+end
+
+# The side panel takes the keys when it opens, and Esc closes it, also with the keys back at the question.
+def test_esc_closes_the_side_panel_and_not_the_question() -> Result[Void]
+  replies: Channel[Protocol.AnswerQuestion] = Channel.new(2)
+  model = asked_model("", replies)
+  log = Protocol.ServerLog(lines: ["ready"], warnings: [], warning_count: 0)
+  model = model.with(backend: model.backend.with(server_log: ->(_lines: Int) { ok(log) }))
+  logs = key(TUI.Key.Ctrl("p"), TUI.Mods())
+  opened = App.update(model, logs).model
+  try Test.eq([opened.side.some?, opened.questions.focused], [true, false])
+  for before in [opened, App.update(opened, tab()).model]
+    closed = App.update(before, escape()).model
+    try Test.eq([closed.side.some?, closed.stopping, closed.questions.sending.some?], [false, false, false])
+  end
+
+  Test.eq(opened.questions.pending.size, 1)
 end
 
 # An approval hides the question; what the user types meanwhile keeps the keys when the question is back.

@@ -248,6 +248,8 @@ def update(model: State.Model, msg: State.Msg) -> TUI.Step[State.Model, State.Ms
   if State.asks?(app) and (not State.asks?(model) or not app.questions.seen)
     busy = app.prompt != "" or Sides.active?(app)
     app = app.with(questions: Questions.appeared(app.questions, busy, app.now))
+  elsif Sides.active?(app) and not Sides.active?(model)
+    app = app.with(questions: app.questions.with(focused: false))
   end
 
   if model.device_serial != app.device_serial or app.exit.some? or app.failure.some?
@@ -383,7 +385,8 @@ def handled(app: State.Model, msg: State.Msg) -> State.Model
         none -> answered
       end
 
-    State.Msg.QuestionAnswered(question_id, result) ->
+    State.Msg.QuestionAnswered(opened, _, _) if opened != app.opened -> app
+    State.Msg.QuestionAnswered(_, question_id, result) ->
       outcome = Questions.answered(app.questions, question_id, result)
       settled = app.with(questions: outcome.panel)
       outcome.note.map { |text| State.noted(settled, text) }.unwrap_or(settled)

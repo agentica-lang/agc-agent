@@ -475,7 +475,10 @@ APP_BODY = <<~HTML
         headers: {"content-type": "application/json"},
         body: JSON.stringify(body),
       });
-      if (!reply.ok && reply.status !== 404 && reply.status !== 409) { problem = await reply.text(); }
+      if (!reply.ok && reply.status !== 404 && reply.status !== 409) {
+        problem = await reply.text();
+        try { problem = JSON.parse(problem).message || problem; } catch (e) { }
+      }
     } catch (e) {
       problem = e.message;
     }

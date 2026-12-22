@@ -20,12 +20,15 @@ def questioned(app: State.Model, event: TUI.Event) -> State.Model
   after = app.with(questions: outcome.panel)
   backend = app.backend
   id = app.id
+  opened = app.opened
   case outcome.request
     some(request) ->
       asked = app.questions.pending[0].question_id
       State.effect(
         after,
-        TUI.Cmd.Run(-> { State.Msg.QuestionAnswered(asked, backend.answer_question.call(id, asked, request)) }),
+        TUI.Cmd.Run(
+          -> { State.Msg.QuestionAnswered(opened, asked, backend.answer_question.call(id, asked, request)) },
+        ),
       )
     none -> after
   end

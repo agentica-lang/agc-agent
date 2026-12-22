@@ -290,8 +290,8 @@ enum Msg
   Signal(Optional[System.Signal])
   ## The items of the stream of a generation, so the messages of an old stream are dropped.
   Stream(Int, List[Client.Item])
-  ## The reply of the server to the answer of the questions with the id.
-  QuestionAnswered(String, Result[Void])
+  ## The reply of the server to the answer of the questions with the id, in the session opened as that number.
+  QuestionAnswered(Int, String, Result[Void])
   ## The reply of the server to the answer of an approval.
   Answered(String, Result[Void])
   ## A note for the transcript (a compaction's end).
@@ -402,6 +402,13 @@ def listen(signals: Channel[System.Signal]) -> TUI.Cmd[Msg]
 end
 
 def cursor(app: Model) -> Int = Prompt.clamp(app.prompt, app.cursor)
+
+def escape?(event: TUI.Event) -> Bool
+  case event
+    TUI.Event.Key(TUI.Key.Escape, _) -> true
+    _ -> false
+  end
+end
 
 def ctrl_c?(event: TUI.Event) -> Bool
   case event

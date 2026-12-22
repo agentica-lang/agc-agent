@@ -66,7 +66,6 @@ def clears_selection?(app: State.Model, event: TUI.Event) -> Bool
         app.selection.some? and
         app.side.some? and
         not app.approvals.focused and
-        not (State.asks?(app) and app.questions.focused) and
         app.picker.none? and
         app.key_for.none? and
         app.device.none?
@@ -101,7 +100,9 @@ def keyed(app: State.Model, event: TUI.Event) -> State.Model
 
   return app if Approvals.captures?(app.approvals, event)
 
-  if State.asks?(app) and not Views.panel(app).empty? and Questions.captures?(app.questions, event)
+  # Esc closes an open side panel first, as the hints say.
+  closing = app.side.some? and State.escape?(event)
+  if State.asks?(app) and not closing and not Views.panel(app).empty? and Questions.captures?(app.questions, event)
     return Answering.questioned(app, event)
   end
 

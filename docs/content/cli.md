@@ -212,12 +212,12 @@ In `finn` the question takes the place under the prompt, with its options:
 | letters, or a paste | write an answer of your own |
 | Enter | take the answer, and go on to the next question or send them all |
 | Left | go back to the question before |
-| Esc | dismiss the questions and stop the turn |
+| Esc | close the side panel when one is open; else dismiss the questions and stop the turn |
 | Tab | go back to the prompt, or to the question |
 
-If you were writing when the question came, the keys stay in the prompt until you press Tab. An approval that waits is asked first.
+If you were writing when the question came, or a side panel has the keys, press Tab to answer. An approval that waits is asked first.
 
-In `finn chat`, type the number of an option, several as `1,3` when the question takes them, or your own text. `/stop` dismisses the questions. `finn -p` has nobody to answer, so the model is told to go on by itself. In a session that you share with it, that also ends a question that waits on another screen.
+In `finn chat`, type the number of an option, several as `1,3` when the question takes them, or your own text. While a question waits, any line you send is its answer. `/stop` dismisses the questions. `finn -p` has nobody to answer, so the model is told to go on by itself. In a session that you share with it, that also ends a question that waits on another screen.
 
 You can also answer from the web page or the [OpenCode app](opencode-app.md#answer-a-question): the first answer counts. A session that you left working with `--detach` waits until you open it. To never be asked, set [`questions`](config.md#the-users-config-file) to `false`.
 

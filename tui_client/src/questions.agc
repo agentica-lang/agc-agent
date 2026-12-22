@@ -36,6 +36,8 @@ struct Draft
   row: Int = 0
   marked: List[String] = []
   typed: String = ""
+  ## The digits that moved the cursor last: they begin the own answer when text follows them, as in "2 servers".
+  digits: String = ""
 end
 
 ## What a key did: the panel after it, and the answer to send for its first questions, if any.
@@ -93,7 +95,7 @@ end
 ## A key that the panel takes.
 def pressed(panel: Panel, event: TUI.Event, now: Int) -> Outcome
   still = Outcome(panel: panel)
-  return still if panel.sending.some? or now - panel.shown_at < panel.guard_ms
+  return still if now - panel.shown_at < panel.guard_ms or (panel.sending.some? and not tab?(event))
 
   draft = panel.drafts[panel.at]
   question = shown(panel)
@@ -101,9 +103,9 @@ def pressed(panel: Panel, event: TUI.Event, now: Int) -> Outcome
   case event
     TUI.Event.Key(TUI.Key.Tab, _) -> Outcome(panel: panel.with(focused: not panel.focused, shown_at: now))
     TUI.Event.Key(TUI.Key.Escape, _) -> sent(panel, Protocol.AnswerQuestion(dismiss: some(true)))
-    TUI.Event.Key(TUI.Key.Up, _) -> drafted(panel, draft.with(row: [draft.row - 1, 0].max.unwrap!))
+    TUI.Event.Key(TUI.Key.Up, _) -> drafted(panel, draft.with(row: [draft.row - 1, 0].max.unwrap!, digits: ""))
     TUI.Event.Key(TUI.Key.Down, _) ->
-      drafted(panel, draft.with(row: [draft.row + 1, question.options.size].min.unwrap!))
+      drafted(panel, draft.with(row: [draft.row + 1, question.options.size].min.unwrap!, digits: ""))
     TUI.Event.Key(TUI.Key.Left, _) if panel.at > 0 -> Outcome(panel: panel.with(at: panel.at - 1))
     TUI.Event.Key(TUI.Key.Enter, mods) if not mods.alt -> entered(panel)
     TUI.Event.Key(TUI.Key.Backspace, _) if own ->
@@ -118,10 +120,13 @@ def pressed(panel: Panel, event: TUI.Event, now: Int) -> Outcome
     TUI.Event.Char(" ", _) if question.multiple -> drafted(panel, toggled(draft, question))
     TUI.Event.Char(c, _) ->
       number = c.to_i.unwrap_or(0)
-      return still if c == " "
+      return still if c == " " and draft.digits == ""
       return typed(panel, c) if number < 1 or number > question.options.size + 1
 
-      drafted(panel, draft.with(row: number - 1))
+      # The number of the own answer only goes there.
+      return drafted(panel, draft.with(row: number - 1, digits: "")) if number > question.options.size
+
+      drafted(panel, draft.with(row: number - 1, digits: "#{draft.digits}#{c}"))
     _ -> still
   end
 end
@@ -138,8 +143,9 @@ def answered(panel: Panel, question_id: String, result: Result[Void]) -> Outcome
   end
 end
 
-## The panel in at most `room` rows: the question, its options around the cursor, and the keys.
-def rows(panel: Panel, width: Int, room: Int) -> List[Layout.Row]
+## The panel in at most `room` rows: the question, its options around the cursor, and the keys. `escapes` says whether
+## Esc is the panel's, and not of a side panel that it closes first.
+def rows(panel: Panel, width: Int, room: Int, escapes: Bool) -> List[Layout.Row]
   return [] if panel.pending.empty?
 
   question = shown(panel)
@@ -153,7 +159,7 @@ def rows(panel: Panel, width: Int, room: Int) -> List[Layout.Row]
   body = ->(left: Int) { options(panel, question, width, left) }
   # However long the question is, the options around the cursor show.
   least = [question.options.size + 1, LEAST_OPTIONS].min.unwrap!
-  Layout.fit(head, keys(panel, question), body, width, room, least)
+  Layout.fit(head, keys(panel, question, escapes), body, width, room, least)
 end
 
 private
@@ -169,14 +175,21 @@ end
 # Text goes to the user's own answer from any row, so Enter after it never picks an option.
 def typed(panel: Panel, text: String) -> Outcome
   draft = panel.drafts[panel.at]
-  drafted(panel, draft.with(row: shown(panel).options.size, typed: "#{draft.typed}#{text}"))
+  drafted(panel, draft.with(row: shown(panel).options.size, typed: "#{draft.typed}#{draft.digits}#{text}", digits: ""))
+end
+
+def tab?(event: TUI.Event) -> Bool
+  case event
+    TUI.Event.Key(TUI.Key.Tab, _) -> true
+    _ -> false
+  end
 end
 
 def toggled(draft: Draft, question: Protocol.Question) -> Draft
   label = question.options[draft.row].label
-  return draft.with(marked: draft.marked.select { |one| one != label }) if draft.marked.include?(label)
+  return draft.with(marked: draft.marked.select { |one| one != label }, digits: "") if draft.marked.include?(label)
 
-  draft.with(marked: draft.marked.push(label))
+  draft.with(marked: draft.marked.push(label), digits: "")
 end
 
 # Enter takes the answer and goes on to the next question, or sends them all. An own answer with no text does nothing.
@@ -280,7 +293,7 @@ def box(marked: Bool) -> String
   "[ ] "
 end
 
-def keys(panel: Panel, question: Protocol.Question) -> List[Layout.Key]
+def keys(panel: Panel, question: Protocol.Question, escapes: Bool) -> List[Layout.Key]
   return [Layout.Key(label: "sending the answer…")] if panel.sending.some?
 
   held = TUI.Mods()
@@ -301,5 +314,9 @@ def keys(panel: Panel, question: Protocol.Question) -> List[Layout.Key]
     labels = labels.push(Layout.Key(label: "← back", event: some(TUI.Event.Key(TUI.Key.Left, held))))
   end
 
-  labels + [Layout.Key(label: "Esc dismiss and stop"), Layout.Key(label: "Tab back to the prompt", event: tab)]
+  if escapes
+    labels = labels.push(Layout.Key(label: "Esc dismiss and stop"))
+  end
+
+  labels + [Layout.Key(label: "Tab back to the prompt", event: tab)]
 end
