@@ -1736,6 +1736,7 @@ def test_the_next_question_has_its_guard() -> Result[Void]
   ready = model.with(questions: long_shown(model.questions))
   twice = App.update(App.update(ready, enter()).model, enter()).model
   try Test.eq([twice.questions.at.to_s, twice.questions.sending.some?.to_s], ["1", "false"])
+  try Test.eq(App.update(twice, escape()).model.questions.sending, none)
   # The keys that end nothing do not wait.
   Test.eq(App.update(twice, key(TUI.Key.Left, TUI.Mods())).model.questions.at, 0)
 end
@@ -1765,7 +1766,9 @@ def test_a_question_does_not_take_the_keys_back_nor_lose_them_while_writing() ->
   )
 
   returned = App.update(typing(model, "my").with(editing: true), App.Msg.Edited(ok("!make"))).model
-  Test.eq([returned.prompt, returned.questions.focused.to_s], ["!make", "true"])
+  try Test.eq([returned.prompt, returned.questions.focused.to_s], ["!make", "true"])
+  covered = streamed(returned, 2, Protocol.Event.ApprovalRequested(request))
+  Test.eq(streamed(covered, 3, Protocol.Event.ApprovalResolved(done)).questions.focused, true)
 end
 
 def with_log(model: App.Model) -> App.Model
@@ -1792,6 +1795,7 @@ def test_a_click_takes_the_keys_from_a_question() -> Result[Void]
 
   # One owner too when the screen was narrow at the Tab.
   narrow = App.update(App.update(opened, App.Msg.Key(TUI.Event.Resize(70, 24))).model, tab()).model
+  try Test.eq(App.update(narrow, tab()).model.side.unwrap!.focused, true)
   widened = App.update(narrow, App.Msg.Key(TUI.Event.Resize(160, 24))).model
   try Test.eq([widened.questions.focused, widened.side.unwrap!.focused], [true, false])
   try Test.eq(App.update(widened, press_at(150, 5)).model.questions.focused, false)

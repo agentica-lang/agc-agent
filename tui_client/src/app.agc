@@ -151,7 +151,7 @@ end
 
 def terminal_cursor(model: State.Model) -> Optional[TUI.Cursor]
   return none if model.picker.some? or model.key_for.some? or model.device.some?
-  return none if model.mcp.some? or model.agents_panel.some? or model.popup.some?
+  return none if State.dialog?(model)
   return none if model.approvals.focused and not model.approvals.pending.empty?
   return none if State.asks?(model) and model.questions.focused
 
@@ -246,10 +246,13 @@ end
 def update(model: State.Model, msg: State.Msg) -> TUI.Step[State.Model, State.Msg]
   app = Sides.fit(handled(model.with(now: Time.monotonic_ms, clock_s: Time.now_ms / 1000), msg))
   if State.asks?(app) and (not State.asks?(model) or not app.questions.seen)
-    busy = app.prompt != "" or app.editing or Sides.active?(app)
+    writing = app.questions.seen and Questions.writing?(app.questions)
+    busy = (app.prompt != "" and not writing) or app.editing or Sides.active?(app)
     app = app.with(questions: Questions.appeared(app.questions, busy, app.now))
   elsif app.questions.focused and not model.questions.focused
     app = Sides.unfocused(app)
+  elsif model.questions.focused and not app.questions.focused and Sides.covers?(app)
+    app = Sides.focused(app)
   elsif taken?(model, app)
     app = app.with(questions: app.questions.with(focused: false))
   end

@@ -97,6 +97,11 @@ def toggled_focus(app: State.Model) -> State.Model
   end
 end
 
+## Whether the panel is over the transcript, on a narrow screen.
+def covers?(app: State.Model) -> Bool = app.side.some? and not Side.wide?(app.screen_width)
+
+def focused(app: State.Model) -> State.Model = app.with(side: app.side.map { |side| side.with(focused: true) })
+
 ## The side panel gives the keys back; on a narrow screen that counts once it is wide.
 def unfocused(app: State.Model) -> State.Model = app.with(side: app.side.map { |side| side.with(focused: false) })
 
