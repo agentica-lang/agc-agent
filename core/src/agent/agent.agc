@@ -974,7 +974,12 @@ end
 
 def checked_run(turn: Turn, call: LLM.ToolCall, marks: List[String]) -> Tools.TurnOutput
   if not shown?(turn, call.name)
-    return Tools.TurnOutput(output: Tools.Output(text: "the session's profile hides #{call.name}", is_error: true))
+    why = "the session's profile hides #{call.name}"
+    if call.name == Question.NAME
+      why = "the user cannot be asked in this session"
+    end
+
+    return Tools.TurnOutput(output: Tools.Output(text: why, is_error: true))
   end
 
   for problem in option_list(call.input_error)

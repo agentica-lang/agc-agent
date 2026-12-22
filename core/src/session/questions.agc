@@ -35,7 +35,12 @@ def wait(
     case reply.recv(1000)
       ok(answer) -> return answer
       error(_) if reply.closed? -> return gone
-      error(_) -> return gone if not Actor.cast(address, Session.Msg.Expire(turn_id), Session.CALL_MS).ok?
+      # A session that is only busy still holds the questions.
+      error(_) ->
+        case Actor.cast(address, Session.Msg.Expire(turn_id), Session.CALL_MS)
+          error(e) if e.kind != "channel.timeout" -> return gone
+          _ -> next
+        end
     end
   end
 

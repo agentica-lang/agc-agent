@@ -171,7 +171,7 @@ A task or follow-up with `deliverable: true` saves the child's whole answer as a
 A profile decides which tools the model of a session sees. Pick one for a new session with `--profile NAME`, or change it with `/profile NAME` between turns (`/profile` alone lists them, and Shift+Tab in `finn` goes to the next one; while a turn runs the change is refused). The session keeps its profile across a restart, a `/tree` move and a fork. There are two built in:
 
 - `build`, the default: every tool;
-- `plan`: `read_file`, `read_tool_output`, `glob`, `grep`, `todo_write` and `activate_skill`, with a note in the system prompt to change nothing. No `bash`, no writes, no MCP tools.
+- `plan`: `read_file`, `read_tool_output`, `glob`, `grep`, `todo_write`, `activate_skill` and `question` (when it is on), with a note in the system prompt to change nothing. No `bash`, no writes, no MCP tools.
 
 A profile is a file `NAME.md` in `~/.config/finn/profiles/` (`$XDG_CONFIG_HOME/finn/profiles/`), or in `.finn/profiles/` of a [trusted](config.md#trusted-folders) project, which wins over yours. A file named `build.md` or `plan.md` replaces the built-in one, so a trusted project may replace `plan`; a project file that replaces a profile is a warning the clients show. NAME is lowercase letters, digits, `-` and `_`: another `.md` file there (a `README.md`, a link out of the folder) is skipped with a warning.
 

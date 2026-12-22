@@ -100,6 +100,8 @@ The history of `GET /v1/sessions/ID` has the messages, and items with an empty `
 
 While a turn runs, the history stops at its start. The events from `turn_from_event_id` give the rest.
 
+What waits for the user is in `pending_approvals` and `pending_questions`, so a client that connects late can still answer. The start of a `question` call has its `questions`, and the end its `answers`, in the history and in the events.
+
 The `profile` has `name`, `source` (`built-in`, `user`, `project`, or empty when it does not load), `description` and `warnings`.
 
 ## The web UI

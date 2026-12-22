@@ -481,8 +481,8 @@ end
 
 def flag?(control: Control, name: String) -> Bool = ATS.get(control.flags, name).unwrap_or(false)
 
-# Waits until no session works but on an approval nobody answers now, or `drain_ms` pass, or a stop with `now` comes;
-# then cancels what is left and waits for it to end.
+# Waits until no session works but on an approval or a question nobody answers now, or `drain_ms` pass, or a stop with
+# `now` comes; then cancels what is left and waits for it to end.
 def drain(sessions: Sessions.Sessions, control: Control) -> Void
   waited = 0
   while waited < control.drain_ms and not flag?(control, "now") and busy?(sessions)
