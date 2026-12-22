@@ -230,6 +230,7 @@ def finn(run: Run) -> Result[H.Harness]
     model: run.model,
     env: ->(_name: String) { error("not set") },
     context_window: some(32_000),
+    questions: true,
     max_tokens: some(MAX_TOKENS),
     compat_password: some(run.password),
     compat_port: 0,
@@ -261,6 +262,10 @@ def finn(run: Run) -> Result[H.Harness]
 end
 
 def both(h: H.Harness, oc: Oc.Oc, run: Run) -> Result[Void]
+  if not run.real
+    try Test.eq(try questions(finn_driver(h, run), run), try questions(oc_driver(oc, run), run))
+  end
+
   mine = try script(finn_driver(h, run), run)
   theirs = try script(oc_driver(oc, run), run)
   try compare(mine, theirs, run)
@@ -362,6 +367,97 @@ def events_of(
 
   rest = try Oc.collect(next, ->(e: SSE.Event) { type_in?(e, ENDS) }, run.turn_ms)
   ok((seen + rest.events).map { |event| type_of_event(event) })
+end
+
+# --- the questions of the model, as forms ---
+
+# What a client sees of a question that it answers and of one that it dismisses: the form, the answers to its
+# calls, the
+# events of the form and the end, and the call as the messages show it.
+def questions(d: Driver, run: Run) -> Result[List[String]]
+  ok(try question(d, run, false) + try question(d, run, true))
+end
+
+def question(d: Driver, run: Run, dismiss: Bool) -> Result[List[String]]
+  sid = try d.create.call()
+  feed = try Oc.open_feed(d.url, "/api/event", Oc.basic(d.password))
+  result = question_in(d, run, feed, sid, dismiss)
+  Oc.close_feed(feed)
+  result
+end
+
+# The text of a JSON value with the keys of its objects in order.
+def canonical(text: String) -> String
+  case JSON.parse(text)
+    ok(value) -> in_order(value)
+    error(_) -> text
+  end
+end
+
+def in_order(value: JSON.Value) -> String
+  case JSON.node(value)
+    JSON.Node.Object(fields) ->
+      "{#{fields.keys.sort.map { |key| "#{key}:#{in_order(fields.get(key).unwrap!)}" }.join(",")}}"
+    JSON.Node.Array(list) -> "[#{list.map { |one| in_order(one) }.join(",")}]"
+    _ -> JSON.encode(value)
+  end
+end
+
+def question_in(d: Driver, run: Run, feed: Oc.Feed, sid: String, dismiss: Bool) -> Result[List[String]]
+  connected = try Oc.until(feed, ->(e: SSE.Event) { type_in?(e, ["server.connected"]) }, run.turn_ms)
+  try api_prompt(d.url, d.password, sid, message_id(1), "Ask me [ask]")
+  asked = try Oc.collect(connected, ->(e: SSE.Event) { type_in?(e, ["form.created"]) }, run.turn_ms)
+  form = try JSON.get(try JSON.get(try JSON.parse(asked.events.last.data), "data"), "form")
+  id = Oc.text_of(JSON.get(form, "id"))
+  forms = "/api/session/#{sid}/form"
+  # The id of the message is OpenCode's alone: no client reads it.
+  shown = ->(text: String) {
+    named = text.replace(id, "FORM").replace(sid, "SESSION")
+    Regex.replace(named, /"messageID":"[^"]*",?/, "").unwrap_or(named)
+  }
+
+  seen = [canonical(shown.call(JSON.encode(form)))]
+  for path in [forms, "#{forms}/#{id}"]
+    listed = try Oc.call(d.url, d.password, "GET", path, "")
+    seen = seen.push("#{listed.status} #{canonical(shown.call(listed.text))}")
+  end
+
+  reply = "#{forms}/#{id}/reply"
+  given = "{\"answer\":{\"q0\":\"MySQL\",\"q1\":[\"Lint\"]}}"
+  calls = [["POST", reply, "{\"answer\":{\"q9\":\"A\"}}"], ["POST", reply, "{\"answer\":{\"q0\":[\"A\"]}}"]]
+  last = ["POST", reply, given]
+  if dismiss
+    last = ["DELETE", "#{forms}/#{id}", ""]
+  end
+
+  for call in calls + [last, ["POST", reply, given], ["DELETE", "#{forms}/#{id}", ""]]
+    said = try Oc.call(d.url, d.password, call[0], call[1], call[2])
+    seen = seen.push("#{said.status} #{canonical(shown.call(said.text))}")
+  end
+
+  rest = try Oc.collect(asked.feed, ->(e: SSE.Event) { type_in?(e, ENDS) }, run.turn_ms)
+  for event in rest.events
+    if type_in?(event, ["form.replied", "form.cancelled"])
+      data = JSON.encode(try JSON.get(try JSON.parse(event.data), "data"))
+      seen = seen.push("#{type_of_event(event)} #{canonical(shown.call(data))}")
+    end
+  end
+
+  seen = seen.push(type_of_event(rest.events.last))
+  messages = try JSON.parse((try Oc.call(d.url, d.password, "GET", "/api/session/#{sid}/message", "")).text)
+  for message in Oc.items(JSON.get(messages, "data"))
+    for part in Oc.items(JSON.get(message, "content"))
+      next if Oc.text_of(JSON.get(part, "name")) != "question"
+
+      state = try JSON.get(part, "state")
+      answers = JSON.get(JSON.get(state, "metadata").unwrap_or(JSON.null()), "answers").unwrap_or(JSON.null())
+      problem = JSON.get(JSON.get(state, "error").unwrap_or(JSON.null()), "message").unwrap_or(JSON.null())
+      status = Oc.text_of(JSON.get(state, "status"))
+      seen = seen.push("#{status} #{JSON.encode(answers)} #{JSON.encode(problem)}")
+    end
+  end
+
+  ok(seen)
 end
 
 # --- the script and the reads ---

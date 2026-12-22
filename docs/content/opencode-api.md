@@ -47,6 +47,7 @@ A read may name a location, with `location[directory]` or the `x-opencode-direct
 | `GET /api/experimental/session/ID/context/raw` | the raw index of the context |
 | `GET /api/skill`, `GET /api/mcp`, `GET /api/command` | the skills, the MCP servers and the slash commands of a location |
 | `GET /api/permission/request` | the approvals that wait in a location |
+| `GET /api/form` | the [questions](#questions) that wait in a location |
 | `GET /api/experimental/job`, `GET /api/shell` | the background jobs and the running shells |
 
 The messages of a session, one message by its id, the models, providers, agents, locations, projects and the config can be read too. Any other route of `/api/*` answers an error in the shape of OpenCode.
@@ -55,7 +56,6 @@ The totals of the context usage are the prompt of the last model call when Finn 
 
 These answer empty, since Finn has nothing to put there:
 
-- `GET /api/form`, `GET /api/session/ID/form`: Finn has no forms.
 - `GET /api/experimental/usage/limits`: there is no login of the OpenCode Console.
 - `POST /api/rpc/opencode.goal/get`: Finn has no goals.
 - `GET /api/experimental/push`: no device is registered.
@@ -227,6 +227,31 @@ A request that does not wait in that session is `404`. The id carries a digest o
 
 The auto-approve setting of the app answers `once` to every request by itself. Finn cannot tell. Permissions cannot be created through this API, and the rules are not served.
 
+## Questions
+
+With [`questions`](config.md) on, the model can ask the user. The app shows it as a form with the title `Questions`, and the turn waits with no time limit.
+
+| Route | What it does |
+|---|---|
+| `GET /api/session/ID/form` | the forms that wait in a session |
+| `GET /api/session/ID/form/FORM` | one that waits, or `404` |
+| `POST /api/session/ID/form/FORM/reply` | answer it: `204` |
+| `DELETE /api/session/ID/form/FORM` | dismiss it and stop the turn: `204`. With `?message=...` the model reads the message and goes on |
+
+A form has a field for each question, `q0`, `q1` and so on. A `string` field takes one text, and a `multiselect` one a list. Both take text that is not among the options. Leave out the key of a question to give no answer:
+
+```json
+{"answer": {"q0": "Postgres", "q1": ["Lint", "Tests"]}}
+```
+
+The errors are those of OpenCode:
+
+- `404` `FormNotFoundError`: no such form in that session.
+- `409` `FormAlreadySettledError`: it was answered or dismissed before.
+- `400` `FormInvalidAnswerError`: a key or a value that does not fit. The form still waits.
+
+`form.replied` and `form.cancelled` come whoever ended it. Forms of other kinds do not exist in Finn, and one cannot be created through this API.
+
 ## Events
 
 `GET /api/event` is the stream that the app follows, as Server-Sent Events. Each frame is `data: {json}` with `id`, `created`, `type`, `location` and `data`.
@@ -251,6 +276,7 @@ The auto-approve setting of the app answers `once` to every request by itself. F
 | `session.compaction.ended` | the history was folded, by hand or past the limit |
 | `shell.created`, `shell.exited`, `experimental.job.updated` | a background command starts or ends |
 | `permission.asked`, `permission.replied` | [approvals](#approvals) |
+| `form.created`, `form.replied`, `form.cancelled` | [questions](#questions) |
 
 `location` is only on the events that happen in a folder: created, renamed, archived, unarchived, and those of a background command.
 

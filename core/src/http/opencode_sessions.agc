@@ -3,6 +3,7 @@
 
 import Config from "../config/config"
 import Protocol from "pkg/protocol/protocol"
+import Form from "opencode_form"
 import Sessions from "../session/session"
 import Types from "opencode_types"
 import Wire from "opencode_wire"
@@ -435,11 +436,12 @@ def encode_tool_part(
   settled: Bool,
   fallback_ms: Int,
 ) -> String
-  input = tool_input(tool.name, tool.summary)
-  metadata = "\"metadata\":{\"summary\":#{Wire.quoted(tool.summary)}}"
+  input = tool_input(tool)
+  answers = item.done.map { |done| done.answers }.unwrap_or(none)
+  metadata = "\"metadata\":#{tool_metadata(tool.summary, answers)}"
   state = "{\"status\":\"running\",\"input\":#{input},#{metadata}}"
   if settled
-    state = unfinished_state(input, metadata)
+    state = unfinished_state(tool.name == Form.TOOL, input, metadata)
   end
 
   case item.done
@@ -456,7 +458,14 @@ def tool_name(name: String) -> String = TOOL_NAMES.get(name).unwrap_or(name)
 
 ## The call's input as far as Finn's summary says it: the summary is the command, path or URL the call is on,
 ## except when naming it failed (it is then the tool's name) or the URL carries a method and a digest after a tab.
-def tool_input(name: String, summary: String) -> String
+## The questions of a `question` call are whole.
+def tool_input(tool: Protocol.ToolStarted) -> String
+  for questions in option_list(tool.questions)
+    return "{\"questions\":#{JSON.encode(questions)}}"
+  end
+
+  name = tool.name
+  summary = tool.summary
   key = TOOL_INPUT_KEYS.get(name).unwrap_or("")
   return "{}" if key.empty? or summary.empty? or summary == name
   return "{}" if name == "web_fetch" and summary.include?("\t")
@@ -465,9 +474,28 @@ def tool_input(name: String, summary: String) -> String
 end
 
 ## A call with no result in a turn that is over: it never finished, which the app would otherwise show as running.
-def unfinished_state(input: String, metadata: String) -> String
-  error_body = "{\"type\":\"tool.execution\",\"message\":\"The call did not finish before the turn ended\"}"
+def unfinished_state(asks: Bool, input: String, metadata: String) -> String
+  error_body = unfinished_error(asks)
   "{\"status\":\"error\",\"input\":#{input},\"error\":#{error_body},#{metadata}}"
+end
+
+## A question that ends with its turn was dismissed.
+def unfinished_error(asks: Bool) -> String
+  message = "The call did not finish before the turn ended"
+  if asks
+    message = Form.DISMISSED
+  end
+
+  "{\"type\":\"tool.execution\",\"message\":#{Wire.quoted(message)}}"
+end
+
+## What Finn adds to a call: its summary and, for a `question` that was answered, the answers.
+def tool_metadata(summary: String, answers: Optional[List[List[String]]]) -> String
+  head = "{\"summary\":#{Wire.quoted(summary)}"
+  case answers
+    some(given) -> "#{head},\"answers\":#{JSON.encode(given)}}"
+    none -> "#{head}}"
+  end
 end
 
 def tool_state(done: Protocol.ToolFinished, input: String, metadata: String) -> String

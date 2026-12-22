@@ -13,7 +13,7 @@ START_MS = 60_000
 GAP_MS = 300
 HEAD = "\"id\":\"chatcmpl-smoke\",\"object\":\"chat.completion.chunk\",\"model\":\"fake-model\""
 
-## The fake model: it answers by what the last user message says (`[tool]` calls a read tool, `[slow]` streams for a
+## The fake model: it answers by what the last user message says (`[tool]` calls a read tool, `[ask]` asks the user, `[slow]` streams for a
 ## few seconds, anything else is the text of a fixture), and a request with no tools is a title, as OpenCode makes.
 struct Model
   server: HTTP.Server
@@ -84,8 +84,15 @@ def answer(request: HTTP.Request, body: HTTP.RequestBody) -> Result[HTTP.Answer]
 
   return ok(streamed(tool_pieces(names), 0)) if asking.include?("[tool]") and not after_tool
 
-  plain = try Fake.fixture("openai_chat/text.sse")
+  asks = asking.include?("[ask]") and not after_tool
+  plain = try Fake.fixture(if_asks(asks, "openai_chat/question.sse", "openai_chat/text.sse"))
   ok(HTTP.Answer.Whole(HTTP.Response(status: 200, headers: [type_of("text/event-stream")], body: plain)))
+end
+
+def if_asks(asks: Bool, then_text: String, else_text: String) -> String
+  return then_text if asks
+
+  else_text
 end
 
 def items(value: Result[JSON.Value]) -> List[JSON.Value]

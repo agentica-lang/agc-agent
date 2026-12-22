@@ -12,6 +12,7 @@ import Cli from "../config/cli"
 import EventTypes from "opencode_event_types"
 import Events from "opencode_events"
 import Hub from "opencode_hub"
+import Form from "opencode_form"
 import Permission from "opencode_permission"
 import Config from "../config/config"
 import Sessions from "../session/session"
@@ -161,7 +162,7 @@ def with_reads(app: Bond.App, sessions: Sessions.Sessions, hub: Optional[Hub.Hub
     |> Bond.get("/api/session/:sessionID/permission", ->(conn) { list_permissions(sessions, conn) })
     |> Bond.get("/api/session/:sessionID/permission/:requestID", ->(conn) { list_permissions(sessions, conn) })
     |> Bond.get("/api/permission/request", ->(conn) { list_permission_requests(sessions, conn) })
-    |> Bond.get("/api/form", ->(conn) { list_forms(conn) })
+    |> Bond.get("/api/form", ->(conn) { list_forms(sessions, conn) })
     |> Bond.get("/api/model", ->(conn) { list_models(sessions, conn) })
     |> Bond.get("/api/model/default", ->(conn) { default_model(sessions, conn) })
     |> Bond.get("/api/provider", ->(conn) { list_providers(sessions, conn) })
@@ -177,6 +178,7 @@ def with_reads(app: Bond.App, sessions: Sessions.Sessions, hub: Optional[Hub.Hub
     |> Bond.get("/api/fs/find", ->(conn) { find_entries(sessions, conn) })
     |> Bond.get("/api/session/:sessionID/context", ->(conn) { session_context(sessions, hub, conn) })
     |> Bond.get("/api/session/:sessionID/form", ->(conn) { session_forms(sessions, conn) })
+    |> Bond.get("/api/session/:sessionID/form/:formID", ->(conn) { get_form(sessions, conn) })
     |> Bond.get("/api/command", ->(conn) { list_commands(sessions, conn) })
     |> Bond.get("/api/skill", ->(conn) { list_skills(sessions, conn) })
     |> Bond.get("/api/mcp", ->(conn) { list_mcp(sessions, conn) })
@@ -209,6 +211,8 @@ def with_writes(
     |> Bond.post("#{one}/agent", ->(conn) { switch_agent(sessions, conn) })
     |> Bond.post("#{one}/model", ->(conn) { switch_model(sessions, conn) })
     |> Bond.post("#{one}/permission/:requestID/reply", ->(conn) { reply_permission(sessions, conn) })
+    |> Bond.post("#{one}/form/:formID/reply", ->(conn) { reply_form(sessions, conn) })
+    |> Bond.delete("#{one}/form/:formID", ->(conn) { cancel_form(sessions, conn) })
     |> Bond.post("#{one}/view", ->(conn) { settle_session(sessions, conn) })
     |> Bond.post("#{one}/background", ->(conn) { settle_session(sessions, conn) })
     |> Bond.delete("#{one}/inbox/:inboxID", ->(conn) { settle_session(sessions, conn) })
@@ -511,28 +515,51 @@ end
 
 ## The approvals that wait in the sessions of the location, as the app's list of the location.
 def list_permission_requests(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.Conn]
+  waiting_here(sessions, conn) do |oc_id, one|
+    one.requests.map { |request| Permission.encode_request(oc_id, request) }
+  end
+end
+
+## The questions that wait in the sessions of the location, as forms.
+def list_forms(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.Conn]
+  waiting_here(sessions, conn) do |oc_id, one|
+    one.questions.map { |asked| Form.encode_form(oc_id, one.session, asked) }
+  end
+end
+
+## What `encode` makes of each session of the location (its id for the app comes first) where something waits.
+def waiting_here(
+  sessions: Sessions.Sessions,
+  conn: Bond.Conn,
+  encode: Fn[String, Sessions.Waiting, List[String]],
+) -> Result[Bond.Conn]
   case Sessions.waiting(sessions)
     ok(found) ->
       here = found.select { |one| in_named_location(conn, one.folder) }
-      items = here.flat_map do |one|
-        one.requests.map { |request| Permission.encode_request(Translate.session_id(one.session), request) }
-      end
-
+      items = here.flat_map { |one| encode.call(Translate.session_id(one.session), one) }
       ok(json(conn, 200, Wire.encode_location_response(directory_or_cwd(conn), "[#{items.join(",")}]")))
 
     error(_) -> ok(unknown_error(conn))
   end
 end
 
-## Finn has no forms.
-def list_forms(conn: Bond.Conn) -> Result[Bond.Conn]
-  ok(json(conn, 200, Wire.encode_location_response(directory_or_cwd(conn), "[]")))
+def session_forms(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.Conn]
+  with_session(sessions, conn) do |oc_id, snapshot|
+    forms = snapshot.pending_questions.map { |asked| Form.encode_form(oc_id, snapshot.id, asked) }
+    ok(json(conn, 200, "{\"data\":[#{forms.join(",")}]}"))
+  end
 end
 
-## A session's forms: the same empty list, in the session shape (`{data}` with no location wrapper), once the
-## session is known to exist.
-def session_forms(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.Conn]
-  with_session(sessions, conn) do |_oc_id, _snapshot| ok(json(conn, 200, "{\"data\":[]}")) end
+def get_form(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.Conn]
+  form = try Bond.param(conn, "formID")
+  with_session(sessions, conn) do |oc_id, snapshot| form_answer(conn, oc_id, snapshot, form) end
+end
+
+def form_answer(conn: Bond.Conn, oc_id: String, snapshot: Protocol.Session, form: String) -> Result[Bond.Conn]
+  case Form.waiting(snapshot, form)
+    some(asked) -> ok(json(conn, 200, "{\"data\":#{Form.encode_detail(oc_id, snapshot.id, asked)}}"))
+    none -> ok(form_error(conn, 404, "FormNotFoundError", form, "Form not found: #{form}"))
+  end
 end
 
 ## The compaction facts of a session, from its records: the display history is never folded, so a snapshot
@@ -1163,6 +1190,40 @@ def reply_permission(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bon
 
     error(e) -> ok(write_failure(sessions, conn, oc_id, e))
   end
+end
+
+def reply_form(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.Conn]
+  form = try Bond.param(conn, "formID")
+  form_settled(sessions, conn, form) do |id| Form.reply(sessions, id, form, text_of_body(conn)) end
+end
+
+def cancel_form(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[Bond.Conn]
+  form = try Bond.param(conn, "formID")
+  form_settled(sessions, conn, form) do |id| Form.cancel(sessions, id, form, query_text(conn, "message")) end
+end
+
+## `204` once `act` (which takes the session's id in Finn) settled the form, else OpenCode's error for why not.
+def form_settled(
+  sessions: Sessions.Sessions,
+  conn: Bond.Conn,
+  form: String,
+  act: Fn[String, Result[Void]],
+) -> Result[Bond.Conn]
+  oc_id = try Bond.param(conn, "sessionID")
+  case act.call(Translate.finn_session_id(oc_id))
+    ok(_) -> ok(Bond.text(conn, 204, ""))
+    error(e) if e.kind == Protocol.KIND_QUESTION_NOT_FOUND ->
+      ok(form_error(conn, 404, "FormNotFoundError", form, "Form not found: #{form}"))
+    error(e) if e.kind == Protocol.KIND_QUESTION_RESOLVED ->
+      ok(form_error(conn, 409, "FormAlreadySettledError", form, "Form already settled: #{form}"))
+    error(e) if e.kind == Form.KIND_INVALID_ANSWER ->
+      ok(form_error(conn, 400, "FormInvalidAnswerError", form, e.message))
+    error(e) -> ok(write_failure(sessions, conn, oc_id, e))
+  end
+end
+
+def form_error(conn: Bond.Conn, status: Int, tag: String, form: String, message: String) -> Bond.Conn
+  json(conn, status, "{\"_tag\":\"#{tag}\",\"id\":#{Wire.quoted(form)},\"message\":#{Wire.quoted(message)}}")
 end
 
 def messages_answer(

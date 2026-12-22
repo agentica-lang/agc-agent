@@ -6,6 +6,7 @@
 import Protocol from "pkg/protocol/protocol"
 import Extensions from "../config/registry"
 import Sessions from "../session/session"
+import Form from "opencode_form"
 import Permission from "opencode_permission"
 import Translate from "opencode_sessions"
 import Turn from "opencode_turn"
@@ -27,6 +28,8 @@ NAMES = [
   "message_delivered",
   "approval_requested",
   "approval_resolved",
+  "question_asked",
+  "question_resolved",
   "turn_finished",
   "usage",
   "error",
@@ -40,7 +43,8 @@ NAMES = [
 ## messages the app was told are waiting or in (the ones a turn that failed leaves unread stay, for the turn that
 ## starts from them) with their text in `waits`, `delivered` those it was told are in, `sealed` the messages of the turn
 ## that a steered message ended, `turn` the running turn's id, `asked` the approvals that the app was told wait (the
-## app's id of each, by the approval's), and `model` and `provider` what the turn runs.
+## app's id of each, by the approval's), `forms` the questions that it was told wait (by the app's id of the form), and
+## `model` and `provider` what the turn runs.
 struct Track
   turn: String = ""
   anchor: Optional[String] = none
@@ -53,6 +57,7 @@ struct Track
   delivered: List[String] = []
   sealed: List[Turn.Open] = []
   asked: Map[String, String] = {}
+  forms: Map[String, Protocol.QuestionAsked] = {}
 end
 
 struct Stepped
@@ -62,13 +67,21 @@ end
 
 ## Whether the track holds nothing: a session with no turn, no error and no message that waits has no entry.
 def idle?(track: Track) -> Bool
-  track.anchor.none? and track.failure.none? and track.told.empty? and track.asked.empty?
+  asks = not (track.asked.empty? and track.forms.empty?)
+  track.anchor.none? and track.failure.none? and track.told.empty? and not asks
 end
 
 ## What a track keeps when events were lost: the turn it was in, no message or text of it, as the end of the turn that
 ## may have been lost would otherwise find them.
 def lost(track: Track) -> Track
-  Track(turn: track.turn, anchor: track.anchor, model: track.model, provider: track.provider, asked: track.asked)
+  Track(
+    turn: track.turn,
+    anchor: track.anchor,
+    model: track.model,
+    provider: track.provider,
+    asked: track.asked,
+    forms: track.forms,
+  )
 end
 
 ## The messages of the running turn as the stream has told them, in order, for a read in the middle of it: the ones a
@@ -205,6 +218,15 @@ def turn_step(track: Track, seen: Extensions.Seen, oc_id: String) -> Stepped
     Protocol.Event.ApprovalRequested(request) -> asked(track, oc_id, seen.root, request)
     Protocol.Event.ApprovalResolved(resolved) ->
       replied(track, oc_id, seen.root, resolved.approval_id, resolved.decision)
+    Protocol.Event.QuestionAsked(request) ->
+      form = Form.form_id(seen.session, request.question_id)
+      data = "{\"form\":#{Form.encode_form(oc_id, seen.session, request)}}"
+      Stepped(
+        track: track.with(forms: track.forms.put(form, request)),
+        frames: [Turn.Frame(type: "form.created", directory: seen.root, data: data)],
+      )
+    Protocol.Event.QuestionResolved(resolved) ->
+      form_ended(track, oc_id, seen.root, Form.form_id(seen.session, resolved.question_id), resolved.answers)
     Protocol.Event.Error(failure) -> failed(track, oc_id, seen.root, failure)
     Protocol.Event.Usage(usage) -> Stepped(track: counted(track, usage), frames: usage_frames(oc_id, usage))
     Protocol.Event.CompactionFinished(done) ->
@@ -227,7 +249,8 @@ def turn_step(track: Track, seen: Extensions.Seen, oc_id: String) -> Stepped
       end
 
       cleared = track.asked.keys.map { |id| replied(track, oc_id, seen.root, id, Protocol.Decision.Deny).frames[0] }
-      Stepped(track: kept, frames: ended.frames + cleared + finished_frames(track, oc_id, finished))
+      dropped = track.forms.keys.map { |id| form_ended(track, oc_id, seen.root, id, none).frames[0] }
+      Stepped(track: kept, frames: ended.frames + cleared + dropped + finished_frames(track, oc_id, finished))
     _ -> Stepped(track: track, frames: [])
   end
 end
@@ -406,6 +429,27 @@ def replied(track: Track, oc_id: String, root: String, approval_id: String, deci
       data = Permission.encode_replied(oc_id, request, decision)
       frame = Turn.Frame(type: "permission.replied", directory: root, data: data)
       Stepped(track: track.with(asked: track.asked.delete(approval_id)), frames: [frame])
+    none -> Stepped(track: track, frames: [])
+  end
+end
+
+def form_ended(
+  track: Track,
+  oc_id: String,
+  root: String,
+  form: String,
+  answers: Optional[List[List[String]]],
+) -> Stepped
+  case track.forms.get(form)
+    some(request) ->
+      type = "form.cancelled"
+      if answers.some?
+        type = "form.replied"
+      end
+
+      data = Form.encode_ended(oc_id, form, request.questions, answers)
+      frame = Turn.Frame(type: type, directory: root, data: data)
+      Stepped(track: track.with(forms: track.forms.delete(form)), frames: [frame])
     none -> Stepped(track: track, frames: [])
   end
 end

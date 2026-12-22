@@ -198,6 +198,12 @@ You can answer from the app or the terminal: the first answer counts. An edit of
 
 **Leave "Auto-accept permissions" off**, in the app and in each project. It answers yes to every request for you.
 
+### Answer a question
+
+The model can ask you something in the middle of its work, once you turn it on: put `"questions": true` in [the config file](config.md#the-users-config-file) and restart the server.
+
+The app shows the questions with their options. Pick one, or write your own answer. The turn waits until you do. Closing the questions without an answer stops the turn.
+
 ### Stop a turn or a background command
 
 Stopping a turn in the app stops the model. Closing the app does not: the turn goes on.
