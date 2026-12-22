@@ -2,9 +2,8 @@
 
 ## [Unreleased]
 
-- In `finn`, a tab in the output of a command, an answer or the prompt shows as spaces. It showed as `�`. A copy of a code block or of the output of a command has its tabs.
 - In `finn`, Enter or text meant for something else no longer answers a question of the model in these cases: after `/agents` or `/mcp` closes, after the screen gets wider with a side panel open, with a second Enter right after the first of several questions, and in the prompt when an approval came in between.
-- In `finn`, a tab in the output of a command, an answer or the prompt shows as spaces. It showed as `�`. A copy from the screen has the spaces too, instead of the tabs.
+- In `finn`, a tab in the output of a command, an answer or the prompt shows as spaces. It showed as `�`. A copy of a code block or of the output of a command has its tabs.
 - In `finn`, a Markdown link shows as its text and its address, `PR #77 (https://…)`, instead of `[PR #77](https://…)`.
 
 ## [finn-20261222105727] - 2026-12-22
