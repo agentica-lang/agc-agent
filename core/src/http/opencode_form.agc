@@ -76,6 +76,8 @@ def cancel(sessions: Sessions.Sessions, session: String, form: String, message: 
     told = some(message)
   end
 
+  # An unknown session is told before an unknown form.
+  _ = try Sessions.snapshot(sessions, session)
   settle(sessions, session, form, Protocol.AnswerQuestion(dismiss: some(true), message: told))
 end
 
@@ -92,7 +94,9 @@ def settle(
   prefix = prefix_of(session)
   return error("no form #{form}", kind: Protocol.KIND_QUESTION_NOT_FOUND) if not form.start_with?(prefix)
 
-  Sessions.answer_question(sessions, session, form.slice(prefix.length, form.length - prefix.length), request)
+  # The decoder holds the limits of what `/v1` takes.
+  checked = try Protocol.decode_answer_question(Protocol.encode_answer_question(request))
+  Sessions.answer_question(sessions, session, form.slice(prefix.length, form.length - prefix.length), checked)
 end
 
 def encode_field(index: Int, question: Protocol.Question) -> String

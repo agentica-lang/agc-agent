@@ -13,8 +13,9 @@ START_MS = 60_000
 GAP_MS = 300
 HEAD = "\"id\":\"chatcmpl-smoke\",\"object\":\"chat.completion.chunk\",\"model\":\"fake-model\""
 
-## The fake model: it answers by what the last user message says (`[tool]` calls a read tool, `[ask]` asks the user, `[slow]` streams for a
-## few seconds, anything else is the text of a fixture), and a request with no tools is a title, as OpenCode makes.
+## The fake model: it answers by what the last user message says (`[tool]` calls a read tool, `[ask]` asks the user,
+## `[slow]` streams for a few seconds, anything else is the text of a fixture), and a request with no tools is a title,
+## as OpenCode makes.
 struct Model
   server: HTTP.Server
   url: String

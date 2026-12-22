@@ -371,9 +371,8 @@ end
 
 # --- the questions of the model, as forms ---
 
-# What a client sees of a question that it answers and of one that it dismisses: the form, the answers to its
-# calls, the
-# events of the form and the end, and the call as the messages show it.
+# What a client sees of a question that it answers and of one that it dismisses: the form, the answers to its calls,
+# the events of the form and the end, and the call as the messages show it.
 def questions(d: Driver, run: Run) -> Result[List[String]]
   ok(try question(d, run, false) + try question(d, run, true))
 end

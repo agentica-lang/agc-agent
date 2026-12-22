@@ -433,6 +433,7 @@ def replied(track: Track, oc_id: String, root: String, approval_id: String, deci
   end
 end
 
+# The end of a form that the track does not know (its start was lost) is told cancelled: a read may have shown it.
 def form_ended(
   track: Track,
   oc_id: String,
@@ -440,18 +441,19 @@ def form_ended(
   form: String,
   answers: Optional[List[List[String]]],
 ) -> Stepped
-  case track.forms.get(form)
-    some(request) ->
-      type = "form.cancelled"
-      if answers.some?
-        type = "form.replied"
-      end
-
-      data = Form.encode_ended(oc_id, form, request.questions, answers)
-      frame = Turn.Frame(type: type, directory: root, data: data)
-      Stepped(track: track.with(forms: track.forms.delete(form)), frames: [frame])
-    none -> Stepped(track: track, frames: [])
+  questions: List[Protocol.Question] = []
+  given: Optional[List[List[String]]] = none
+  type = "form.cancelled"
+  for request in option_list(track.forms.get(form))
+    questions = request.questions
+    given = answers
+    if answers.some?
+      type = "form.replied"
+    end
   end
+
+  frame = Turn.Frame(type: type, directory: root, data: Form.encode_ended(oc_id, form, questions, given))
+  Stepped(track: track.with(forms: track.forms.delete(form)), frames: [frame])
 end
 
 def live_group(open: Turn.Open, over: Bool, created_ms: Int) -> Translate.MessageGroup
