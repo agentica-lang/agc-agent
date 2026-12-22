@@ -367,8 +367,8 @@ def entry_lines(entry: Entry, width: Int, folds: Folds) -> List[Line]
   end
 
   for call in option_list(entry.call)
-    return Calls.rows(call, width, open?(entry, folds.tools), folds.tools_key).map { |spans|
-      Line(kind: entry.kind, spans: spans)
+    return Calls.rows(call, width, open?(entry, folds.tools), folds.tools_key).map { |row|
+      Line(kind: entry.kind, spans: row.spans, join: row.join, indent: row.indent)
     }
   end
 

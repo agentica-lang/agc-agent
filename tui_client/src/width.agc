@@ -7,6 +7,7 @@ import Table from "width_table"
 FIRST_TABLED = 0x300
 TAB_STOP = 8
 FILL = String.from_code(0x1f)
+REPLACEMENT = String.from_code(0xfffd)
 
 def char(c: String) -> Int
   code = c.code
@@ -38,6 +39,8 @@ def untabbed(line: String) -> String = shown(tabbed(line))
 ## A line with each tab followed by a FILL for every other column to the next tab stop, so a copy can give the tab back
 ## (`copied`); it is drawn as `shown` gives it.
 def tabbed(line: String) -> String
+  # A FILL of the text itself is no filler: it shows as what cannot be drawn.
+  line = line.replace(FILL, REPLACEMENT)
   return line if not line.include?("\t")
 
   parts = line.split("\t")

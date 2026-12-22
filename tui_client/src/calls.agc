@@ -30,28 +30,30 @@ struct Call
 end
 
 ## The rows of `call` in `width` columns; `open` shows the whole body.
-def rows(call: Call, width: Int, open: Bool, key: String = "^O") -> List[List[Markdown.Span]]
-  head = [[span(LEAD, Markdown.Look.Plain)] + title(call, [width - LEAD.length, 1].max.unwrap!)]
+def rows(call: Call, width: Int, open: Bool, key: String = "^O") -> List[Markdown.Marked]
+  title_spans = title(call, [width - LEAD.length, 1].max.unwrap!)
+  head = [Markdown.Marked(spans: [span(LEAD, Markdown.Look.Plain)] + title_spans)]
   return head if call.state == State.Running
 
   columns = [width - BODY.length, 1].max.unwrap!
   body = body_lines(call).flat_map do |line|
-    Markdown.chunks(line.text, columns).map { |piece| [span(BODY + piece, line.look)] }
+    pieces = Markdown.chunks(line.text, columns)
+    (0...pieces.size).to_a.map { |i| body_row(pieces[i], line.look, Markdown.if_cut(i)) }
   end
 
   shown = body
   if not open and body.size > FOLDED_ROWS
-    more = "#{BODY}… #{body.size - FOLDED_ROWS} more lines (click or #{key} shows them)"
-    shown = body.take(FOLDED_ROWS).push([span(more, Markdown.Look.Muted)])
+    more = "… #{body.size - FOLDED_ROWS} more lines (click or #{key} shows them)"
+    shown = body.take(FOLDED_ROWS).push(body_row(more, Markdown.Look.Muted))
   end
 
   if call.aside != ""
-    shown = shown.push([span(BODY + call.aside, Markdown.Look.Muted)])
+    shown = shown.push(body_row(call.aside, Markdown.Look.Muted))
   end
 
   return head + shown if not call.timed
 
-  head + shown + [[span("#{BODY}Took #{seconds(call.duration_ms)}", Markdown.Look.Muted)]]
+  head + shown + [body_row("Took #{seconds(call.duration_ms)}", Markdown.Look.Muted)]
 end
 
 ## `ms` as seconds with one decimal: "0.2s".
@@ -62,6 +64,11 @@ private
 struct Shown
   text: String
   look: Markdown.Look
+end
+
+# The indent of the body past the gutter is no part of its text.
+def body_row(text: String, look: Markdown.Look, join: Int = 0) -> Markdown.Marked
+  Markdown.Marked(spans: [span(BODY + text, look)], join: join, indent: BODY.length - 1)
 end
 
 def span(text: String, look: Markdown.Look) -> Markdown.Span = Markdown.Span(text: text, look: look)

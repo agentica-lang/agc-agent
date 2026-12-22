@@ -341,7 +341,7 @@ The server log is read again every second while the panel follows its end. Scrol
 
 ## Copying text
 
-In `finn`, drag over the transcript to select text; letting go copies it and a note says what was done. The copy is the transcript's text, without the gutter and the breaks the screen made to fit its width. The tabs of a code block and of the output of a command are copied as tabs; anywhere else a tab is copied as spaces. A double click selects a word, and any key clears the selection. The selection follows the text when the transcript scrolls or grows.
+In `finn`, drag over the transcript to select text; letting go copies it and a note says what was done. The copy is the transcript's text, without the gutter and the breaks the screen made to fit its width. The tabs of a code block, and of a command and its output, are copied as tabs; anywhere else a tab is copied as spaces. A double click selects a word, and any key clears the selection. The selection follows the text when the transcript scrolls or grows.
 
 User messages draw one column further in than the rest, like a bubble; the extra column is part of the gutter, so a copy leaves it out.
 

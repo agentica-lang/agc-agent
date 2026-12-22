@@ -78,7 +78,13 @@ def text(selection: Selection, lines: List[Transcript.Line]) -> String
         to = pair[1].col + 1
       end
 
-      piece = Width.copied(columns(Markdown.plain(line.spans), from, to, code?(line), line.indent))
+      drawn = columns(Markdown.plain(line.spans), from, to, code?(line), line.indent)
+      # A selection that starts inside a tab has it.
+      if row == pair[0].row and drawn.start_with?(Width.FILL)
+        drawn = "\t#{drawn}"
+      end
+
+      piece = Width.copied(drawn)
       if row == pair[0].row
         out = [piece]
       elsif line.join == Markdown.JOIN_DIRECT

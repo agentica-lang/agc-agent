@@ -876,6 +876,37 @@ def tabbed_code(rig: Rig) -> Result[Void]
   Test.eq(try rig.written.recv(2000), Tty.osc52("all:\n\tcc -o a a.c\tx\nend"))
 end
 
+# The output of a command is copied as it was: its tabs, no indent of the screen, and no break where a row was cut. A
+# drag that starts inside a tab has it.
+def test_a_copy_of_the_output_of_a_command_has_its_tabs() -> Result[Void]
+  started = Protocol.ToolStarted(call_id: "c1", name: "bash", summary: "cat Makefile")
+  done = Protocol.ToolFinished(
+    call_id: "c1",
+    ok: true,
+    summary: "exit 0",
+    output: some("all:\n\tcc -o a a.c b.c"),
+    duration_ms: 5,
+  )
+
+  entries = Transcript.tool_finished(Transcript.tool_started([], started), done)
+  within(22, 14, &tabbed_output, first: some(->(model: App.Model) { model.with(entries: entries) }))
+end
+
+def tabbed_output(rig: Rig) -> Result[Void]
+  last = try find(rig, "Took")
+  start = try find(rig, "all:")
+  try drag(rig, start, [last[0] - 1, 21])
+  try Test.eq(try rig.written.recv(2000), Tty.osc52("all:\n\tcc -o a a.c b.c"))
+  try drag(rig, [start[0] + 1, 6], [start[0] + 1, 12])
+  Test.eq(try rig.written.recv(2000), Tty.osc52("\tcc"))
+end
+
+def drag(rig: Rig, from: List[Int], to: List[Int]) -> Result[Void]
+  try press(rig, mouse(TUI.Mouse.Left, [from[1], from[0]]))
+  try press(rig, mouse(TUI.Mouse.Left, [to[1], to[0]], motion: true))
+  press(rig, mouse(TUI.Mouse.Release, [to[1], to[0]]))
+end
+
 def test_the_copy_is_the_literal_sequence_and_keeps_wide_characters() -> Result[Void]
   within(48, 8, &wide, first: some(said("héllo 日本")))
 end
