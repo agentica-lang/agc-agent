@@ -11,6 +11,7 @@ import Extensions from "../config/registry"
 import Images from "../providers/images"
 import Spec from "../tools/spec"
 import Spill from "../tools/spill"
+import Questions from "questions"
 import Session from "state"
 import Store from "store"
 import Stream from "stream"
@@ -289,6 +290,7 @@ def start_turn(
   link = Agent.Link(
     emit: ->(event) { tell(address, Session.Msg.Emit(turn_id, event)) },
     approve: ->(call) { wait_approval(address, turn_id, call, setup.approval_timeout_ms) },
+    ask: ->(call_id, questions) { Questions.wait(address, turn_id, call_id, questions) },
     commit: ->(history, marks, read) { tell(address, Session.Msg.Commit(turn_id, history, marks, read)) },
     take: ->(after) { taken(address, turn_id, after, setup.take_ms) },
     compacted: ->(compaction) { tell(address, Session.Msg.Compacted(turn_id, compaction)) },
@@ -330,7 +332,7 @@ def start_turn(
     marks: state.marks,
     on_fold: some(on_fold(setup)),
     todos: todos_of(state),
-    shows: setup.shows,
+    shows: some(Questions.shown(setup)),
     effort: setup.effort,
     gate: gate(setup.approver),
     artifacts: storage,
@@ -773,7 +775,8 @@ def stop_turn(state: Session.State) -> Session.State
   end
 end
 
-def finish(state: Session.State, reason: Protocol.StopReason, limit: Optional[Int]) -> Session.State
+def finish(from: Session.State, reason: Protocol.StopReason, limit: Optional[Int]) -> Session.State
+  state = Questions.closed(from)
   case state.turn
     some(_) if reason == Protocol.StopReason.Cancelled ->
       kept = keep_streamed(state)

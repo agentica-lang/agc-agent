@@ -211,6 +211,8 @@ end
 struct TurnOutput
   output: Output
   mark: Optional[String] = none
+  ## What the user answered to a call of `question`.
+  answers: Optional[List[List[String]]] = none
 end
 
 ## The input of a call as the record `codec` reads. It is strict: a key the record has not is an error, and so is a

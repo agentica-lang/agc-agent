@@ -4,6 +4,7 @@ import Errors from "errors"
 import Events from "events"
 import Images from "images"
 import Kinds from "kinds"
+import Questions from "questions"
 import Wire from "wire"
 
 ## What a login gives (`LoginStatus.asks`): a key, the base URL of a local server, or a code the user confirms in a
@@ -369,6 +370,8 @@ struct Session
   title: Optional[String] = none
   ## When the session was archived (Unix milliseconds); none when it is not.
   archived_ms: Optional[Int] = none
+  ## The questions that wait for the user.
+  pending_questions: List[Questions.QuestionAsked] = []
 end
 
 ## A user message of `SessionTree`. `id` is its entry: a branch from it goes back before the message. `last` is the
@@ -591,6 +594,7 @@ def encode_session(reply: Session) -> String
       profile: Wire.field(reply.profile),
       title: reply.title,
       archived_ms: reply.archived_ms,
+      pending_questions: some(reply.pending_questions),
     ),
   )
 end
@@ -634,6 +638,7 @@ def decode_session(text: String) -> Result[Session]
       profile: Wire.optional(wire.profile),
       title: wire.title,
       archived_ms: wire.archived_ms,
+      pending_questions: wire.pending_questions.unwrap_or([]),
     ),
   )
 end
@@ -731,6 +736,7 @@ struct SessionWire
   profile: JSON.Field[Profile]
   archived_ms: Optional[Int] = none
   title: Optional[String] = none
+  pending_questions: Optional[List[Questions.QuestionAsked]] = none
 end
 
 def check_turn(wire: SessionWire) -> Result[Void]

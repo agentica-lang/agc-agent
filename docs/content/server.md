@@ -57,6 +57,7 @@ The server can open a second listener that speaks the OpenCode v2 API, for the O
 | `GET /v1/sessions/ID/events` | the event stream of the session |
 | `GET /v1/sessions/ID/status-segments` | the text of the status segments of the extensions and of core, `chatgpt.quota` among them, for the session, as `{"segments":[{"name":"example.provider","text":"provider: local"}]}` |
 | `POST /v1/sessions/ID/approvals/AID` | answer an approval: `{"decision": "allow"}`; with a child's approval id it answers the child, and no other session's approval answers through it |
+| `POST /v1/sessions/ID/questions/QID` | answer the questions of the model: `{"answers": [["A"], ["B", "C"]]}`, one list for each question (empty for one left unanswered); or `{"dismiss": true}`, which stops the turn, or goes on with a `message` that tells the model why nobody answers |
 | `POST /v1/sessions/ID/stop` | stop the running turn or command; `{"turn_id": "..."}` stops only that turn while it runs; answers `{"stopped": true}` or `false`; a stop that stops nothing leaves the wake window as it was |
 | `POST /v1/sessions/ID/compact` | fold the history now |
 | `GET /v1/sessions/ID/tree` | the user messages of every branch |
@@ -98,6 +99,8 @@ The history of `GET /v1/sessions/ID` has the messages, and items with an empty `
 | `stop` | the end of a turn that did not end as asked, with the `failure` (`kind` and `message`) of one that failed |
 
 While a turn runs, the history stops at its start. The events from `turn_from_event_id` give the rest.
+
+What waits for the user is in `pending_approvals` and `pending_questions`, so a client that connects late can still answer. The start of a `question` call has its `questions`, and the end its `answers`, in the history and in the events.
 
 The `profile` has `name`, `source` (`built-in`, `user`, `project`, or empty when it does not load), `description` and `warnings`.
 
@@ -152,6 +155,7 @@ The API with the Bearer token does not change with any of this.
 | `text_delta`, `thinking_delta` | a piece of the model's answer or thinking |
 | `tool_started`, `tool_finished` | a tool call starts and ends, with its output and the diff of an edit; `session` names the child session whose call it is |
 | `approval_requested`, `approval_resolved` | a call waits for an answer, and gets one; `session` on the request names the child session whose call asks |
+| `question_asked`, `question_resolved` | the model asks the user and the turn waits, with no time limit; the end has the `answers`, or none when a client dismissed it or the turn stopped |
 | `message_queued` | a message sent while the turn runs, or a parked wake that waits for the next user message (an empty `turn_id` past the wake cap or after a stop, durable across a restart and a branch and taken exactly once; a fork starts with none); a wake that waits in the queue of a turn that is stopped parks too, with no event of its own; `source` says who sent it when the user did not (`child:ID` or `extension`); `id` is the id of the user message when it has one |
 | `message_delivered` | the turn read a queued message and sent it with the call it is making, after the tool results so far, as a user message; a turn that ended first starts the next one with its queued messages, and each is delivered when it starts (a reload of the session shows them joined as one message); `message_id` is the one of the `202` and `id` the id of the user message it became |
 | `shell_started`, `shell_finished` | a command that a client ran in the session folder (`!CMD`) |

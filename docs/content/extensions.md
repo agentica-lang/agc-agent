@@ -99,7 +99,7 @@ end
 - `target` is what the approval shows and the rules match, such as a path or a command. It has 5 seconds.
 - `asks: true` makes a call wait for an answer when the approvals are on and no rule allows it.
 - `Core.resolve(call, path)` resolves a path inside the session folder, and fails outside it or for a file that a deny rule hides.
-- The name must not be one of the built-in tools, `apply_patch`, `run_script`, `activate_skill` or another extension's, and must not start with `mcp__`: the server refuses to start.
+- The name must not be one of the built-in tools, `apply_patch`, `run_script`, `activate_skill`, `question` or another extension's, and must not start with `mcp__`: the server refuses to start.
 
 ## A wrapper
 
@@ -113,7 +113,7 @@ def timed(name: String, _call: Core.Call, next: Fn[Result[String]]) -> Result[St
 end
 ```
 
-`Core.wrap_tools(registry, &timed)` puts it around every tool but `activate_skill` and `run_script` (the calls a script makes are wrapped). The first wrapper added is the outermost. The approval decides first, and `next` runs on the input the approval saw. Keep a wrapper free of state of its own.
+`Core.wrap_tools(registry, &timed)` puts it around every tool but `activate_skill`, `question` and `run_script` (the calls a script makes are wrapped). The first wrapper added is the outermost. The approval decides first, and `next` runs on the input the approval saw. Keep a wrapper free of state of its own.
 
 ## Prompts and events
 

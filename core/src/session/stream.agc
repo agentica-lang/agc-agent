@@ -191,7 +191,7 @@ def broke(state: Session.State, e: Error) -> Session.State
         live = broadcast(out.with(subscribers: live), each)
       end
 
-      out.with(turn: none, pending: [], queued: [], subscribers: live, lost: some(lost))
+      out.with(turn: none, pending: [], questions: [], queued: [], subscribers: live, lost: some(lost))
     none -> unsent(out)
   end
 end

@@ -15,6 +15,7 @@ import Errors from "errors"
 import Events from "events"
 import Images from "images"
 import Kinds from "kinds"
+import Questions from "questions"
 import Replies from "replies"
 import Requests from "requests"
 import Routes from "routes"
@@ -45,6 +46,8 @@ export Kinds.KIND_SESSION_STORAGE
 export Kinds.KIND_SESSION_UNAVAILABLE
 export Kinds.KIND_APPROVAL_NOT_FOUND
 export Kinds.KIND_APPROVAL_RESOLVED
+export Kinds.KIND_QUESTION_NOT_FOUND
+export Kinds.KIND_QUESTION_RESOLVED
 export Kinds.KIND_RELOAD_BUSY
 export Kinds.KIND_JOB_NOT_FOUND
 export Kinds.KIND_MCP_NOT_FOUND
@@ -78,6 +81,7 @@ export Routes.session_path
 export Routes.events_path
 export Routes.messages_path
 export Routes.approval_path
+export Routes.question_path
 export Routes.stop_path
 export Routes.compact_path
 export Routes.tree_path
@@ -256,6 +260,14 @@ export Errors.Failure
 export Errors.encode_failure
 export Errors.decode_failure
 
+export Questions.QuestionOption
+export Questions.Question
+export Questions.QuestionAsked
+export Questions.AnswerQuestion
+export Questions.encode_answer_question
+export Questions.decode_answer_question
+export Questions.answers_problem
+
 export Events.EventKind
 export Events.ApprovalSource
 export Events.StopReason
@@ -268,6 +280,7 @@ export Events.ToolStarted
 export Events.ToolFinished
 export Events.ApprovalRequested
 export Events.ApprovalResolved
+export Events.QuestionResolved
 export Events.Usage
 export Events.TurnFinished
 export Events.MessageQueued

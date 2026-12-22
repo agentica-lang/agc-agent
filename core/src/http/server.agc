@@ -243,6 +243,7 @@ def app(token: String, sessions: Sessions.Sessions, control: Control, host: Stri
     |> Bond.get("#{one}/agents", session_route(sessions, &Sessions.list_agents, &Protocol.encode_agent_list))
     |> Bond.post("#{one}/agents/:child/stop", ->(conn) { reply(conn, 200, stop_agent(sessions, conn)) })
     |> Bond.post("#{one}/stop", ->(conn) { reply(conn, 200, stop_turn(sessions, conn)) })
+    |> Bond.post("#{one}/questions/:question", ->(conn) { reply(conn, 200, answer_question(sessions, conn)) })
     |> Bond.post("#{one}/approvals/:approval", ->(conn) { reply(conn, 200, approve(sessions, conn)) })
     |> Bond.get("#{one}/events", ->(conn) { events(sessions, conn) })
     |> Bond.not_found(->(conn) { ok(no_route(conn)) })
@@ -480,8 +481,8 @@ end
 
 def flag?(control: Control, name: String) -> Bool = ATS.get(control.flags, name).unwrap_or(false)
 
-# Waits until no session works but on an approval nobody answers now, or `drain_ms` pass, or a stop with `now` comes;
-# then cancels what is left and waits for it to end.
+# Waits until no session works but on an approval or a question nobody answers now, or `drain_ms` pass, or a stop with
+# `now` comes; then cancels what is left and waits for it to end.
 def drain(sessions: Sessions.Sessions, control: Control) -> Void
   waited = 0
   while waited < control.drain_ms and not flag?(control, "now") and busy?(sessions)
@@ -736,6 +737,12 @@ def login_status(found: Logins.Status) -> Protocol.LoginStatus
   )
 end
 
+def answer_question(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[String]
+  request = try Protocol.decode_answer_question(try String.from_bytes(conn.body))
+  try Sessions.answer_question(sessions, try Bond.param(conn, "id"), try Bond.param(conn, "question"), request)
+  ok("{}")
+end
+
 def approve(sessions: Sessions.Sessions, conn: Bond.Conn) -> Result[String]
   approve = try Protocol.decode_approve(try String.from_bytes(conn.body))
   try Sessions.answer(sessions, try Bond.param(conn, "id"), try Bond.param(conn, "approval"), approve.decision)
@@ -933,6 +940,7 @@ def status_of(kind: String) -> Int
   not_found = [
     Protocol.KIND_SESSION_NOT_FOUND,
     Protocol.KIND_APPROVAL_NOT_FOUND,
+    Protocol.KIND_QUESTION_NOT_FOUND,
     Protocol.KIND_MCP_NOT_FOUND,
     Protocol.KIND_JOB_NOT_FOUND,
   ]
@@ -943,6 +951,7 @@ def status_of(kind: String) -> Int
     Protocol.KIND_SESSION_BUSY,
     Protocol.KIND_SESSION_EXISTS,
     Protocol.KIND_APPROVAL_RESOLVED,
+    Protocol.KIND_QUESTION_RESOLVED,
     Protocol.KIND_RELOAD_BUSY,
     Protocol.KIND_MCP_STARTING,
     Protocol.KIND_IMAGE_UNSUPPORTED,

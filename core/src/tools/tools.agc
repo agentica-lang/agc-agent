@@ -18,6 +18,7 @@ import Diff from "diff"
 import Files from "files"
 import Jobs from "jobs"
 import Patch from "patch"
+import Question from "question"
 import Sandbox from "sandbox"
 import Search from "search"
 import Shell from "shell"
@@ -135,6 +136,7 @@ def all() -> List[Spec.Tool]
     ),
     WebFetch.tool(),
     Todos.tool(),
+    Question.tool(),
   ]
 end
 

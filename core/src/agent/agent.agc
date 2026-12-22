@@ -11,6 +11,7 @@ import Compaction from "compaction"
 import RequestBudget from "request_budget"
 import Spec from "../tools/spec"
 import Spill from "../tools/spill"
+import Question from "../tools/question"
 import Todos from "../tools/todos"
 import Tools from "../tools/tools"
 import Logger from "std/logger"
@@ -31,6 +32,8 @@ BLOCKED_BY = "blocked by an extension: "
 ## The built-in subagent tools (`ext/agents.agc`): model calls only, never the script's vocabulary. The names
 ## match `Core.RESERVED`, so no extension tool takes them either.
 AGENT_TOOLS = ["agent", "agent_send", "agent_stop", "agent_list", "agent_delete"]
+## The tools a script never calls.
+MODEL_ONLY = AGENT_TOOLS + [Question.NAME]
 CHANGED_BY = "an extension changed the input of this call to: "
 SKILL_INLINE_BYTES = 65_536
 
@@ -41,6 +44,8 @@ SKILL_INLINE_BYTES = 65_536
 struct Link
   emit: Fn[Protocol.Event, Void]
   approve: Fn[Ask, Protocol.Decision]
+  ## Asks the user the questions of a call (its id), and waits for the answer.
+  ask: Fn[String, List[Protocol.Question], Question.Reply]
   commit: Fn[List[LLM.Message], List[String], List[Queued], Void]
   ## The messages sent while the turn runs that come after the first `Int` it read. The turn adds them to its
   ## messages before its next model call and commits them at once, which takes them out of the queue and tells the
@@ -781,7 +786,7 @@ def shown_tools(turn: Turn) -> List[Tools.Tool] = Tools.offered(turn.ctx).select
 # stay out for the same reason: a script task cannot wait on a child turn the way a model turn does, so `agent`,
 # `agent_send` and `agent_stop` are calls of the model itself (see `ext/agents.agc`).
 def script_tools(tools: List[Tools.Tool]) -> List[Tools.Tool]
-  tools.select { |tool| tool.name != Spill.NAME and not AGENT_TOOLS.include?(tool.name) }
+  tools.select { |tool| tool.name != Spill.NAME and not MODEL_ONLY.include?(tool.name) }
 end
 
 def shown?(turn: Turn, name: String) -> Bool
@@ -888,8 +893,18 @@ def input_of(call: LLM.ToolCall) -> JSON.Value = JSON.object({"input": JSON.from
 def noticed_run(turn: Turn, given: LLM.ToolCall, checked: Result[JSON.Value], marks: List[String]) -> Tools.TurnOutput
   call = given.with(input: checked.unwrap_or(given.input))
   summary = target(turn, call).unwrap_or(call.name)
+  asked: Optional[List[Protocol.Question]] = none
+  if call.name == Question.NAME
+    case Question.questions(call.input)
+      ok(found) -> asked = some(found)
+      error(_) -> nil
+    end
+  end
+
   turn.link.emit.call(
-    Protocol.Event.ToolStarted(Protocol.ToolStarted(call_id: call.id, name: call.name, summary: summary)),
+    Protocol.Event.ToolStarted(
+      Protocol.ToolStarted(call_id: call.id, name: call.name, summary: summary, questions: asked),
+    ),
   )
 
   change = Tools.change(turn.ctx, call.name, call.input)
@@ -912,6 +927,7 @@ def noticed_run(turn: Turn, given: LLM.ToolCall, checked: Result[JSON.Value], ma
     duration_ms: Time.monotonic_ms - started,
     output: Tools.shown_output(output.text),
     diff: diff,
+    answers: ran.answers,
   )
 
   turn.link.emit.call(Protocol.Event.ToolFinished(finished))
@@ -958,7 +974,12 @@ end
 
 def checked_run(turn: Turn, call: LLM.ToolCall, marks: List[String]) -> Tools.TurnOutput
   if not shown?(turn, call.name)
-    return Tools.TurnOutput(output: Tools.Output(text: "the session's profile hides #{call.name}", is_error: true))
+    why = "the session's profile hides #{call.name}"
+    if call.name == Question.NAME
+      why = "the user cannot be asked in this session"
+    end
+
+    return Tools.TurnOutput(output: Tools.Output(text: why, is_error: true))
   end
 
   for problem in option_list(call.input_error)
@@ -969,7 +990,32 @@ def checked_run(turn: Turn, call: LLM.ToolCall, marks: List[String]) -> Tools.Tu
     return extra.run.call(call.input, marks)
   end
 
+  return question_run(turn, call) if call.name == Question.NAME
+
   Tools.TurnOutput(output: base_run(turn, call))
+end
+
+# Outside `Tools.run`, whose wrappers may limit the time of a call.
+def question_run(turn: Turn, call: LLM.ToolCall) -> Tools.TurnOutput
+  case Question.questions(call.input)
+    error(e) -> Tools.TurnOutput(output: Tools.Output(text: e.message, is_error: true))
+    ok(_) if verdict_of(turn, call) == Tools.Verdict.Deny ->
+      Tools.TurnOutput(output: Tools.Output(text: DENIED_BY_RULE, is_error: true))
+    ok(asked) ->
+      case turn.link.ask.call(call.id, asked)
+        Question.Reply.Answered(answers) ->
+          text = Question.told(asked, answers)
+          Tools.TurnOutput(output: Tools.Output(text: text, is_error: false), answers: some(answers))
+        Question.Reply.Declined(why) -> Tools.TurnOutput(output: Tools.Output(text: why, is_error: true))
+      end
+  end
+end
+
+def verdict_of(turn: Turn, call: LLM.ToolCall) -> Tools.Verdict
+  case turn.gate
+    some(gate) -> gate.call(turn.ctx, call.name, call.input)
+    none -> Tools.Verdict.Allow
+  end
 end
 
 def base_run(turn: Turn, call: LLM.ToolCall) -> Tools.Output
@@ -996,12 +1042,7 @@ def base_run(turn: Turn, call: LLM.ToolCall) -> Tools.Output
 end
 
 def approved_run(turn: Turn, call: LLM.ToolCall, target: String) -> Tools.Output
-  verdict = Tools.Verdict.Allow
-  for gate in option_list(turn.gate)
-    verdict = gate.call(turn.ctx, call.name, call.input)
-  end
-
-  case verdict
+  case verdict_of(turn, call)
     Tools.Verdict.Deny -> Tools.Output(text: DENIED_BY_RULE, is_error: true)
     Tools.Verdict.Allow -> Tools.run(turn.ctx, call.name, call.input, false)
     Tools.Verdict.Ask ->
@@ -1016,7 +1057,7 @@ end
 # A tool call of a script: a call of its own for the notices and the approval, with an id under the script's.
 # The subagent tools never run here: a script task cannot wait on a child turn the way a model turn does.
 def nested(turn: Turn, script: LLM.ToolCall, name: String, input: JSON.Value) -> CodeMode.Reply
-  return CodeMode.Reply.Denied("a run_script script cannot call #{name}") if AGENT_TOOLS.include?(name)
+  return CodeMode.Reply.Denied("a run_script script cannot call #{name}") if MODEL_ONLY.include?(name)
 
   id = "#{script.id}.#{Random.int(0, 999_999_999)}"
   call = LLM.ToolCall(id: id, name: name, arguments: JSON.encode(input), input: input)

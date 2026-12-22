@@ -209,6 +209,9 @@ struct Options
   ## The file tools of new sessions reach only the session folder (`FINN_CONFINE_FILES=1`, `confine_files` of the user's
   ## config file).
   confine_files: Bool = false
+  ## The model may ask the user (the tool `question`): `FINN_QUESTIONS=1`, or `questions` of the user's config file. Off,
+  ## since the clients cannot answer yet.
+  questions: Bool = false
   ## The full screen turns the mouse on: `"mouse": false` of the user's config file turns it off.
   mouse: Bool = true
   ## How the full screen copies a selection: `"clipboard"` and `"clipboard_command"` of the user's config file.
@@ -518,6 +521,7 @@ def from_env_with(
       trusted: trusted_folders(required, dirs),
       files_command: first.files_command,
       confine_files: try confine_files(read, user_file),
+      questions: try questions(read, user_file),
       mouse: first.mouse,
       clipboard: first.clipboard.provider,
       clipboard_command: first.clipboard.command,
@@ -837,11 +841,21 @@ def program(files: JSON.Value) -> Result[List[String]] = program_of(try JSON.get
 
 # `FINN_CONFINE_FILES` (0 or 1), else `confine_files` of the user's config file, else off.
 def confine_files(read: Fn[String, Result[String]], found: UserFile) -> Result[Bool]
-  case set(read, "FINN_CONFINE_FILES")
+  switched(read, found, "FINN_CONFINE_FILES", "confine_files")
+end
+
+# `FINN_QUESTIONS` (0 or 1), else `questions` of the user's config file, else off.
+def questions(read: Fn[String, Result[String]], found: UserFile) -> Result[Bool]
+  switched(read, found, "FINN_QUESTIONS", "questions")
+end
+
+# The variable `name` (0 or 1), else `key` of the user's config file, else off.
+def switched(read: Fn[String, Result[String]], found: UserFile, name: String, key: String) -> Result[Bool]
+  case set(read, name)
     some("1") -> ok(true)
     some("0") -> ok(false)
-    some(other) -> error("FINN_CONFINE_FILES must be 0 or 1, not #{other.inspect}")
-    none -> flag(found, "confine_files", false)
+    some(other) -> error("#{name} must be 0 or 1, not #{other.inspect}")
+    none -> flag(found, key, false)
   end
 end
 

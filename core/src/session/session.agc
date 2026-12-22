@@ -79,7 +79,7 @@ struct LoadedChild
 end
 
 ## How many sessions the server has, how many of them work now (a turn or a shell command; only a loaded session can),
-## and how many of those wait for something else than the answer to an approval.
+## and how many of those wait for something else than the user (an approval, a question).
 struct Activity
   sessions: Int
   running: Int
@@ -963,6 +963,16 @@ def answer(sessions: Sessions, id: String, approval_id: String, decision: Protoc
 
       route_owner(sessions, id, approval_id, decision)
   end
+end
+
+## Answers or dismisses the questions `question_id` of the session.
+def answer_question(
+  sessions: Sessions,
+  id: String,
+  question_id: String,
+  request: Protocol.AnswerQuestion,
+) -> Result[Void]
+  SessionActor.answer_question(try find(sessions, id), question_id, request)
 end
 
 ## The full id of a bare `approval_id` on its own session, for a client that answers without the owner part (`aN`
@@ -2012,6 +2022,7 @@ def entry(
     compact_percent: options.compact_percent,
     model_limits: options.model_limits,
     code_mode: options.code_mode,
+    questions: options.questions,
     max_tokens: options.max_tokens,
     catalog: options.catalog,
     take_ms: options.take_ms,

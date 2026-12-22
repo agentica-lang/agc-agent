@@ -129,6 +129,8 @@ struct Setup
   files_command: List[String] = []
   ## The file tools reach only the session folder.
   confine: Bool = false
+  ## `FINN_QUESTIONS`.
+  questions: Bool = false
   ## What extensions add (`Core.serve`): its tools join those of the server.
   registry: Optional[Extensions.Registry] = none
   ## The server ends as `Core.serve` ends it (`Server.shutdown`), not at once.
@@ -445,6 +447,7 @@ def start(setup: Setup, base: String, fake: Fake.Fake) -> Result[Harness]
     trusted: skills_trusted(setup, base),
     files_command: setup.files_command,
     confine_files: setup.confine,
+    questions: setup.questions,
     compat_password: compat_password_of(setup),
     compat_port: 0,
     compat_cors: setup.compat_cors,

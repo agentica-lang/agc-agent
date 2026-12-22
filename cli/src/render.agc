@@ -47,6 +47,8 @@ def event(event: Protocol.Event, style: Style) -> Optional[Out]
     Protocol.Event.Error(failure) -> some(line("[error] #{failure.kind}: #{failure.message}"))
     Protocol.Event.TurnStarted(started) -> woken(started)
     Protocol.Event.ApprovalRequested(_) -> none
+    Protocol.Event.QuestionAsked(_) -> none
+    Protocol.Event.QuestionResolved(_) -> none
     Protocol.Event.Resync -> none
     Protocol.Event.MessageQueued(queued) -> some(line(queued_line(queued)))
     Protocol.Event.MessageDelivered(delivered) ->

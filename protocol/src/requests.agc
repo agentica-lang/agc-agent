@@ -4,6 +4,7 @@
 import Regex from "std/regex"
 import Images from "images"
 import Kinds from "kinds"
+import Questions from "questions"
 import Text from "text"
 import Wire from "wire"
 
@@ -344,6 +345,7 @@ def shape() -> List[String]
     Wire.record("SendMessage", SendMessage.members),
     Wire.record("ImageInput", Images.ImageInput.members),
     Wire.record("Approve", Approve.members),
+    Wire.record("AnswerQuestion", Questions.AnswerQuestion.members),
     Wire.record("UpdateSession", UpdateSession.members),
     Wire.record("Compacted", Compacted.members),
     Wire.record("Branch", Branch.members),

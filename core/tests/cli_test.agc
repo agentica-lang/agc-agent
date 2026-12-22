@@ -301,11 +301,12 @@ end
 def test_the_confinement_of_the_file_tools_is_off_unless_asked() -> Result[Void]
   dir = "#{System.env("TMPDIR").unwrap_or("/tmp")}/core-confine-#{Random.int(0, 999999999)}"
   try Dir.mkdir_private(dir)
-  try File.write_text("#{dir}/on.json", "{\"confine_files\": true}")
+  try File.write_text("#{dir}/on.json", "{\"confine_files\": true, \"questions\": true}")
   bare = try Config.from_env(->(n) { located({}, n) })
   from_file = try Config.from_env(->(n) { located({"FINN_CONFIG": "#{dir}/on.json"}, n) })
-  from_env = try Config.from_env(->(n) { located({"FINN_CONFINE_FILES": "1"}, n) })
-  over = try Config.from_env(->(n) { located({"FINN_CONFIG": "#{dir}/on.json", "FINN_CONFINE_FILES": "0"}, n) })
+  from_env = try Config.from_env(->(n) { located({"FINN_CONFINE_FILES": "1", "FINN_QUESTIONS": "1"}, n) })
+  off = {"FINN_CONFIG": "#{dir}/on.json", "FINN_CONFINE_FILES": "0", "FINN_QUESTIONS": "0"}
+  over = try Config.from_env(->(n) { located(off, n) })
   odd = Config.from_env(->(n) { located({"FINN_CONFINE_FILES": "yes"}, n) })
   # Each setting reads its own key: a bad `confine_files` is not read when the variable is set, and a bad `mouse` names
   # itself and does not touch `files`.
@@ -322,6 +323,8 @@ def test_the_confinement_of_the_file_tools_is_off_unless_asked() -> Result[Void]
     [bare.confine_files, from_file.confine_files, from_env.confine_files, over.confine_files],
     [false, true, true, false],
   )
+
+  try Test.eq([bare.questions, from_file.questions, from_env.questions, over.questions], [false, true, true, false])
 
   try Test.eq(set_over_bad.confine_files, true)
   try Test.eq(set_over_bad.files_command, ["rg"])
