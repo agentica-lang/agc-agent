@@ -79,7 +79,7 @@ struct LoadedChild
 end
 
 ## How many sessions the server has, how many of them work now (a turn or a shell command; only a loaded session can),
-## and how many of those wait for something else than the answer to an approval.
+## and how many of those wait for something else than the user (an approval, a question).
 struct Activity
   sessions: Int
   running: Int

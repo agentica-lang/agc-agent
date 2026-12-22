@@ -364,7 +364,7 @@ def handle(state: Session.State, msg: Session.Msg) -> Actor.Step[Session.State]
       Actor.continue(Turn.answer_approval(state, approval_id, decision, reply))
     Session.Msg.AnswerQuestion(id, request, reply) ->
       outcome = Questions.answered(state, id, request, reply)
-      return Actor.continue(Turn.stop_turn(outcome.state)) if outcome.stops
+      return Actor.continue(Turn.stop_turn(outcome.state.with(stop_window: true))) if outcome.stops
 
       Actor.continue(outcome.state)
     Session.Msg.ParentAt(parent) -> Actor.continue(state.with(setup: state.setup.with(parent_at: some(parent))))

@@ -19,7 +19,8 @@ def test_the_model_gets_the_answers_and_the_history_keeps_them() -> Result[Void]
     )
 
     # An answer that does not fit is refused, and the question still waits.
-    for bad in ["[[\"SQLite\"]]", "[[\"SQLite\", \"Postgres\"], []]", "[[\" \"], []]"]
+    long = "a" * 100_001
+    for bad in ["[[\"#{long}\"], []]", "[[\"SQLite\"]]", "[[\"SQLite\", \"Postgres\"], []]", "[[\" \"], []]"]
       try Test.eq(try failed(h, id, "q1", "{\"answers\": #{bad}}"), "400 protocol.invalid")
     end
 
@@ -59,6 +60,31 @@ def test_a_dismissal_stops_the_turn_unless_it_has_a_message() -> Result[Void]
     H.close(b)
     try Test.eq([H.stop_reason(b), try resolution(b)], ["end_turn", "client none"])
     Test.assert((try H.next_request(h)).body.include?("nobody is here"), "the model is not told")
+  end
+end
+
+# As after a stop, what a background job or child sends waits for the user.
+def test_a_wake_does_not_restart_a_dismissed_turn() -> Result[Void]
+  calls: Channel[Core.Call] = Channel.new(1)
+  registry = Core.registry() |> Core.add_tool(spawn_tool(calls))
+  replies = ["spawn.sse", "text.sse", "question.sse", "text.sse"]
+  H.using(H.Setup(replies: replies, questions: true, registry: some(registry))) do |h|
+    id = try H.new_session(h)
+    _ = try H.send(h, id, "Go.")
+    host = try (try calls.recv(5000)).host.to_result("the call has no host")
+    _ = try H.idle(h, id)
+    H.close(try asked(h, id, "Set it up."))
+    try Test.eq((try H.post(h, Protocol.question_path(id, "q1"), "{\"dismiss\": true}")).status, 200)
+    _ = try H.idle(h, id)
+    Test.eq(try host.send.call(id, "the job ended"), Protocol.MessageAccepted(turn_id: ""))
+  end
+end
+
+def test_a_deny_rule_refuses_the_question() -> Result[Void]
+  H.using(H.Setup(replies: ["question.sse", "text.sse"], questions: true, deny: ["question"])) do |h|
+    _ = try H.send(h, try H.new_session(h), "Set it up.")
+    _ = try H.next_request(h)
+    Test.assert((try H.next_request(h)).body.include?("denied by a rule of the config"), "the model is not told")
   end
 end
 

@@ -3,6 +3,9 @@
 import Kinds from "kinds"
 import Wire from "wire"
 
+## The most characters that the answers of one request, or its `message`, have together.
+MAX_ANSWER = 100_000
+
 struct QuestionOption
   label: String
   description: String = ""
@@ -43,6 +46,10 @@ def decode_answer_question(text: String) -> Result[AnswerQuestion]
   return error("message comes with dismiss: true", kind: Kinds.KIND_INVALID) if request.message.some? and not dismissed
 
   try Wire.non_empty_if_present("message", request.message)
+  if request.message.unwrap_or("").length > MAX_ANSWER
+    return error("message is over #{MAX_ANSWER} characters", kind: Kinds.KIND_INVALID)
+  end
+
   ok(request)
 end
 
@@ -51,6 +58,9 @@ def answers_problem(questions: List[Question], answers: List[List[String]]) -> O
   if answers.size != questions.size
     return some("#{questions.size} questions need as many answers, not #{answers.size}")
   end
+
+  size = answers.map { |given| given.map { |text| text.length }.sum }.sum
+  return some("the answers are over #{MAX_ANSWER} characters") if size > MAX_ANSWER
 
   for i in 0...questions.size
     return some("question #{i + 1} takes one answer") if answers[i].size > 1 and not questions[i].multiple
