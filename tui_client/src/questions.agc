@@ -19,6 +19,8 @@ struct Panel
   focused: Bool = false
   ## When the asked one last changed, in monotonic ms.
   shown_at: Int = 0
+  ## When the user last went to another question of it: only Enter and Esc, which end one, wait after that.
+  moved_at: Int = 0
   guard_ms: Int = GUARD_MS
   ## Whether the panel got its turn on the screen (`appeared`).
   seen: Bool = false
@@ -66,8 +68,14 @@ def replaced(panel: Panel, pending: List[Protocol.QuestionAsked]) -> Panel
 end
 
 ## The panel comes to the screen, for the first time or after what hid it (an approval, a picker). `busy` says that the
-## keys are in use elsewhere (a prompt with text, a side panel), which keeps them until Tab.
-def appeared(panel: Panel, busy: Bool, now: Int) -> Panel = panel.with(focused: not busy, shown_at: now, seen: true)
+## keys are in use elsewhere (a prompt with text, a side panel), which keeps them until Tab; a question that was hidden
+## without the keys comes back without them.
+def appeared(panel: Panel, busy: Bool, now: Int) -> Panel
+  panel.with(focused: not busy and (panel.focused or not panel.seen), shown_at: now, seen: true)
+end
+
+## Whether the user is writing an own answer.
+def writing?(panel: Panel) -> Bool = panel.focused and not panel.pending.empty? and panel.drafts[panel.at].typed != ""
 
 ## Whether the panel takes the key. With the focus it takes those that edit the prompt too, which it hides.
 def captures?(panel: Panel, event: TUI.Event) -> Bool
@@ -97,6 +105,8 @@ def pressed(panel: Panel, event: TUI.Event, now: Int) -> Outcome
   still = Outcome(panel: panel)
   return still if now - panel.shown_at < panel.guard_ms or (panel.sending.some? and not tab?(event))
 
+  return still if panel.moved_at > 0 and now - panel.moved_at < panel.guard_ms and ends?(event)
+
   draft = panel.drafts[panel.at]
   question = shown(panel)
   own = own_row?(draft, question)
@@ -106,8 +116,9 @@ def pressed(panel: Panel, event: TUI.Event, now: Int) -> Outcome
     TUI.Event.Key(TUI.Key.Up, _) -> drafted(panel, draft.with(row: [draft.row - 1, 0].max.unwrap!, digits: ""))
     TUI.Event.Key(TUI.Key.Down, _) ->
       drafted(panel, draft.with(row: [draft.row + 1, question.options.size].min.unwrap!, digits: ""))
-    TUI.Event.Key(TUI.Key.Left, _) if panel.at > 0 -> Outcome(panel: undigited(panel).with(at: panel.at - 1))
-    TUI.Event.Key(TUI.Key.Enter, mods) if not mods.alt -> entered(undigited(panel))
+    TUI.Event.Key(TUI.Key.Left, _) if panel.at > 0 ->
+      Outcome(panel: undigited(panel).with(at: panel.at - 1, moved_at: now))
+    TUI.Event.Key(TUI.Key.Enter, mods) if not mods.alt -> entered(undigited(panel), now)
     TUI.Event.Key(TUI.Key.Backspace, _) if own ->
       kept = Prompt.previous_char(draft.typed, draft.typed.length)
       drafted(panel, draft.with(typed: draft.typed.slice(0, kept)))
@@ -195,6 +206,13 @@ def typed(panel: Panel, text: String) -> Outcome
   drafted(panel, draft.with(row: shown(panel).options.size, typed: "#{draft.typed}#{draft.digits}#{text}", digits: ""))
 end
 
+def ends?(event: TUI.Event) -> Bool
+  case event
+    TUI.Event.Key(TUI.Key.Enter, _), TUI.Event.Key(TUI.Key.Escape, _) -> true
+    _ -> false
+  end
+end
+
 def tab?(event: TUI.Event) -> Bool
   case event
     TUI.Event.Key(TUI.Key.Tab, _) -> true
@@ -210,12 +228,12 @@ def toggled(draft: Draft, question: Protocol.Question) -> Draft
 end
 
 # Enter takes the answer and goes on to the next question, or sends them all. An own answer with no text does nothing.
-def entered(panel: Panel) -> Outcome
+def entered(panel: Panel, now: Int) -> Outcome
   asked = panel.pending[0].questions
   return Outcome(panel: panel) if given(panel.drafts[panel.at], shown(panel)).empty?
 
   if panel.at + 1 < asked.size
-    next_one = panel.with(at: panel.at + 1)
+    next_one = panel.with(at: panel.at + 1, moved_at: now)
     return Outcome(panel: next_one) if next_one.at < panel.drafts.size
 
     return Outcome(panel: next_one.with(drafts: panel.drafts.push(Draft())))

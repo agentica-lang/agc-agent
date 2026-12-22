@@ -403,6 +403,9 @@ end
 
 def cursor(app: Model) -> Int = Prompt.clamp(app.prompt, app.cursor)
 
+## Whether a dialog that takes every key is open.
+def dialog?(app: Model) -> Bool = app.mcp.some? or app.agents_panel.some? or app.popup.some?
+
 def escape?(event: TUI.Event) -> Bool
   case event
     TUI.Event.Key(TUI.Key.Escape, _) -> true

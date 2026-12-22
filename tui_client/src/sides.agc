@@ -97,13 +97,13 @@ def toggled_focus(app: State.Model) -> State.Model
   end
 end
 
-## On a wide screen the side panel gives the keys back.
-def unfocused(app: State.Model) -> State.Model
-  case app.side
-    some(side) if Side.wide?(app.screen_width) -> app.with(side: some(side.with(focused: false)))
-    _ -> app
-  end
-end
+## Whether the panel is over the transcript, on a narrow screen.
+def covers?(app: State.Model) -> Bool = app.side.some? and not Side.wide?(app.screen_width)
+
+def focused(app: State.Model) -> State.Model = app.with(side: app.side.map { |side| side.with(focused: true) })
+
+## The side panel gives the keys back; on a narrow screen that counts once it is wide.
+def unfocused(app: State.Model) -> State.Model = app.with(side: app.side.map { |side| side.with(focused: false) })
 
 ## A press of the left button: on a wide screen the focus goes to the side it is on.
 def focused_by(app: State.Model, event: TUI.Event) -> State.Model
