@@ -5,6 +5,7 @@
 ## and a call id that the message already has gets another (`Translate.call_id_after`).
 
 import Protocol from "pkg/protocol/protocol"
+import Form from "opencode_form"
 import Translate from "opencode_sessions"
 import Wire from "opencode_wire"
 
@@ -128,7 +129,7 @@ def tool_started(place: Place, open: Open, started: Protocol.ToolStarted) -> Ste
   waiting = current.waiting.put(started.call_id, current.waiting.get(started.call_id).unwrap_or([]).push(call))
   calls = current.calls.push(call)
   counts = current.counts.put(started.call_id, seen + 1)
-  input = Translate.tool_input(started.name, started.summary)
+  input = Translate.tool_input(started)
   metadata = "{\"summary\":#{Wire.quoted(started.summary)}}"
   id = Wire.quoted(call)
   frames = [
@@ -307,7 +308,7 @@ end
 
 def tool_end(place: Place, open: Open, id: String, done: Protocol.ToolFinished) -> Frame
   quoted = Wire.quoted(id)
-  metadata = "\"metadata\":{\"summary\":#{Wire.quoted(done.summary)}},\"executed\":false"
+  metadata = "\"metadata\":#{Translate.tool_metadata(done.summary, done.answers)},\"executed\":false"
   if done.ok
     content = "[{\"type\":\"text\",\"text\":#{Wire.quoted(done.summary)}}]"
     return message_frame(place, open, "session.tool.success", ",\"id\":#{quoted},\"content\":#{content},#{metadata}")
@@ -319,7 +320,8 @@ end
 
 def tool_unfinished(place: Place, open: Open, id: String) -> Frame
   quoted = Wire.quoted(id)
-  problem = "{\"type\":\"tool.execution\",\"message\":\"The call did not finish before the turn ended\"}"
+  asks = open.parts.any? { |one| one.id == id and one.tool.map { |tool| tool.name == Form.TOOL }.unwrap_or(false) }
+  problem = Translate.unfinished_error(asks)
   message_frame(place, open, "session.tool.failed", ",\"id\":#{quoted},\"error\":#{problem},\"executed\":false")
 end
 

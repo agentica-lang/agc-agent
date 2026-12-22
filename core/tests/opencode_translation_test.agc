@@ -378,3 +378,23 @@ def test_an_approval_is_told_as_a_permission_request() -> Result[Void]
 
   ok()
 end
+
+# A form whose end the stream lost is told cancelled with its turn, so the app keeps no card that nothing waits for.
+def test_a_form_ends_with_its_turn_when_its_end_was_lost() -> Result[Void]
+  question = Protocol.Question(question: "Which?", header: "Pick")
+  asked = Protocol.QuestionAsked(question_id: "q1", call_id: "c", questions: [question])
+  driven = drive(Events.Track(), [begun(["msg_a"]), Protocol.Event.QuestionAsked(asked)])
+  id = JSON.string(try JSON.get(key_of(of_type(driven, "form.created")[0], "form"), "id")).unwrap_or("")
+  ended = drive(Events.lost(driven.track), [stopped(Protocol.StopReason.EndTurn)])
+  try Test.eq(of_type(ended, "form.cancelled").map { |frame| text_in(frame, "id") }, [id])
+  try Test.eq(ended.track.forms.size, 0)
+  # One whose start was lost, which a read may have shown.
+  resolved = Protocol.QuestionResolved(
+    question_id: "q1",
+    source: Protocol.ApprovalSource.Client,
+    answers: some([["A"]]),
+  )
+
+  unknown = drive(Events.Track(), [begun(["msg_a"]), Protocol.Event.QuestionResolved(resolved)])
+  Test.eq(of_type(unknown, "form.cancelled").map { |frame| text_in(frame, "id") }, [id])
+end

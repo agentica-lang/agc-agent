@@ -954,8 +954,7 @@ def requests_at(h: H.Harness, location: String) -> Result[List[JSON.Value]]
 end
 
 # The app's list of the requests that wait is the location's: the call that asks is there with its session and id, not
-# in another location, and gone once answered; it needs the password, and `/api/form` is the empty list of Finn, which
-# has no forms.
+# in another location, and gone once answered; it needs the password, and so does `/api/form`, which has no approval.
 def test_the_requests_that_wait_are_listed_by_location() -> Result[Void]
   H.using(asking(["bash_rm.sse", "text.sse"])) do |h|
     _ = try made(h, "ses_live1")
@@ -982,6 +981,106 @@ def test_the_requests_that_wait_are_listed_by_location() -> Result[Void]
     end
 
     ok()
+  end
+end
+
+def forms_at(h: H.Harness, path: String) -> Result[List[JSON.Value]]
+  listed = try api(h, "GET", path, "")
+  try Test.eq(listed.status, 200)
+  ok(Model.items_of(field(try JSON.parse(try String.from_bytes(listed.body)), "data")))
+end
+
+# The tool part of the last answer, as a read gives it.
+def question_part(h: H.Harness) -> Result[JSON.Value]
+  for message in try forms_at(h, "/api/session/ses_live1/message")
+    for part in Model.items_of(field(message, "content"))
+      return ok(field(part, "state")) if text_of(part, "name") == "question"
+    end
+  end
+
+  error("no question in the messages")
+end
+
+# The questions of the model reach the app as a form, in its lists and by id; the app's answer is the tool's, and what
+# the app draws of the call is the questions and the answers.
+def test_the_app_answers_the_questions_of_the_model() -> Result[Void]
+  H.using(asking(["question.sse", "text.sse"]).with(questions: true)) do |h|
+    _ = try made(h, "ses_live1")
+    feed = try opened(h)
+    _ = try prompt(h, "ses_live1", "msg_live1", "Go")
+    asked = try read_until(feed, ["form.created"])
+    form = field(request_of(asked), "form")
+    id = text_of(form, "id")
+    one = "/api/session/ses_live1/form"
+    try Test.assert(id.start_with?("frm_"), id)
+    try Test.eq([text_of(form, "sessionID"), text_of(field(form, "metadata"), "kind")], ["ses_live1", "question"])
+    fields = Model.items_of(field(form, "fields"))
+    try Test.eq(
+      fields.map { |f| [text_of(f, "key"), text_of(f, "type"), text_of(f, "title"), text_of(f, "description")] },
+      [["q0", "string", "Database", "Which database?"], ["q1", "multiselect", "Checks", "Which checks?"]],
+    )
+
+    try Test.eq(Model.items_of(field(fields[1], "options")).map { |o| text_of(o, "value") }, ["Lint", "Tests"])
+    for path in [one, "/api/form?location[directory]=#{h.work}"]
+      try Test.eq((try forms_at(h, path)).map { |item| JSON.encode(item) }, [JSON.encode(form)])
+    end
+
+    try Test.eq((try forms_at(h, "/api/form?location[directory]=#{h.work}/elsewhere")).size, 0)
+    read = field(try JSON.parse(try String.from_bytes((try api(h, "GET", "#{one}/#{id}", "")).body)), "data")
+    try Test.eq([text_of(read, "id"), text_of(field(read, "state"), "status")], [id, "pending"])
+
+    for bad in ["{\"q9\":\"A\"}", "{\"q0\":[\"A\"]}", "{\"q1\":\"Lint\"}"]
+      refused = try api(h, "POST", "#{one}/#{id}/reply", "{\"answer\":#{bad}}")
+      try Test.eq("#{refused.status} #{tag_of(refused)}", "400 FormInvalidAnswerError")
+    end
+
+    missing = try api(h, "POST", "#{one}/frm_other/reply", "{\"answer\":{}}")
+    try Test.eq("#{missing.status} #{tag_of(missing)}", "404 FormNotFoundError")
+    given = "{\"q0\":\"MySQL\",\"q1\":[\"Lint\",\"Mine\"]}"
+    try Test.eq((try api(h, "POST", "#{one}/#{id}/reply", "{\"answer\":#{given}}")).status, 204)
+    done = try read_until(asked.feed, ENDS)
+    left(done.feed)
+    replied = done.events.select { |event| text_of(event, "type") == "form.replied" }
+    try Test.eq(replied.map { |event| JSON.encode(field(field(event, "data"), "answer")) }, [given])
+    success = done.events.select { |event| text_of(event, "type") == "session.tool.success" }
+    answers = "[[\"MySQL\"],[\"Lint\",\"Mine\"]]"
+    live = field(field(success[0], "data"), "metadata")
+    try Test.eq(JSON.encode(field(live, "answers")), answers)
+    state = try question_part(h)
+    try Test.eq(text_of(state, "status"), "completed")
+    try Test.eq(JSON.encode(field(field(state, "metadata"), "answers")), answers)
+    try Test.eq(Model.items_of(field(field(state, "input"), "questions")).size, 2)
+    try Test.eq((try forms_at(h, one)).size, 0)
+    again = try api(h, "POST", "#{one}/#{id}/reply", "{\"answer\":#{given}}")
+    Test.eq("#{again.status} #{tag_of(again)}", "409 FormAlreadySettledError")
+  end
+end
+
+# The X of the app stops the turn, and the call shows as dismissed; with a message the model goes on.
+def test_the_app_dismisses_the_questions() -> Result[Void]
+  H.using(asking(["question.sse", "question.sse", "text.sse"]).with(questions: true)) do |h|
+    _ = try made(h, "ses_live1")
+    feed = try opened(h)
+    _ = try prompt(h, "ses_live1", "msg_live1", "Go")
+    asked = try read_until(feed, ["form.created"])
+    id = text_of(field(request_of(asked), "form"), "id")
+    try Test.eq((try api(h, "DELETE", "/api/session/ses_live1/form/#{id}", "")).status, 204)
+    done = try read_until(asked.feed, ENDS)
+    try Test.eq(types_of(done.events).include?("form.cancelled"), true)
+    try Test.eq(text_of(done.events.last, "type"), "session.execution.interrupted")
+    failed = done.events.select { |event| text_of(event, "type") == "session.tool.failed" }
+    dismissed = "The user dismissed this question"
+    try Test.eq(text_of(field(field(failed[0], "data"), "error"), "message"), dismissed)
+    try Test.eq(text_of(field(try question_part(h), "error"), "message"), dismissed)
+
+    _ = try prompt(h, "ses_live1", "msg_live2", "Again")
+    second = try read_until(done.feed, ["form.created"])
+    id = text_of(field(request_of(second), "form"), "id")
+    path = "/api/session/ses_live1/form/#{id}?message=nobody%20is%20here"
+    try Test.eq((try api(h, "DELETE", path, "")).status, 204)
+    ended = try read_until(second.feed, ENDS)
+    left(ended.feed)
+    Test.eq(text_of(ended.events.last, "type"), "session.execution.succeeded")
   end
 end
 

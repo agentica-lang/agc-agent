@@ -86,11 +86,13 @@ struct Activity
   busy: Int
 end
 
-## The approvals that wait in a loaded session of its own, a child's included, with the session's folder.
+## What waits for the user in a loaded session of its own, with the session's folder: the approvals, a child's included,
+## and the questions.
 struct Waiting
   session: String
   folder: String
   requests: List[Protocol.ApprovalRequested]
+  questions: List[Protocol.QuestionAsked]
 end
 
 ## One skill discovered in a folder, as a compat listener reads it without importing `ext`: its name, description,
@@ -561,17 +563,21 @@ def created_ms(sessions: Sessions, id: String) -> Int
   end
 end
 
-## The approvals that wait now, by session of its own: an approval can only wait in a loaded session, so a session that
-## is not loaded has no approval that waits.
+## The approvals and questions that wait now, by session of its own: they only wait in a loaded session.
 def waiting(sessions: Sessions) -> Result[List[Waiting]]
   found: List[Waiting] = []
   for entry in try entries(sessions)
     next if entry.header.parent.some? or entry.session.none?
 
     case snapshot(sessions, entry.summary.id)
-      ok(seen) if not seen.pending_approvals.empty? ->
+      ok(seen) if not (seen.pending_approvals.empty? and seen.pending_questions.empty?) ->
         found = found.push(
-          Waiting(session: entry.summary.id, folder: entry.summary.cwd, requests: seen.pending_approvals),
+          Waiting(
+            session: entry.summary.id,
+            folder: entry.summary.cwd,
+            requests: seen.pending_approvals,
+            questions: seen.pending_questions,
+          ),
         )
 
       _ -> nil
