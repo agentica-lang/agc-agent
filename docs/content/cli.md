@@ -193,9 +193,9 @@ With the panel focused and the prompt empty, use Up and Down or `j` and `k` to s
 | `s` | stop a running subagent; `y` or Enter confirms, `n` or Esc cancels |
 | Esc | go back from the transcript (Backspace too), or close the dialog |
 
-Running subagents have a line of their own above the prompt, below the running jobs: `◉ 1 subagent · s2 coder (claude) 3m`. Both lines shorten long previews, and show `+N more` when not all fit.
+Running subagents have a line of their own above the prompt, below the running jobs: `◉ 1 subagent · s2 coder 3m (claude)`. Both lines shorten long previews, and show `+N more` when not all fit.
 
-The time at the end is how long the subagent has worked on its current turn, in minutes (`<1m`, `3m`, `1h 5m`). A running subagent shows it in `/agents` too, after its state.
+The time is how long the subagent has worked on its current turn, in minutes (`<1m`, `3m`, `1h 5m`). A running subagent shows it in `/agents` too, after its state.
 
 The tool calls of a subagent stay out of the main transcript. Its approval prompts still appear on the parent's screen.
 

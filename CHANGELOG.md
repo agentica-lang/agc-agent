@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-- In `finn`, the line of the running subagents and the rows of `/agents` show how long each one has been running, in minutes: `◉ 1 subagent · s2 coder (claude) 3m`.
+- In `finn`, the line of the running subagents and the rows of `/agents` show how long each one has been running, in minutes: `◉ 1 subagent · s2 coder 3m (claude)`.
 
 ## [finn-20261221121108] - 2026-12-21
 

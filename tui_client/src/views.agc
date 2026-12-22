@@ -228,12 +228,11 @@ def activity_rows(app: State.Model) -> List[String]
 end
 
 def running_tag(agent: Protocol.AgentSummary) -> String
-  tag = Client.printable("#{agent.id} #{agent.profile}").strip
-  if not agent.model.empty?
-    tag = "#{tag} (#{Client.printable(agent.model)})"
-  end
+  # The time goes before the model: a narrow screen cuts the end.
+  tag = "#{Client.printable("#{agent.id} #{agent.profile}").strip}#{State.run_time(agent)}"
+  return tag if agent.model.empty?
 
-  "#{tag}#{State.run_time(agent)}"
+  "#{tag} (#{Client.printable(agent.model)})"
 end
 
 def activity_row(noun: String, items: List[String], width: Int) -> List[String]
