@@ -17,6 +17,7 @@ MAX_RECONNECTS = 3
 MAX_RESYNCS = 2
 ## What the model reads when no one can answer its questions.
 NOBODY = "nobody can answer: go on with your best judgement"
+ANSWER_TRIES = 3
 EXIT_INTERRUPTED = 130
 EXIT_TERMINATED = 143
 EXIT_FAILED = 1
@@ -988,9 +989,24 @@ end
 # Asks the next question of the model. With the input at its end nobody can answer: the model is told, and goes on.
 def questioned(chat: Chat) -> Chat
   state = chat
+  tries = 0
   while state.eof and not state.questions.empty?
-    id = state.questions[0].question_id
-    state = unasked(question_sent(state, Protocol.AnswerQuestion(dismiss: some(true), message: some(NOBODY))), id)
+    # The turn waits for the answer with no limit, so this client does not wait for the turn.
+    if tries == ANSWER_TRIES
+      message = "a question of the model could not be answered: its turn still waits"
+      return note(failed(state, "client.unanswered", message), "[error] #{message}").with(
+        questions: [],
+        turn: false,
+        status: EXIT_FAILED,
+      )
+    end
+
+    before = state.questions.size
+    state = question_sent(state, Protocol.AnswerQuestion(dismiss: some(true), message: some(NOBODY)))
+    tries += 1
+    if state.questions.size < before
+      tries = 0
+    end
   end
 
   return state if state.questions.empty? or state.question_shown

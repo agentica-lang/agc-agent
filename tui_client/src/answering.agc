@@ -1,4 +1,5 @@
-## The answers to approval requests and to the questions of the model, and `--yolo` allowing the calls of this client's turns.
+## The answers to approval requests and to the questions of the model, and `--yolo` allowing the calls of this client's
+## turns.
 
 import Client from "pkg/client/client"
 import Protocol from "pkg/protocol/protocol"

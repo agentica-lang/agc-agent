@@ -272,8 +272,7 @@ def deleted(app: State.Model) -> State.Model
   app.with(prompt: text, recall: none)
 end
 
-# Ctrl+D quits only when nothing runs or waits: no turn or command, no approval, no message on
-# its way.
+# Ctrl+D quits only when nothing runs or waits: no turn or command, no approval, no message on its way.
 def idle?(app: State.Model) -> Bool
   return false if State.busy?(app) or not app.approvals.pending.empty? or not app.outbox.empty?
 

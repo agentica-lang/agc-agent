@@ -1558,8 +1558,7 @@ def asked_model(prompt: String, replies: Channel[Protocol.AnswerQuestion]) -> Ap
   )
 
   ready = start.with(id: "s1", backend: backend, prompt: prompt, cursor: prompt.length, turn: true)
-  event = Client.Item.Event(some(1), Protocol.Event.QuestionAsked(asked))
-  shown = App.update(ready, App.Msg.Stream(ready.generation, [event])).model
+  shown = streamed(ready, 1, Protocol.Event.QuestionAsked(asked))
   # The keys count at once: the guard has its own test.
   shown.with(questions: guarded(shown.questions, 0))
 end
@@ -1582,7 +1581,21 @@ def test_the_panel_answers_the_questions_of_the_model() -> Result[Void]
   try Test.assert(rows(model).join("\n").include?("question 2/2 · Checks"), rows(model).join("\n"))
   down = key(TUI.Key.Down, TUI.Mods())
   back = key(TUI.Key.Left, TUI.Mods())
-  for msg in [back, key_char("x"), enter(), key_char(" "), down, key_char(" "), down, key_char("o"), key_char("k")]
+  for msg in [
+    back,
+    key_char("x"),
+    enter(),
+    key_char(" "),
+    down,
+    key_char(" "),
+    down,
+    key_char("z"),
+    key(TUI.Key.Ctrl("u"), TUI.Mods()),
+    key_char("o"),
+    key_char("k"),
+    back,
+    enter(),
+  ]
     model = App.update(model, msg).model
   end
 
@@ -1597,6 +1610,30 @@ def test_the_panel_answers_the_questions_of_the_model() -> Result[Void]
   stopped = App.update(asked_model("", replies), escape())
   _ = run(stopped.cmds[0])
   Test.eq(replies.recv(1000), ok(Protocol.AnswerQuestion(dismiss: some(true))))
+end
+
+# An approval hides the question; what the user types meanwhile keeps the keys when the question is back.
+def test_a_question_that_an_approval_hid_does_not_take_the_keys_of_a_prompt() -> Result[Void]
+  replies: Channel[Protocol.AnswerQuestion] = Channel.new(2)
+  model = asked_model("", replies)
+  try Test.eq(model.questions.focused, true)
+  request = Protocol.ApprovalRequested(approval_id: "a1", call_id: "c2", tool: "bash", preview: "make", detail: "")
+  done = Protocol.ApprovalResolved(
+    approval_id: "a1",
+    decision: Protocol.Decision.Allow,
+    source: Protocol.ApprovalSource.Client,
+  )
+
+  hidden = streamed(model, 2, Protocol.Event.ApprovalRequested(request))
+  back = streamed(App.update(hidden, key_char("h")).model, 3, Protocol.Event.ApprovalResolved(done))
+  try Test.eq([back.prompt, back.questions.focused.to_s], ["h", "false"])
+  sent = App.update(back, enter()).model
+  try Test.eq([sent.prompt, sent.questions.pending.size.to_s], ["", "1"])
+  Test.eq(sent.questions.sending, none)
+end
+
+def streamed(model: App.Model, id: Int, event: Protocol.Event) -> App.Model
+  App.update(model, App.Msg.Stream(model.generation, [Client.Item.Event(some(id), event)])).model
 end
 
 # Questions that come while the user writes leave the keys to the prompt until Tab, and none counts right after it.

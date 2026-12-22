@@ -296,6 +296,21 @@ def test_a_one_shot_run_tells_the_model_that_nobody_can_answer() -> Result[Void]
   end
 end
 
+# The turn waits with no limit: a run that cannot tell the model ends, and fails.
+def test_a_one_shot_run_that_cannot_dismiss_a_question_fails() -> Result[Void]
+  routes = [
+    Routes.created(),
+    Routes.held_events(),
+    Routes.accepting(["question.sse"]),
+    Routes.answering_question(Routes.failing()),
+  ]
+
+  Driver.within(routes) do |rig|
+    done = try Driver.exited(try Driver.start(rig.dir, PLAIN + ["-p", "set it up"]))
+    Test.eq(done.code, 1)
+  end
+end
+
 def test_an_approval_another_client_answered_first_is_not_asked_again() -> Result[Void]
   Driver.within([Routes.created(), Routes.held_events(), Routes.accepting(["approval_1.sse"])], &answered_elsewhere)
 end

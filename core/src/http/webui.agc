@@ -447,6 +447,14 @@ APP_BODY = <<~HTML
         if (!own) { return picked; }
         return field.multiple ? picked.concat([own]) : [own];
       });
+      const missing = answers.findIndex((answer) => !answer.length);
+      if (missing >= 0) {
+        const own = fields[missing].own;
+        own.setCustomValidity("Pick an option or type an answer");
+        own.reportValidity();
+        own.setCustomValidity("");
+        return;
+      }
       answerQuestions(d.question_id, {answers: answers}, [send, dismiss]);
     });
     dismiss.addEventListener("click", () => answerQuestions(d.question_id, {dismiss: true}, [send, dismiss]));

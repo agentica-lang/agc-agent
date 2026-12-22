@@ -298,7 +298,7 @@ end
 # The file tools reach any path unless `FINN_CONFINE_FILES=1` or `confine_files` of the user's config says to keep
 # them in
 # the session folder; the variable wins, and a value that is not 0 or 1 stops the start.
-def test_the_confinement_of_the_file_tools_is_off_unless_asked() -> Result[Void]
+def test_the_switches_come_from_the_environment_then_the_config_file() -> Result[Void]
   dir = "#{System.env("TMPDIR").unwrap_or("/tmp")}/core-confine-#{Random.int(0, 999999999)}"
   try Dir.mkdir_private(dir)
   try File.write_text("#{dir}/on.json", "{\"confine_files\": true, \"questions\": false}")

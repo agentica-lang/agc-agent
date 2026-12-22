@@ -245,6 +245,11 @@ end
 
 def update(model: State.Model, msg: State.Msg) -> TUI.Step[State.Model, State.Msg]
   app = Sides.fit(handled(model.with(now: Time.monotonic_ms, clock_s: Time.now_ms / 1000), msg))
+  if State.asks?(app) and (not State.asks?(model) or app.questions.drafts.empty?)
+    busy = app.prompt != "" or Sides.active?(app)
+    app = app.with(questions: Questions.appeared(app.questions, busy, app.now))
+  end
+
   if model.device_serial != app.device_serial or app.exit.some? or app.failure.some?
     for pending in State.option_list(model.copying_code)
       pending.close
@@ -379,7 +384,7 @@ def handled(app: State.Model, msg: State.Msg) -> State.Model
       end
 
     State.Msg.QuestionAnswered(question_id, result) ->
-      outcome = Questions.answered(app.questions, question_id, result, app.prompt != "", app.now)
+      outcome = Questions.answered(app.questions, question_id, result)
       settled = app.with(questions: outcome.panel)
       outcome.note.map { |text| State.noted(settled, text) }.unwrap_or(settled)
     State.Msg.Stream(generation, items) if generation == app.generation and not app.outbox.empty? ->
