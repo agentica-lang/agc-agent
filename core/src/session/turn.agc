@@ -382,6 +382,7 @@ def start_turn(
   running = Session.Running(
     id: turn_id,
     task: task,
+    started_ms: Time.monotonic_ms,
     from_event_id: state.counter,
     shown: state.display.size + items.size,
     first_item: state.display.size,

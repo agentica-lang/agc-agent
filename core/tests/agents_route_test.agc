@@ -34,6 +34,7 @@ def test_agents_route_lists_oldest_first_stops_running_and_rejects_strangers() -
     listed = try Protocol.decode_agent_list(listed_ans.text)
     try Test.eq(listed.agents.map { |agent| agent.id }, [c1, c2, c3])
     try Test.eq(listed.agents.map { |agent| agent.state }, ["running", "idle", "idle"])
+    try Test.eq(listed.agents.map { |agent| agent.running_ms.some? }, [true, false, false])
     try Test.eq(listed.agents.map { |agent| agent.retained }, [true, true, false])
     try Test.eq(listed.agents.map { |agent| agent.profile }, ["build", "plan", "build"])
     try Test.assert(not listed.agents[0].provider.empty? and not listed.agents[0].model.empty?, "missing model")
@@ -47,6 +48,7 @@ def test_agents_route_lists_oldest_first_stops_running_and_rejects_strangers() -
 
     after_stop = try Protocol.decode_agent_list((try H.get(h, Protocol.agents_path(parent))).text)
     try Test.assert(after_stop.agents[0].state != "running", "c1 still running: #{after_stop.agents[0].state}")
+    try Test.eq(after_stop.agents[0].running_ms, none)
 
     # Stopping an already-idle child returns stopped: false.
     stop_c2 = try H.post(h, Protocol.stop_agent_path(parent, c2), "")
