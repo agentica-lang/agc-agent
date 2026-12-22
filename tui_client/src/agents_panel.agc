@@ -323,7 +323,7 @@ def format_agent(agent: Protocol.AgentSummary, parent_cwd: String) -> String
     retention = "(retained)"
   end
 
-  parts = [Client.printable(agent.id), Client.printable(agent.state), model]
+  parts = [Client.printable(agent.id), "#{Client.printable(agent.state)}#{State.run_time(agent)}", model]
   if not agent.profile.empty?
     parts = parts.push(Client.printable(agent.profile))
   end

@@ -172,7 +172,8 @@ struct JobText
 end
 
 ## A child subagent of a session, in `GET /v1/sessions/ID/agents`. `worktree` is the branch name when the child
-## runs in a Finn-managed worktree, and none otherwise.
+## runs in a Finn-managed worktree, and none otherwise. `running_ms` is how long its turn has run, none when no turn
+## runs or from an older server.
 struct AgentSummary
   id: String
   state: String
@@ -182,6 +183,7 @@ struct AgentSummary
   cwd: String
   retained: Bool
   worktree: Optional[String] = none
+  running_ms: Optional[Int] = none
 end
 
 ## The answer of `GET /v1/sessions/ID/agents`.

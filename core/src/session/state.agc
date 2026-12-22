@@ -234,6 +234,8 @@ end
 struct Load
   running: Bool
   asking: Bool
+  ## How long the running turn has run; none when no turn runs.
+  turn_ms: Optional[Int] = none
 end
 
 ## Where `copy` writes the new session: its header, in the folder `dir`.
@@ -299,6 +301,8 @@ end
 struct Running
   id: String
   task: Task[Void]
+  ## The monotonic time of its start.
+  started_ms: Int
   from_event_id: Int
   ## The text of the turn's answers so far, kept as it is committed, so a compaction of the history leaves it whole.
   texts: List[String] = []
