@@ -20,7 +20,7 @@ struct Panel
   ## When the asked one last changed, in monotonic ms.
   shown_at: Int = 0
   guard_ms: Int = GUARD_MS
-  ## The question on the screen, and what the user gives each one that was shown, in order. No drafts yet: the panel was
+  ## The question on the screen, and what the user gives each one that was shown, in order. With no drafts the panel was
   ## never on the screen.
   at: Int = 0
   drafts: List[Draft] = []
