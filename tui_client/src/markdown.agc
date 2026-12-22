@@ -124,30 +124,21 @@ struct Table
   after: Int = 0
 end
 
-# The links of `text` as `label (address)`, but for those between backticks.
+# The links of `text` as `label (address)`.
 def linked(text: String) -> String
   return text if not text.include?("](")
 
-  parts = text.split("`")
-  shown = (0...parts.size).to_a.map do |i|
-    quoted = i % 2 == 1 and i < parts.size - 1
-    link_text(parts[i], quoted)
-  end
-
-  shown.join("`")
-end
-
-def link_text(text: String, quoted: Bool) -> String
-  return text if quoted
-
   out = ""
   at = 0
-  for found in Regex.find_all(text, /\[([^\[\]]+)\]\(([^\s()]+(?:\([^\s()]*\)[^\s()]*)*)\)/)
+  after_link = false
+  for found in Regex.find_all(text, /\[([^\[\]]+)\]\(([^\s()]+(?:\([^\s()]*\)[^\s()]*)*)(?:\s+"[^"]*")?\)/)
     label = found.groups[1].text
     address = found.groups[2].text
     out = "#{out}#{text.slice(at, found.start - at)}"
+    after_link = (after_link and at == found.start) or link_start?(text, found.start)
+    after_link = after_link and Regex.match?(address, /[.\/#:]/) and not quoted?(text, found.start, found.stop)
     at = found.stop
-    if not link?(text, found.start, address)
+    if not after_link
       out = "#{out}#{found.text}"
     elsif label == address
       out = "#{out}#{address}"
@@ -159,11 +150,13 @@ def link_text(text: String, quoted: Bool) -> String
   "#{out}#{text.slice(at, text.length - at)}"
 end
 
-# `handlers[i](x)` and an image are no links.
-def link?(text: String, start: Int, address: String) -> Bool
-  return false if start > 0 and Regex.match?(text.slice(start - 1, 1), /[\w!\])]/)
+# `handlers[i](x.y)` and an image start no link.
+def link_start?(text: String, at: Int) -> Bool = at == 0 or not Regex.match?(text.slice(at - 1, 1), /[A-Za-z0-9!\])]/)
 
-  Regex.match?(address, /[.\/#:]/)
+# Whether the text from `start` to `stop` is inside a code span: one opened before it that closes after it.
+def quoted?(text: String, start: Int, stop: Int) -> Bool
+  opened = Regex.find_all(text.slice(0, start), /`+/).size % 2 == 1
+  opened and text.slice(stop, text.length - stop).include?("`")
 end
 
 # A header and a delimiter row distinguish a table from prose containing pipes.

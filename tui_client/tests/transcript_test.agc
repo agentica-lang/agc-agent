@@ -79,7 +79,9 @@ def test_the_prompt_cursor_and_clicks() -> Result[Void]
   try Test.eq(Prompt.index_at(text, 0, 7, 24, 3, 1), 7)
   try Test.eq(Prompt.index_at(text, 0, 7, 24, 4, 2), 10)
   try Test.eq(Prompt.index_at(text, 0, 7, 24, 50, 1), 8)
-  Test.eq(Prompt.index_at(text, 0, 7, 24, 0, 0), 0)
+  try Test.eq(Prompt.index_at(text, 0, 7, 24, 0, 0), 0)
+  tabbed = Prompt.view("a\tb", 3, 7, 24)
+  Test.eq([tabbed.rows, [tabbed.cursor_x.to_s]], [[" a b"], ["4"]])
 end
 
 # The end of the rows comes from the wrapped rows the entries keep, and a change of an entry drops its own.

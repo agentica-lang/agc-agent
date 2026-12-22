@@ -41,6 +41,11 @@ def test_a_link_shows_its_text_and_its_address() -> Result[Void]
   )
 
   try Test.eq(plain.call("[https://a.dev](https://a.dev)"), "https://a.dev")
-  literal = "`[a](https://a.dev)` calls[i](x.y) [note](x) ![shot](a.png) [open](https://a"
+  try Test.eq(
+    plain.call("_[`a.agc`](https://a.dev \"A\")_ [b](b.md)[c](c.md)"),
+    "_`a.agc` (https://a.dev)_ b (b.md)c (c.md)",
+  )
+
+  literal = "``[a](b.md)`` `[a](https://a.dev)` calls[i](x.y) [note](x) ![shot](a.png) [open](https://a"
   Test.eq(plain.call(literal), literal)
 end

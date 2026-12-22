@@ -33,6 +33,8 @@ end
 
 ## A line with each tab as the spaces to the next tab stop, since a tab is not drawn.
 def untabbed(line: String) -> String
+  return line if not line.include?("\t")
+
   parts = line.split("\t")
   out = parts[0]
   used = text(out)
