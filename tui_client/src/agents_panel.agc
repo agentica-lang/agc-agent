@@ -10,6 +10,7 @@ import Side from "side"
 import Sides from "sides"
 import State from "state"
 import Transcript from "transcript"
+import Width from "width"
 
 TITLE = "Subagents"
 LIST_KEYS = "j/k Enter view s stop Esc close"
@@ -358,7 +359,9 @@ def transcript_lines(app: State.Model, panel: State.AgentsPanel) -> List[String]
 
     inner = [Side.modal_width(app.screen_width) - 2, 1].max.unwrap!
     entries = Transcript.from_history(session.history)
-    return Transcript.lines(entries, inner, State.folds(app)).map { |line| line.spans.map { |sp| sp.text }.join("") }
+    return Transcript.lines(entries, inner, State.folds(app)).map { |line|
+      Width.shown(line.spans.map { |sp| sp.text }.join(""))
+    }
   end
 
   ["no transcript loaded"]

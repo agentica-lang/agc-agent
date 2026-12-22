@@ -78,7 +78,13 @@ def text(selection: Selection, lines: List[Transcript.Line]) -> String
         to = pair[1].col + 1
       end
 
-      piece = columns(Markdown.plain(line.spans), from, to, code?(line), line.indent)
+      drawn = columns(Markdown.plain(line.spans), from, to, code?(line), line.indent)
+      # A selection that starts inside a tab has it.
+      if row == pair[0].row and drawn.start_with?(Width.FILL)
+        drawn = "\t#{drawn}"
+      end
+
+      piece = Width.copied(drawn)
       if row == pair[0].row
         out = [piece]
       elsif line.join == Markdown.JOIN_DIRECT
@@ -101,7 +107,7 @@ def word_at(lines: List[Transcript.Line], cell: Cell) -> Optional[Selection]
   at = cell.row
   return none if at < 0 or at >= lines.size
 
-  chars = Markdown.plain(lines[at].spans).split("")
+  chars = Width.shown(Markdown.plain(lines[at].spans)).split("")
   index = char_at(chars, cell.col)
   return none if index < 0 or chars[index].strip == ""
 
