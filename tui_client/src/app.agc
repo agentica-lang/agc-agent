@@ -151,7 +151,7 @@ end
 
 def terminal_cursor(model: State.Model) -> Optional[TUI.Cursor]
   return none if model.picker.some? or model.key_for.some? or model.device.some?
-  return none if model.mcp.some? or model.agents_panel.some? or model.popup.some?
+  return none if State.dialog?(model)
   return none if model.approvals.focused and not model.approvals.pending.empty?
   return none if State.asks?(model) and model.questions.focused
 
@@ -246,12 +246,14 @@ end
 def update(model: State.Model, msg: State.Msg) -> TUI.Step[State.Model, State.Msg]
   app = Sides.fit(handled(model.with(now: Time.monotonic_ms, clock_s: Time.now_ms / 1000), msg))
   if State.asks?(app) and (not State.asks?(model) or not app.questions.seen)
-    busy = app.prompt != "" or app.editing or Sides.active?(app)
+    writing = app.questions.seen and Questions.writing?(app.questions)
+    busy = (app.prompt != "" and not writing) or app.editing or Sides.active?(app)
     app = app.with(questions: Questions.appeared(app.questions, busy, app.now))
   elsif app.questions.focused and not model.questions.focused
     app = Sides.unfocused(app)
-  elsif app.prompt != model.prompt or (Sides.active?(app) and not Sides.active?(model))
-    # The question's own keys never change the prompt: the text came from an editor, an image or a message put back.
+  elsif model.questions.focused and not app.questions.focused and Sides.covers?(app)
+    app = Sides.focused(app)
+  elsif taken?(model, app)
     app = app.with(questions: app.questions.with(focused: false))
   end
 
@@ -343,6 +345,15 @@ def subscriptions(model: State.Model) -> List[TUI.Sub[State.Msg]]
 end
 
 private
+
+# Whether something else took the keys from a question: a side panel or a dialog that opened, or text that came to the
+# prompt from elsewhere (an image, a message put back). That text does not take them from an answer half written.
+def taken?(before: State.Model, app: State.Model) -> Bool
+  return true if Sides.active?(app) and not Sides.active?(before)
+  return true if State.dialog?(app) and not State.dialog?(before)
+
+  app.prompt != before.prompt and not (State.asks?(app) and Questions.writing?(app.questions))
+end
 
 def handled(app: State.Model, msg: State.Msg) -> State.Model
   case msg
