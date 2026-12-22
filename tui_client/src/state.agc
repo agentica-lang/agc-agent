@@ -486,9 +486,9 @@ def editor_of(visual: String, editor: String) -> String
   editor.strip
 end
 
-## Whether the panel under the prompt asks a question of the model: an approval, a picker and a login go first.
+## Whether the panel under the prompt asks a question of the model: an approval, a picker, a popup and a login go first.
 def asks?(app: Model) -> Bool
-  return false if app.picker.some? or app.key_for.some? or app.device.some?
+  return false if app.picker.some? or app.popup.some? or app.key_for.some? or app.device.some?
 
   app.approvals.pending.empty? and not app.questions.pending.empty?
 end

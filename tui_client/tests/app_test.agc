@@ -1708,6 +1708,74 @@ def test_a_question_that_an_approval_hid_does_not_take_the_keys_of_a_prompt() ->
   Test.eq(sent.questions.sending, none)
 end
 
+# What covers the question takes the keys, and the question starts its guard again when it is back.
+def test_a_picker_or_a_popup_over_a_question_keeps_the_keys() -> Result[Void]
+  replies: Channel[Protocol.AnswerQuestion] = Channel.new(2)
+  model = asked_model("", replies)
+  popup = State.Popup(title: "Note", lines: ["text"])
+  waiting = model.with(questions: long_shown(model.questions))
+  for covered in [waiting.with(picker: some(Picker.Picker())), waiting.with(popup: some(popup))]
+    typed = App.update(covered, key(TUI.Key.Down, TUI.Mods())).model
+    try Test.eq(typed.questions.drafts[0].row, 0)
+    back = App.update(typed, escape()).model
+    try Test.eq([back.picker.none?, back.popup.none?, back.questions.focused], [true, true, true])
+    twice = App.update(App.update(back, escape()).model, enter()).model
+    try Test.eq([twice.questions.sending.none?, twice.stopping], [true, false])
+  end
+
+  ok()
+end
+
+# The guard ran out long ago: only one that starts again holds the keys.
+def long_shown(panel: Questions.Panel) -> Questions.Panel = panel.with(guard_ms: 60_000, shown_at: -100_000)
+
+# `/jobs` has the keys when it opens, a click on it takes them back, and so does one on the prompt.
+def test_a_click_takes_the_keys_from_a_question() -> Result[Void]
+  replies: Channel[Protocol.AnswerQuestion] = Channel.new(2)
+  model = asked_model("", replies)
+  wide = App.update(model, App.Msg.Key(TUI.Event.Resize(160, 24))).model
+  opened = App.update(typing(wide.with(questions: wide.questions.with(focused: false)), "/jobs"), enter()).model
+  try Test.eq([opened.jobs_panel.some?, opened.questions.focused], [true, false])
+  tabbed = App.update(opened, tab()).model
+  try Test.eq([tabbed.questions.focused, tabbed.side.unwrap!.focused], [true, false])
+  beside = App.update(tabbed, press_at(150, 5)).model
+  try Test.eq([beside.questions.focused, beside.side.unwrap!.focused], [false, true])
+  entered = App.update(beside, enter()).model
+  try Test.eq(entered.questions.sending, none)
+
+  drawn = rows(model)
+  # The prompt is the row between its rules, over the question.
+  at = drawn.find_index { |row| row.include?("question 1/2") }.unwrap! - 2
+  Test.eq(App.update(model, press_at(3, at)).model.questions.focused, false)
+end
+
+# The digits of a number of two go together, and go away with another key.
+def test_an_option_past_nine_is_picked_by_its_number() -> Result[Void]
+  replies: Channel[Protocol.AnswerQuestion] = Channel.new(2)
+  options = (1..12).to_a.map { |n| Protocol.QuestionOption(label: "option #{n}") }
+  asked = Protocol.QuestionAsked(
+    question_id: "q2",
+    call_id: "c2",
+    questions: [Protocol.Question(question: "Which?", header: "Pick", options: options)],
+  )
+
+  start = asked_model("", replies)
+  empty = start.with(questions: Questions.resolved(start.questions, "q1"))
+  shown = streamed(empty, 2, Protocol.Event.QuestionAsked(asked))
+  ready = shown.with(questions: guarded(shown.questions, 0))
+  picked = App.update(typing(ready, "12"), enter())
+  _ = run(picked.cmds[0])
+  try Test.eq(replies.recv(1000), ok(Protocol.AnswerQuestion(answers: some([["option 12"]]))))
+  text = typing(App.update(typing(ready, "2"), backspace()).model, "no")
+  Test.eq(text.questions.drafts[0].typed, "no")
+end
+
+def typing(model: App.Model, text: String) -> App.Model
+  text.split("").reduce(model, ->(app: App.Model, c: String) { App.update(app, key_char(c)).model })
+end
+
+def press_at(x: Int, y: Int) -> App.Msg = App.Msg.Key(TUI.Event.Mouse(TUI.Mouse.Left, x, y, TUI.Mods()))
+
 def streamed(model: App.Model, id: Int, event: Protocol.Event) -> App.Model
   App.update(model, App.Msg.Stream(model.generation, [Client.Item.Event(some(id), event)])).model
 end
