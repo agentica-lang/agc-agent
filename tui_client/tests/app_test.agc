@@ -1614,9 +1614,8 @@ def test_the_panel_answers_the_questions_of_the_model() -> Result[Void]
   Test.eq(replies.recv(1000), ok(Protocol.AnswerQuestion(dismiss: some(true))))
 end
 
-# The first frame comes before any message. Letters typed over the options are the user's own answer, not lost
-# before an
-# Enter that would pick one.
+# The first frame comes before any message. Letters typed over the options are the user's own answer, so an Enter after
+# them picks no option.
 def test_a_session_opens_on_its_waiting_question_and_letters_answer_it() -> Result[Void]
   session = Protocol.Session(
     id: "s1",
@@ -1660,6 +1659,33 @@ def test_esc_closes_the_side_panel_and_not_the_question() -> Result[Void]
   end
 
   Test.eq(opened.questions.pending.size, 1)
+end
+
+# The question comes while the editor of Ctrl+G is open, and is handled before the text that the editor gives.
+def test_text_from_the_editor_keeps_the_keys_from_a_question() -> Result[Void]
+  start = model_of(70, 24).with(id: "s1", turn: true, editing: true)
+  asked = streamed(start, 1, Protocol.Event.QuestionAsked(questions_asked()))
+  try Test.eq(asked.questions.focused, false)
+  # Also when the question had the keys.
+  held = asked.with(questions: guarded(App.update(asked, tab()).model.questions.with(focused: true), 0))
+  edited = App.update(held, App.Msg.Edited(ok("use the other branch"))).model
+  try Test.eq([edited.prompt, edited.questions.focused.to_s], ["use the other branch", "false"])
+  sent = App.update(edited, enter()).model
+  Test.eq([sent.prompt, sent.questions.sending.some?.to_s, sent.questions.at.to_s], ["", "false", "0"])
+end
+
+# With the question's Tab the side panel gives the keys up, and one owner is left.
+def test_tab_takes_the_keys_from_the_side_panel() -> Result[Void]
+  replies: Channel[Protocol.AnswerQuestion] = Channel.new(2)
+  model = asked_model("", replies)
+  log = Protocol.ServerLog(lines: ["ready"], warnings: [], warning_count: 0)
+  wide = App.update(model, App.Msg.Key(TUI.Event.Resize(160, 24))).model
+  wide = wide.with(backend: wide.backend.with(server_log: ->(_lines: Int) { ok(log) }))
+  opened = App.update(wide, key(TUI.Key.Ctrl("p"), TUI.Mods())).model
+  tabbed = App.update(opened, tab()).model
+  try Test.eq([tabbed.questions.focused, tabbed.side.unwrap!.focused], [true, false])
+  back = App.update(tabbed, key(TUI.Key.F(6), TUI.Mods())).model
+  Test.eq([back.questions.focused, back.side.unwrap!.focused], [false, true])
 end
 
 # An approval hides the question; what the user types meanwhile keeps the keys when the question is back.

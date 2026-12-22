@@ -106,11 +106,12 @@ def pressed(panel: Panel, event: TUI.Event, now: Int) -> Outcome
     TUI.Event.Key(TUI.Key.Up, _) -> drafted(panel, draft.with(row: [draft.row - 1, 0].max.unwrap!, digits: ""))
     TUI.Event.Key(TUI.Key.Down, _) ->
       drafted(panel, draft.with(row: [draft.row + 1, question.options.size].min.unwrap!, digits: ""))
-    TUI.Event.Key(TUI.Key.Left, _) if panel.at > 0 -> Outcome(panel: panel.with(at: panel.at - 1))
-    TUI.Event.Key(TUI.Key.Enter, mods) if not mods.alt -> entered(panel)
+    TUI.Event.Key(TUI.Key.Left, _) if panel.at > 0 -> Outcome(panel: undigited(panel).with(at: panel.at - 1))
+    TUI.Event.Key(TUI.Key.Enter, mods) if not mods.alt -> entered(undigited(panel))
     TUI.Event.Key(TUI.Key.Backspace, _) if own ->
       kept = Prompt.previous_char(draft.typed, draft.typed.length)
       drafted(panel, draft.with(typed: draft.typed.slice(0, kept)))
+    TUI.Event.Key(TUI.Key.Backspace, _) -> Outcome(panel: undigited(panel))
     TUI.Event.Key(TUI.Key.Ctrl("w"), _) if own ->
       drafted(panel, draft.with(typed: draft.typed.slice(0, Prompt.word_left(draft.typed, draft.typed.length))))
     TUI.Event.Key(TUI.Key.Ctrl("u"), _) if own -> drafted(panel, draft.with(typed: ""))
@@ -118,15 +119,8 @@ def pressed(panel: Panel, event: TUI.Event, now: Int) -> Outcome
     TUI.Event.Char(_, mods) if mods.alt -> still
     TUI.Event.Char(c, _) if own -> typed(panel, c)
     TUI.Event.Char(" ", _) if question.multiple -> drafted(panel, toggled(draft, question))
-    TUI.Event.Char(c, _) ->
-      number = c.to_i.unwrap_or(0)
-      return still if c == " " and draft.digits == ""
-      return typed(panel, c) if number < 1 or number > question.options.size + 1
-
-      # The number of the own answer only goes there.
-      return drafted(panel, draft.with(row: number - 1, digits: "")) if number > question.options.size
-
-      drafted(panel, draft.with(row: number - 1, digits: "#{draft.digits}#{c}"))
+    TUI.Event.Char(" ", _) if draft.digits == "" -> still
+    TUI.Event.Char(c, _) -> numbered(panel, c)
     _ -> still
   end
 end
@@ -171,6 +165,29 @@ def own_row?(draft: Draft, question: Protocol.Question) -> Bool = draft.row == q
 def drafted(panel: Panel, draft: Draft) -> Outcome
   Outcome(panel: panel.with(drafts: panel.drafts.take(panel.at).push(draft) + panel.drafts.drop(panel.at + 1)))
 end
+
+# A digit goes to the row of that number, or of the number that it makes with the digits before ("12"); any other text
+# is an answer.
+def numbered(panel: Panel, c: String) -> Outcome
+  draft = panel.drafts[panel.at]
+  own = shown(panel).options.size + 1
+  digits = "#{draft.digits}#{c}"
+  number = digits.to_i.unwrap_or(0)
+  if number < 1 or number > own
+    number = c.to_i.unwrap_or(0)
+  end
+
+  return typed(panel, c) if number < 1 or number > own or (number == own and own < 10 and draft.digits != "")
+
+  # The number of the own answer only goes there.
+  if number == own
+    digits = ""
+  end
+
+  drafted(panel, draft.with(row: number - 1, digits: digits))
+end
+
+def undigited(panel: Panel) -> Panel = drafted(panel, panel.drafts[panel.at].with(digits: "")).panel
 
 # Text goes to the user's own answer from any row, so Enter after it never picks an option.
 def typed(panel: Panel, text: String) -> Outcome

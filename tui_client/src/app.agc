@@ -246,9 +246,12 @@ end
 def update(model: State.Model, msg: State.Msg) -> TUI.Step[State.Model, State.Msg]
   app = Sides.fit(handled(model.with(now: Time.monotonic_ms, clock_s: Time.now_ms / 1000), msg))
   if State.asks?(app) and (not State.asks?(model) or not app.questions.seen)
-    busy = app.prompt != "" or Sides.active?(app)
+    busy = app.prompt != "" or app.editing or Sides.active?(app)
     app = app.with(questions: Questions.appeared(app.questions, busy, app.now))
-  elsif Sides.active?(app) and not Sides.active?(model)
+  elsif app.questions.focused and not model.questions.focused
+    app = Sides.unfocused(app)
+  elsif app.prompt != model.prompt or (Sides.active?(app) and not Sides.active?(model))
+    # The question's own keys never change the prompt: the text came from an editor, an image or a message put back.
     app = app.with(questions: app.questions.with(focused: false))
   end
 

@@ -269,7 +269,7 @@ def attach(app: State.Model, session: Protocol.Session, skip_replay: Bool) -> St
     stopping: false,
     shown_id: from,
     approvals: Approvals.replaced(app.approvals, session.pending_approvals, app.now),
-    questions: Questions.replaced(app.questions, session.pending_questions),
+    questions: Questions.replaced(app.questions.with(sending: none), session.pending_questions),
     yolo: Yolo.attached(app.yolo, session.turn_id, not skip_replay),
   )
 

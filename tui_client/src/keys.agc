@@ -406,7 +406,11 @@ def clicked_on(app: State.Model, frame: Screen.Frame, x: Int, y: Int) -> State.M
     Screen.Hit.Banner -> app.with(banner: [])
     Screen.Hit.Bottom -> Scroll.bottom(app)
     Screen.Hit.Prompt(column, row) ->
-      app.with(cursor: Prompt.index_at(app.prompt, State.cursor(app), frame.width, frame.height, column, row))
+      app.with(
+        cursor: Prompt.index_at(app.prompt, State.cursor(app), frame.width, frame.height, column, row),
+        questions: app.questions.with(focused: false),
+      )
+
     Screen.Hit.Nothing -> app
   end
 end
