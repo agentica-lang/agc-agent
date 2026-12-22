@@ -1,4 +1,5 @@
 import Markdown from "../src/markdown"
+import Transcript from "../src/transcript"
 import Width from "../src/width"
 
 TABLE = "| Name | Value |\n| --- | --- |\n| 界 | **yes** |"
@@ -23,4 +24,23 @@ def test_pipe_table_falls_back_when_too_narrow_and_stays_literal_in_code() -> Re
   try Test.assert(not narrow.include?("┼"), "an extremely narrow table uses normal wrapping")
   code = Markdown.rows("```\n#{TABLE}\n```", 40)
   Test.eq(code.map { |row| Markdown.plain(row) }.join("\n"), TABLE)
+end
+
+def test_a_tab_is_the_spaces_to_its_stop() -> Result[Void]
+  plain = ->(text: String) { Markdown.rows(text, 40).map { |row| Markdown.plain(row) } }
+  try Test.eq(plain.call("```\nlint\tpass\t10s\t\n\t界\tx\n```"), ["lint    pass    10s     ", "        界      x"])
+  try Test.eq(Markdown.chunks("fail\t10s", 40), ["fail    10s"])
+  Test.eq(Transcript.wrap("a\tb", 40), ["a       b"])
+end
+
+def test_a_link_shows_its_text_and_its_address() -> Result[Void]
+  plain = ->(text: String) { Markdown.rows(text, 90).map { |row| Markdown.plain(row) }.join("\n") }
+  try Test.eq(
+    plain.call("- [PR #77 — **docs**](https://a.dev/pull/77), [b](https://a.dev/x_(y))"),
+    "• PR #77 — docs (https://a.dev/pull/77), b (https://a.dev/x_(y))",
+  )
+
+  try Test.eq(plain.call("[https://a.dev](https://a.dev)"), "https://a.dev")
+  literal = "`[a](https://a.dev)` calls[i](x.y) [note](x) ![shot](a.png) [open](https://a"
+  Test.eq(plain.call(literal), literal)
 end

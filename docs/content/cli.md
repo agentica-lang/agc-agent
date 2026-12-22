@@ -376,6 +376,8 @@ The terminal's own selection still works with Shift+drag (Option+drag in iTerm2)
 
 Markdown pipe tables render with aligned columns, highlighted headers and box-drawing separators. Long cells wrap within their columns. If the terminal is too narrow even for the columns and separators, the table falls back to normal text wrapping. Tables inside fenced code blocks stay literal.
 
+A Markdown link shows its text and then its address in parentheses, so that your terminal can open it. A tab shows as spaces, and what you copy from the screen has the spaces.
+
 ## Footer of the full screen
 
 The two rows under the prompt:

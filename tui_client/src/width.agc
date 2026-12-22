@@ -5,6 +5,7 @@
 import Table from "width_table"
 
 FIRST_TABLED = 0x300
+TAB_STOP = 8
 
 def char(c: String) -> Int
   code = c.code
@@ -28,6 +29,20 @@ def cut(s: String, columns: Int) -> List[String]
   end
 
   [s.slice(0, count), s.slice(count, s.length - count)]
+end
+
+## A line with each tab as the spaces to the next tab stop, since a tab is not drawn.
+def untabbed(line: String) -> String
+  parts = line.split("\t")
+  out = parts[0]
+  used = text(out)
+  for part in parts.drop(1)
+    gap = TAB_STOP - used % TAB_STOP
+    out = "#{out}#{" " * gap}#{part}"
+    used = used + gap + text(part)
+  end
+
+  out
 end
 
 private

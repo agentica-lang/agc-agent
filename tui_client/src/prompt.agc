@@ -309,7 +309,8 @@ def drawn_rows(text: String, width: Int) -> List[Piece]
   all: List[Piece] = []
   start = 0
   for line in text.split("\n")
-    all = all + cut_line(line, start, columns)
+    # A tab is one column here, so each column of a row is still a character of the text.
+    all = all + cut_line(line.replace("\t", " "), start, columns)
     start = start + line.length + 1
   end
 

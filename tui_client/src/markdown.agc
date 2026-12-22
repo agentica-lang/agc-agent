@@ -1,6 +1,7 @@
-## The markdown the transcript draws: headings, lists, fenced code, pipe tables and `**bold**`.
+## The markdown the transcript draws: headings, lists, fenced code, pipe tables, links and `**bold**`.
 ## Everything else is plain text. Pure.
 
+import Regex from "std/regex"
 import Width from "width"
 
 FENCE = "```"
@@ -49,7 +50,7 @@ def marked(text: String, width: Int) -> List[Marked]
   lines = text.split("\n")
   at = 0
   while at < lines.size
-    line = lines[at]
+    line = Width.untabbed(lines[at])
     at = at + 1
     if line.strip.start_with?(FENCE)
       code = not code
@@ -83,7 +84,7 @@ end
 ## A code line in rows of `columns`, cut at any character so its spaces stay.
 def chunks(line: String, columns: Int) -> List[String]
   out: List[String] = []
-  rest = line
+  rest = Width.untabbed(line)
   while true
     parts = Width.cut(rest, columns)
     if parts[0] == "" and rest != ""
@@ -102,9 +103,10 @@ end
 ## The text of a row.
 def plain(spans: List[Span]) -> String = spans.map { |span| span.text }.join("")
 
-## `text` split at `**` into plain and bold spans; an unclosed `**` makes the rest bold.
+## `text` split at `**` into plain and bold spans; an unclosed `**` makes the rest bold. A link shows its text and then
+## its address, which a terminal can open.
 def inline(text: String, look: Look) -> List[Span]
-  parts = text.split("**")
+  parts = linked(text).split("**")
   spans: List[Span] = []
   for i in 0...parts.size
     if parts[i] != ""
@@ -120,6 +122,48 @@ private
 struct Table
   rows: List[Marked] = []
   after: Int = 0
+end
+
+# The links of `text` as `label (address)`, but for those between backticks.
+def linked(text: String) -> String
+  return text if not text.include?("](")
+
+  parts = text.split("`")
+  shown = (0...parts.size).to_a.map do |i|
+    quoted = i % 2 == 1 and i < parts.size - 1
+    link_text(parts[i], quoted)
+  end
+
+  shown.join("`")
+end
+
+def link_text(text: String, quoted: Bool) -> String
+  return text if quoted
+
+  out = ""
+  at = 0
+  for found in Regex.find_all(text, /\[([^\[\]]+)\]\(([^\s()]+(?:\([^\s()]*\)[^\s()]*)*)\)/)
+    label = found.groups[1].text
+    address = found.groups[2].text
+    out = "#{out}#{text.slice(at, found.start - at)}"
+    at = found.stop
+    if not link?(text, found.start, address)
+      out = "#{out}#{found.text}"
+    elsif label == address
+      out = "#{out}#{address}"
+    else
+      out = "#{out}#{label} (#{address})"
+    end
+  end
+
+  "#{out}#{text.slice(at, text.length - at)}"
+end
+
+# `handlers[i](x)` and an image are no links.
+def link?(text: String, start: Int, address: String) -> Bool
+  return false if start > 0 and Regex.match?(text.slice(start - 1, 1), /[\w!\])]/)
+
+  Regex.match?(address, /[.\/#:]/)
 end
 
 # A header and a delimiter row distinguish a table from prose containing pipes.
