@@ -3,6 +3,7 @@ import Protocol from "pkg/protocol/protocol"
 import TUI from "pkg/tui/tui"
 import App from "../src/app"
 import Approvals from "../src/approvals"
+import Questions from "../src/questions"
 import Args from "../src/args"
 import Clipboard from "../src/clipboard"
 import Editor from "../src/editor"
@@ -1530,6 +1531,84 @@ def test_the_command_list_follows_the_selection_on_a_small_screen() -> Result[Vo
   tiny = App.update(model_of(80, 4).with(id: "s1"), key_char("/")).model
   try Test.eq(App.update(tiny, down()).model.mention_selected, 0)
   Test.eq(texts(App.update(tiny, enter()).model.outbox), ["/"])
+end
+
+def asked_model(prompt: String, replies: Channel[Protocol.AnswerQuestion]) -> App.Model
+  options = [
+    Protocol.QuestionOption(label: "Postgres", description: "One server"),
+    Protocol.QuestionOption(label: "SQLite"),
+  ]
+
+  checks = [Protocol.QuestionOption(label: "Lint"), Protocol.QuestionOption(label: "Tests")]
+  asked = Protocol.QuestionAsked(
+    question_id: "q1",
+    call_id: "c1",
+    questions: [
+      Protocol.Question(question: "Which database?", header: "Database", options: options),
+      Protocol.Question(question: "Which checks?", header: "Checks", options: checks, multiple: true),
+    ],
+  )
+
+  start = model_of(70, 24)
+  backend = start.backend.with(
+    answer_question: ->(_id, _question, request) {
+      _ = replies.send(request, 1000)
+      ok()
+    },
+  )
+
+  ready = start.with(id: "s1", backend: backend, prompt: prompt, cursor: prompt.length, turn: true)
+  event = Client.Item.Event(some(1), Protocol.Event.QuestionAsked(asked))
+  shown = App.update(ready, App.Msg.Stream(ready.generation, [event])).model
+  # The keys count at once: the guard has its own test.
+  shown.with(questions: guarded(shown.questions, 0))
+end
+
+def guarded(panel: Questions.Panel, ms: Int) -> Questions.Panel = panel.with(guard_ms: ms)
+
+# The keys pick an option of each question, or type an answer of the user's own, and the last Enter sends them all.
+def test_the_panel_answers_the_questions_of_the_model() -> Result[Void]
+  replies: Channel[Protocol.AnswerQuestion] = Channel.new(2)
+  model = asked_model("", replies)
+  screen = rows(model).join("\n")
+  for text in ["question 1/2 · Database: Which database?", "1. Postgres — One server", "3. Your own answer:"]
+    try Test.assert(screen.include?(text), screen)
+  end
+
+  for msg in [key_char("3"), key_char("M"), key_char("y"), backspace(), enter()]
+    model = App.update(model, msg).model
+  end
+
+  try Test.assert(rows(model).join("\n").include?("question 2/2 · Checks"), rows(model).join("\n"))
+  down = key(TUI.Key.Down, TUI.Mods())
+  back = key(TUI.Key.Left, TUI.Mods())
+  for msg in [back, key_char("x"), enter(), key_char(" "), down, key_char(" "), down, key_char("o"), key_char("k")]
+    model = App.update(model, msg).model
+  end
+
+  try Test.assert(rows(model).join("\n").include?("[x] Your own answer: ok"), rows(model).join("\n"))
+  sent = App.update(model, enter())
+  reply = run(sent.cmds[0])[0]
+  answers = [["Mx"], ["Lint", "Tests", "ok"]]
+  try Test.eq(replies.recv(1000), ok(Protocol.AnswerQuestion(answers: some(answers))))
+  done = App.update(sent.model, reply).model
+  try Test.eq([done.questions.pending.size.to_s, done.prompt], ["0", ""])
+
+  stopped = App.update(asked_model("", replies), escape())
+  _ = run(stopped.cmds[0])
+  Test.eq(replies.recv(1000), ok(Protocol.AnswerQuestion(dismiss: some(true))))
+end
+
+# Questions that come while the user writes leave the keys to the prompt until Tab, and none counts right after it.
+def test_the_questions_do_not_take_the_keys_of_a_prompt() -> Result[Void]
+  replies: Channel[Protocol.AnswerQuestion] = Channel.new(2)
+  model = App.update(asked_model("draf", replies), key_char("t")).model
+  try Test.eq([model.prompt, model.questions.focused.to_s], ["draft", "false"])
+  focused = App.update(model, tab()).model
+  try Test.eq(focused.questions.focused, true)
+  early = App.update(focused.with(questions: guarded(focused.questions, 60_000)), enter())
+  try Test.eq([early.cmds.size.to_s, early.model.prompt], ["0", "draft"])
+  Test.eq(early.model.questions.sending, none)
 end
 
 # A pending approval takes the panel: the list is hidden and Tab goes to the approval. While a turn runs, Esc closes

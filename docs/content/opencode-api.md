@@ -229,7 +229,7 @@ The auto-approve setting of the app answers `once` to every request by itself. F
 
 ## Questions
 
-With [`questions`](config.md) on, the model can ask the user. The app shows it as a form with the title `Questions`, and the turn waits with no time limit.
+The model can [ask the user](cli.md#answer-a-question). The app shows it as a form with the title `Questions`, and the turn waits with no time limit.
 
 | Route | What it does |
 |---|---|

@@ -12,6 +12,7 @@ struct Backend
   session: Fn[String, Result[Protocol.Session]]
   send_message: Fn[String, String, List[Protocol.ImageInput], Result[Protocol.MessageAccepted]]
   approve: Fn[String, String, Protocol.Decision, Result[Void]]
+  answer_question: Fn[String, String, Protocol.AnswerQuestion, Result[Void]]
   stop: Fn[String, Optional[String], Result[Bool]]
   shell: Fn[String, Protocol.RunShell, Result[Protocol.ShellAccepted]]
   files: Fn[String, Result[Protocol.FileList]]
@@ -65,6 +66,7 @@ def http_backend(server: Http.Server) -> Backend
     session: ->(id) { Http.session(server, id) },
     send_message: ->(id, text, images) { Http.send_message(server, id, text, images: images) },
     approve: ->(id, approval_id, decision) { Http.approve(server, id, approval_id, decision) },
+    answer_question: ->(id, question_id, request) { Http.answer_question(server, id, question_id, request) },
     stop: ->(id, turn_id) { Http.stop(server, id, turn_id) },
     shell: ->(id, request) { Http.shell(server, id, request) },
     files: ->(id) { Http.files(server, id) },
@@ -114,6 +116,7 @@ def unreachable_backend() -> Backend
     session: ->(_id) { failed() },
     send_message: ->(_id, _text, _images) { failed() },
     approve: ->(_id, _approval_id, _decision) { failed() },
+    answer_question: ->(_id, _question_id, _request) { failed() },
     stop: ->(_id, _turn_id) { failed() },
     shell: ->(_id, _request) { failed() },
     files: ->(_id) { failed() },

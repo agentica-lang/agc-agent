@@ -264,6 +264,7 @@ APP_BODY = <<~HTML
   let thinkingNode = null;
   const tools = new Map();
   const approvalCards = new Map();
+  const questionCards = new Map();
   let openGeneration = 0;
   let scrollQueued = false;
 
@@ -407,6 +408,74 @@ APP_BODY = <<~HTML
       }
     }
   }
+  function renderQuestions(d) {
+    if (questionCards.has(d.question_id)) { return; }
+    const card = el("form");
+    card.className = "approval";
+    const fields = d.questions.map((q, at) => {
+      card.appendChild(el("pre", stripApproval(q.header) + ": " + stripText(q.question)));
+      const inputs = q.options.map((option) => {
+        const label = el("label");
+        const input = el("input");
+        input.type = q.multiple ? "checkbox" : "radio";
+        input.name = d.question_id + "-" + at;
+        input.value = option.label;
+        label.appendChild(input);
+        const about = option.description ? " — " + stripText(option.description) : "";
+        label.appendChild(document.createTextNode(" " + stripApproval(option.label) + about));
+        const row = el("div");
+        row.appendChild(label);
+        card.appendChild(row);
+        return input;
+      });
+      const own = el("input");
+      own.type = "text";
+      own.placeholder = "your own answer";
+      card.appendChild(own);
+      return {multiple: q.multiple, inputs: inputs, own: own};
+    });
+    const send = el("button", "Send");
+    const dismiss = el("button", "Dismiss and stop");
+    dismiss.type = "button";
+    card.appendChild(send);
+    card.appendChild(dismiss);
+    card.addEventListener("submit", (event) => {
+      event.preventDefault();
+      const answers = fields.map((field) => {
+        const picked = field.inputs.filter((input) => input.checked).map((input) => input.value);
+        const own = field.own.value.trim();
+        if (!own) { return picked; }
+        return field.multiple ? picked.concat([own]) : [own];
+      });
+      answerQuestions(d.question_id, {answers: answers}, [send, dismiss]);
+    });
+    dismiss.addEventListener("click", () => answerQuestions(d.question_id, {dismiss: true}, [send, dismiss]));
+    questionCards.set(d.question_id, card);
+    $("approvals").appendChild(card);
+  }
+  function dropQuestions(questionId) {
+    const card = questionCards.get(questionId);
+    if (card) { card.remove(); }
+  }
+  async function answerQuestions(questionId, body, buttons) {
+    const mine = sessionId;
+    let problem = "";
+    buttons.forEach((button) => { button.disabled = true; });
+    try {
+      const reply = await api(sessionPath("/questions/" + encodeURIComponent(questionId)), {
+        method: "POST",
+        headers: {"content-type": "application/json"},
+        body: JSON.stringify(body),
+      });
+      if (!reply.ok && reply.status !== 404 && reply.status !== 409) { problem = await reply.text(); }
+    } catch (e) {
+      problem = e.message;
+    }
+    if (mine !== sessionId) { return; }
+    if (!problem) { dropQuestions(questionId); return; }
+    buttons.forEach((button) => { button.disabled = false; });
+    addMessage("error", "error: the question was not answered: " + problem);
+  }
   function renderUsage(d) {
     $("usage").textContent =
       "input " + d.input + " · output " + d.output + " · context " + d.context;
@@ -456,6 +525,10 @@ APP_BODY = <<~HTML
       renderApproval(d);
     } else if (name === "approval_resolved") {
       markResolved(d);
+    } else if (name === "question_asked") {
+      renderQuestions(d);
+    } else if (name === "question_resolved") {
+      dropQuestions(d.question_id);
     } else if (name === "usage") {
       renderUsage(d);
     } else if (name === "turn_finished") {
@@ -581,6 +654,7 @@ APP_BODY = <<~HTML
     thinkingNode = null;
     tools.clear();
     approvalCards.clear();
+    questionCards.clear();
     $("session-title").textContent = "";
     $("messages").replaceChildren();
     $("approvals").replaceChildren();
@@ -624,6 +698,7 @@ APP_BODY = <<~HTML
     $("todos").replaceChildren();
     for (const m of session.history) { renderHistory(m); }
     for (const a of session.pending_approvals || []) { renderApproval(a); }
+    for (const q of session.pending_questions || []) { renderQuestions(q); }
     if (session.usage) { renderUsage(session.usage); }
     if (session.todos && session.todos.length > 0) { renderTodos({todos: session.todos}); }
     turnId = session.turn_id || null;

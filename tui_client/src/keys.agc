@@ -7,6 +7,7 @@ import JobsPanel from "jobs_panel"
 import AgentsPanel from "agents_panel"
 import Answering from "answering"
 import Approvals from "approvals"
+import Questions from "questions"
 import Clipboard from "clipboard"
 import Commands from "commands"
 import Editor from "editor"
@@ -65,6 +66,7 @@ def clears_selection?(app: State.Model, event: TUI.Event) -> Bool
         app.selection.some? and
         app.side.some? and
         not app.approvals.focused and
+        not (State.asks?(app) and app.questions.focused) and
         app.picker.none? and
         app.key_for.none? and
         app.device.none?
@@ -98,6 +100,10 @@ def keyed(app: State.Model, event: TUI.Event) -> State.Model
   end
 
   return app if Approvals.captures?(app.approvals, event)
+
+  if State.asks?(app) and not Views.panel(app).empty? and Questions.captures?(app.questions, event)
+    return Answering.questioned(app, event)
+  end
 
   for closed in State.option_list(Files.cancelled(app, event))
     return closed
@@ -266,7 +272,8 @@ def deleted(app: State.Model) -> State.Model
   app.with(prompt: text, recall: none)
 end
 
-# Ctrl+D quits only when nothing runs or waits: no turn or command, no approval, no message on its way.
+# Ctrl+D quits only when nothing runs or waits: no turn or command, no approval, no message on
+# its way.
 def idle?(app: State.Model) -> Bool
   return false if State.busy?(app) or not app.approvals.pending.empty? or not app.outbox.empty?
 

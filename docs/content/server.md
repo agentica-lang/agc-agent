@@ -110,7 +110,8 @@ The server also has a small web page at `/webui`, on its own port. Signed in, yo
 
 - see the sessions, create one in the server's working folder, and open one with its history;
 - send turns, follow them as they run, and stop them;
-- answer approval requests with Approve and Deny.
+- answer approval requests with Approve and Deny;
+- answer the questions of the model, or dismiss them.
 
 There are no settings, providers, branches, shell or compaction commands in it.
 

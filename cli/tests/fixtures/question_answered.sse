@@ -1,0 +1,12 @@
+id: 4
+event: question_resolved
+data: {"question_id":"q1","source":"client","answers":[["MySQL, please"],["Lint","Tests"]]}
+
+id: 5
+event: tool_finished
+data: {"call_id":"c1","ok":true,"summary":"answered","duration_ms":31,"answers":[["MySQL, please"],["Lint","Tests"]]}
+
+id: 6
+event: turn_finished
+data: {"turn_id":"t1","stop_reason":"end_turn"}
+

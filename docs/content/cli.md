@@ -199,6 +199,27 @@ The time is how long the subagent has worked on its current turn, in minutes (`<
 
 The tool calls of a subagent stay out of the main transcript. Its approval prompts still appear on the parent's screen.
 
+## Answer a question
+
+The model can ask you something in the middle of its work: which option you prefer, or what you meant. The turn waits for your answer with no time limit.
+
+In `finn` the question takes the place under the prompt, with its options:
+
+| Key | What it does |
+|---|---|
+| Up, Down, or a number | move to an option; the last one is for an answer of your own |
+| Space | mark an option, when the question takes several |
+| Enter | take the answer, and go on to the next question or send them all |
+| Left | go back to the question before |
+| Esc | dismiss the questions and stop the turn |
+| Tab | go back to the prompt, or to the question |
+
+If you were writing when the question came, the keys stay in the prompt until you press Tab. An approval that waits is asked first.
+
+In `finn chat`, type the number of an option, several as `1,3` when the question takes them, or your own text. `/stop` dismisses the questions. `finn -p` has nobody to answer, so the model is told to go on by itself.
+
+You can also answer from the web page or the [OpenCode app](opencode-app.md#answer-a-question): the first answer counts. A session that you left working with `--detach` waits until you open it. To never be asked, set [`questions`](config.md#the-users-config-file) to `false`.
+
 ## Keys of the full screen
 
 `/shortcuts` in `finn` lists the keys in effect. The keys below are the defaults, and [you can move some of them](#move-a-key).
@@ -359,7 +380,7 @@ Markdown pipe tables render with aligned columns, highlighted headers and box-dr
 The two rows under the prompt:
 
 - the session folder (`~` for your home), its git branch and the first line of the session's first message;
-- the status (`ready`, `YOLO`, `approval waiting`), the counts, the quota of a ChatGPT session and the key hints that fit, then the profile (unless it is `build`), the model and the thinking level on the right.
+- the status (`ready`, `YOLO`, `approval waiting`, `question waiting`), the counts, the quota of a ChatGPT session and the key hints that fit, then the profile (unless it is `build`), the model and the thinking level on the right.
 
 On a short screen the first row goes first, so an approval keeps its rows.
 

@@ -13,6 +13,7 @@ import TUI from "pkg/tui/tui"
 import JobsPanel from "jobs_panel"
 import AgentsPanel from "agents_panel"
 import Approvals from "approvals"
+import Questions from "questions"
 import Args from "args"
 import Clipboard from "clipboard"
 import Screen from "screen"
@@ -152,6 +153,7 @@ def terminal_cursor(model: State.Model) -> Optional[TUI.Cursor]
   return none if model.picker.some? or model.key_for.some? or model.device.some?
   return none if model.mcp.some? or model.agents_panel.some? or model.popup.some?
   return none if model.approvals.focused and not model.approvals.pending.empty?
+  return none if State.asks?(model) and model.questions.focused
 
   Views.cursor(model)
 end
@@ -376,6 +378,10 @@ def handled(app: State.Model, msg: State.Msg) -> State.Model
         none -> answered
       end
 
+    State.Msg.QuestionAnswered(question_id, result) ->
+      outcome = Questions.answered(app.questions, question_id, result, app.prompt != "", app.now)
+      settled = app.with(questions: outcome.panel)
+      outcome.note.map { |text| State.noted(settled, text) }.unwrap_or(settled)
     State.Msg.Stream(generation, items) if generation == app.generation and not app.outbox.empty? ->
       app.with(held: app.held + items)
     State.Msg.Stream(generation, items) if generation == app.generation -> Session.streamed(app, items)

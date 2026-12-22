@@ -5,6 +5,7 @@ import Protocol from "pkg/protocol/protocol"
 import TUI from "pkg/tui/tui"
 import AgentsPanel from "agents_panel"
 import Approvals from "approvals"
+import Questions from "questions"
 import Calls from "calls"
 import Args from "args"
 import Git from "git"
@@ -268,6 +269,7 @@ def attach(app: State.Model, session: Protocol.Session, skip_replay: Bool) -> St
     stopping: false,
     shown_id: from,
     approvals: Approvals.replaced(app.approvals, session.pending_approvals, app.now),
+    questions: Questions.replaced(app.questions, session.pending_questions, app.prompt != "", app.now),
     yolo: Yolo.attached(app.yolo, session.turn_id, not skip_replay),
   )
 
@@ -341,6 +343,10 @@ def on_event(app: State.Model, id: Optional[Int], event: Protocol.Event) -> Stat
     Protocol.Event.ApprovalResolved(done) ->
       decided = "approval #{done.approval_id}: #{Protocol.decision_name(done.decision)}"
       State.noted(Answering.resolved(shown, done.approval_id), "#{decided} (#{Protocol.source_name(done.source)})")
+    Protocol.Event.QuestionAsked(asked) ->
+      shown.with(questions: Questions.requested(shown.questions, asked, app.prompt != "", app.now))
+    Protocol.Event.QuestionResolved(done) ->
+      shown.with(questions: Questions.resolved(shown.questions, done.question_id, app.prompt != "", app.now))
     Protocol.Event.ToolStarted(tool) if tool.session.some? -> shown
     Protocol.Event.ToolStarted(tool) ->
       started_app = shown.with(entries: Transcript.tool_started(shown.entries, tool))

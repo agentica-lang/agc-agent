@@ -245,6 +245,57 @@ def approvals(rig: Driver.Rig) -> Result[Void]
   Test.eq(Protocol.decode_approve(a3.body), ok(Protocol.Approve(decision: Protocol.Decision.AllowSession)))
 end
 
+# Each question is asked in turn, a number names an option, and the answers go together after the last one.
+def test_the_questions_of_the_model_are_answered_by_lines() -> Result[Void]
+  routes = [
+    Routes.created(),
+    Routes.held_events(),
+    Routes.accepting(["question.sse"]),
+    Routes.answering_question(Fake.Reply(push: ["question_answered.sse"])),
+  ]
+
+  Driver.within(routes) do |rig|
+    cli = try Driver.start(rig.dir, PLAIN)
+    try Driver.say(cli, "set it up")
+    first = try Driver.read_until(cli, "answer? a number, or your own text (/stop to stop)")
+    try Test.eq(
+      first.drop(first.size - 4).take(3),
+      ["[question 1/2] Database: Which database?", "  1. Postgres — One server", "  2. SQLite"],
+    )
+
+    try Driver.say(cli, "MySQL, please")
+    _ = try Driver.read_until(cli, "answer? numbers such as 1,3, or your own text (/stop to stop)")
+    try Driver.say(cli, "1, 2")
+    _ = try Driver.read_until(cli, "[turn finished]")
+    done = try Driver.finish(cli)
+    answer = try Fake.request(rig.fake, "POST", Protocol.question_path("s1", "q1"))
+    given = Protocol.AnswerQuestion(answers: some([["MySQL, please"], ["Lint", "Tests"]]))
+    try Test.eq(Protocol.decode_answer_question(answer.body), ok(given))
+    Test.eq(done.code, 0)
+  end
+end
+
+def test_a_one_shot_run_tells_the_model_that_nobody_can_answer() -> Result[Void]
+  routes = [
+    Routes.created(),
+    Routes.held_events(),
+    Routes.accepting(["question.sse"]),
+    Routes.answering_question(Fake.Reply(push: ["question_dismissed.sse"])),
+  ]
+
+  Driver.within(routes) do |rig|
+    done = try Driver.exited(try Driver.start(rig.dir, PLAIN + ["-p", "set it up"]))
+    answer = try Fake.request(rig.fake, "POST", Protocol.question_path("s1", "q1"))
+    told = Protocol.AnswerQuestion(
+      dismiss: some(true),
+      message: some("nobody can answer: go on with your best judgement"),
+    )
+
+    try Test.eq(Protocol.decode_answer_question(answer.body), ok(told))
+    Test.eq(done.code, 0)
+  end
+end
+
 def test_an_approval_another_client_answered_first_is_not_asked_again() -> Result[Void]
   Driver.within([Routes.created(), Routes.held_events(), Routes.accepting(["approval_1.sse"])], &answered_elsewhere)
 end

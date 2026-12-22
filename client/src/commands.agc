@@ -206,7 +206,10 @@ def key_lines(bindings: Keys.Bindings) -> List[String]
     row("Delete", "delete the character after the cursor"),
     row("Ctrl+J / Alt+Enter", "a new line / a follow-up that waits for the turn"),
     row("Ctrl+V", "attach the image of the clipboard (wl-paste or xclip); an @ image file is attached when sent"),
-    row("Tab", "complete a / command or an @ file; with an approval waiting, move to its panel and back"),
+    row(
+      "Tab",
+      "complete a / command or an @ file; with an approval or a question waiting, move to its panel and back",
+    ),
     row("y / n / a", "in the approval panel: allow, deny, allow the same call for the session"),
     row(
       "Ctrl+A, E, W, U, K",
@@ -222,6 +225,7 @@ def key_lines(bindings: Keys.Bindings) -> List[String]
     row("Home / End", "the first or last row of the transcript (an empty prompt); else of the prompt"),
     row(key.call("logs"), "open the side panel on the server log, or close it"),
     row(key.call("side_focus"), "move the focus between the side panel and the transcript (wide screens)"),
+    row("Up / Down, Space, Enter", "in the panel of a question: move, mark one of several, answer (Esc dismisses it)"),
     row("Ctrl+Y / Ctrl+N", "allow or deny the call that waits for an approval"),
     row(key.call("edit_prompt"), "edit the prompt in $VISUAL or $EDITOR"),
     row("Up / Down", "earlier messages you sent (Up on an empty prompt)"),

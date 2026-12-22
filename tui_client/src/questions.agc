@@ -1,0 +1,277 @@
+## The questions of the model that wait and the panel that asks them, one at a time. While it has the keys it takes all
+## that a prompt would; when the user was writing a prompt as the questions came, it takes them only after Tab. No key
+## answers in the first GUARD_MS after the questions change. Pure.
+
+import Client from "pkg/client/client"
+import Protocol from "pkg/protocol/protocol"
+import TUI from "pkg/tui/tui"
+import Layout from "panel"
+import Prompt from "prompt"
+import Transcript from "transcript"
+import Width from "width"
+
+GUARD_MS = 300
+
+struct Panel
+  ## The first one is asked.
+  pending: List[Protocol.QuestionAsked] = []
+  focused: Bool = false
+  ## When the asked one last changed, in monotonic ms.
+  shown_at: Int = 0
+  guard_ms: Int = GUARD_MS
+  ## What the user gives each question that was shown, in order; the last one is on the screen.
+  drafts: List[Draft] = []
+  ## The questions whose answer is being sent.
+  sending: Optional[String] = none
+end
+
+## `row` is the row of the cursor: an option, or after them the user's own answer (`typed`). `marked` are the options
+## picked of a question that takes several.
+struct Draft
+  row: Int = 0
+  marked: List[String] = []
+  typed: String = ""
+end
+
+## What a key did: the panel after it, and the answer to send for its first questions, if any.
+struct Outcome
+  panel: Panel
+  request: Optional[Protocol.AnswerQuestion] = none
+  note: Optional[String] = none
+end
+
+## `writing` says whether the prompt has text, which keeps the keys.
+def requested(panel: Panel, asked: Protocol.QuestionAsked, writing: Bool, now: Int) -> Panel
+  return panel if panel.pending.any? { |p| p.question_id == asked.question_id }
+
+  replaced(panel, panel.pending.push(asked), writing, now)
+end
+
+def resolved(panel: Panel, question_id: String, writing: Bool, now: Int) -> Panel
+  replaced(panel, panel.pending.select { |p| p.question_id != question_id }, writing, now)
+end
+
+def replaced(panel: Panel, pending: List[Protocol.QuestionAsked], writing: Bool, now: Int) -> Panel
+  before = panel.pending.take(1).map { |p| p.question_id }
+  after = pending.take(1).map { |p| p.question_id }
+  return panel.with(pending: pending) if after == before
+
+  Panel(pending: pending, focused: not writing, shown_at: now, guard_ms: panel.guard_ms, drafts: [Draft()])
+end
+
+## Whether the panel takes the key.
+def captures?(panel: Panel, event: TUI.Event) -> Bool
+  return false if panel.pending.empty?
+
+  case event
+    TUI.Event.Key(TUI.Key.Tab, _) -> true
+    TUI.Event.Char(_, _), TUI.Event.Paste(_) -> panel.focused
+    TUI.Event.Key(key, _) if panel.focused ->
+      [
+        TUI.Key.Enter,
+        TUI.Key.Escape,
+        TUI.Key.Backspace,
+        TUI.Key.Up,
+        TUI.Key.Down,
+        TUI.Key.Left,
+        TUI.Key.Right,
+      ].any? { |own| own == key }
+    _ -> false
+  end
+end
+
+## A key that the panel takes.
+def pressed(panel: Panel, event: TUI.Event, now: Int) -> Outcome
+  still = Outcome(panel: panel)
+  return still if panel.sending.some? or now - panel.shown_at < panel.guard_ms
+
+  draft = panel.drafts.last
+  question = shown(panel)
+  own = own_row?(draft, question)
+  case event
+    TUI.Event.Key(TUI.Key.Tab, _) -> Outcome(panel: panel.with(focused: not panel.focused, shown_at: now))
+    TUI.Event.Key(TUI.Key.Escape, _) -> sent(panel, Protocol.AnswerQuestion(dismiss: some(true)))
+    TUI.Event.Key(TUI.Key.Up, _) -> drafted(panel, draft.with(row: [draft.row - 1, 0].max.unwrap!))
+    TUI.Event.Key(TUI.Key.Down, _) ->
+      drafted(panel, draft.with(row: [draft.row + 1, question.options.size].min.unwrap!))
+    TUI.Event.Key(TUI.Key.Left, _) if panel.drafts.size > 1 ->
+      Outcome(panel: panel.with(drafts: panel.drafts.take(panel.drafts.size - 1)))
+    TUI.Event.Key(TUI.Key.Enter, _) -> entered(panel)
+    TUI.Event.Key(TUI.Key.Backspace, _) if own ->
+      kept = Prompt.previous_char(draft.typed, draft.typed.length)
+      drafted(panel, draft.with(typed: draft.typed.slice(0, kept)))
+    TUI.Event.Paste(text) if own -> drafted(panel, draft.with(typed: "#{draft.typed}#{Client.printable(text)}"))
+    TUI.Event.Char(_, mods) if mods.alt -> still
+    TUI.Event.Char(c, _) if own -> drafted(panel, draft.with(typed: "#{draft.typed}#{c}"))
+    TUI.Event.Char(" ", _) if question.multiple -> drafted(panel, toggled(draft, question))
+    TUI.Event.Char(c, _) ->
+      number = c.to_i.unwrap_or(0)
+      return still if number < 1 or number > question.options.size + 1
+
+      drafted(panel, draft.with(row: number - 1))
+    _ -> still
+  end
+end
+
+## The reply to an answer. Another client may have answered first: that is not a failure. An answer that was not sent
+## leaves the questions waiting.
+def answered(panel: Panel, question_id: String, result: Result[Void], writing: Bool, now: Int) -> Outcome
+  done = panel.with(sending: none)
+  case result
+    ok(_) -> Outcome(panel: resolved(done, question_id, writing, now))
+    error(e) if e.kind == Protocol.KIND_QUESTION_RESOLVED or e.kind == Protocol.KIND_QUESTION_NOT_FOUND ->
+      Outcome(panel: resolved(done, question_id, writing, now), note: some("the question was already answered"))
+    error(e) -> Outcome(panel: done, note: some("error: the answer was not sent: #{e.message}"))
+  end
+end
+
+## The panel in at most `room` rows: the question, its options around the cursor, and the keys.
+def rows(panel: Panel, width: Int, room: Int) -> List[Layout.Row]
+  return [] if panel.pending.empty?
+
+  question = shown(panel)
+  count = panel.pending[0].questions.size
+  place = ""
+  if count > 1
+    place = " #{panel.drafts.size}/#{count}"
+  end
+
+  head = "question#{place} · #{Client.printable(question.header)}: #{Client.printable(question.question)}"
+  Layout.fit(head, keys(panel, question), ->(left: Int) { options(panel, question, width, left) }, width, room)
+end
+
+private
+
+def shown(panel: Panel) -> Protocol.Question = panel.pending[0].questions[panel.drafts.size - 1]
+
+def own_row?(draft: Draft, question: Protocol.Question) -> Bool = draft.row == question.options.size
+
+def drafted(panel: Panel, draft: Draft) -> Outcome
+  Outcome(panel: panel.with(drafts: panel.drafts.take(panel.drafts.size - 1).push(draft)))
+end
+
+def toggled(draft: Draft, question: Protocol.Question) -> Draft
+  label = question.options[draft.row].label
+  return draft.with(marked: draft.marked.select { |one| one != label }) if draft.marked.include?(label)
+
+  draft.with(marked: draft.marked.push(label))
+end
+
+# Enter takes the answer and goes on to the next question, or sends them all. An own answer with no text does nothing.
+def entered(panel: Panel) -> Outcome
+  asked = panel.pending[0].questions
+  return Outcome(panel: panel) if given(panel.drafts.last, shown(panel)).empty?
+  return Outcome(panel: panel.with(drafts: panel.drafts.push(Draft()))) if panel.drafts.size < asked.size
+
+  answers = (0...asked.size).to_a.map { |i| given(panel.drafts[i], asked[i]) }
+  sent(panel, Protocol.AnswerQuestion(answers: some(answers)))
+end
+
+# The options marked (in the order of the question) and the own answer; with none of them, the option of the cursor.
+def given(draft: Draft, question: Protocol.Question) -> List[String]
+  own: List[String] = []
+  if not draft.typed.strip.empty?
+    own = [draft.typed.strip]
+  end
+
+  if question.multiple
+    marked = question.options.map { |option| option.label }.select { |label| draft.marked.include?(label) } + own
+    return marked if not marked.empty?
+  end
+
+  return own if own_row?(draft, question)
+
+  [question.options[draft.row].label]
+end
+
+def sent(panel: Panel, request: Protocol.AnswerQuestion) -> Outcome
+  Outcome(panel: panel.with(sending: some(panel.pending[0].question_id)), request: some(request))
+end
+
+def options(panel: Panel, question: Protocol.Question, width: Int, room: Int) -> List[Layout.Row]
+  draft = panel.drafts.last
+  all: List[Layout.Row] = []
+  first = 0
+  last = 0
+  for i in 0..question.options.size
+    if i == draft.row
+      first = all.size
+    end
+
+    all = all + option_rows(draft, question, i, width)
+    if i == draft.row
+      last = all.size - 1
+    end
+  end
+
+  # The rows of the option under the cursor are among the ones shown, its first row before the others.
+  top = [[last - room + 1, 0].max.unwrap!, first].min.unwrap!
+  all.drop(top).take([room, 0].max.unwrap!)
+end
+
+def option_rows(draft: Draft, question: Protocol.Question, index: Int, width: Int) -> List[Layout.Row]
+  text = "Your own answer: #{Client.printable(draft.typed)}"
+  mark = ""
+  if index < question.options.size
+    option = question.options[index]
+    text = Client.printable(option.label)
+    if not option.description.empty?
+      text = "#{text} — #{Client.printable(option.description)}"
+    end
+
+    if question.multiple
+      mark = box(draft.marked.include?(option.label))
+    end
+  elsif question.multiple
+    mark = box(not draft.typed.strip.empty?)
+  end
+
+  look = Layout.Look.Plain
+  if index == draft.row
+    look = Layout.Look.Selected
+    if index == question.options.size
+      text = "#{text}▏"
+    end
+  end
+
+  lead = " #{index + 1}. #{mark}"
+  wrapped = Transcript.wrap(text, width - lead.length)
+  (0...wrapped.size).to_a.map do |i|
+    before = " " * lead.length
+    if i == 0
+      before = lead
+    end
+
+    Layout.Row(text: Width.cut("#{before}#{wrapped[i]}", width)[0], look: look)
+  end
+end
+
+def box(marked: Bool) -> String
+  return "[x] " if marked
+
+  "[ ] "
+end
+
+def keys(panel: Panel, question: Protocol.Question) -> List[Layout.Key]
+  return [Layout.Key(label: "sending the answer…")] if panel.sending.some?
+
+  held = TUI.Mods()
+  tab = some(TUI.Event.Key(TUI.Key.Tab, held))
+  return [Layout.Key(label: "Tab to answer", event: tab)] if not panel.focused
+
+  enter = "Enter send"
+  if panel.drafts.size < panel.pending[0].questions.size
+    enter = "Enter next"
+  end
+
+  labels = [Layout.Key(label: enter, event: some(TUI.Event.Key(TUI.Key.Enter, held))), Layout.Key(label: "↑↓ move")]
+  if question.multiple
+    labels = labels.push(Layout.Key(label: "Space mark"))
+  end
+
+  if panel.drafts.size > 1
+    labels = labels.push(Layout.Key(label: "← back", event: some(TUI.Event.Key(TUI.Key.Left, held))))
+  end
+
+  labels + [Layout.Key(label: "Esc dismiss and stop"), Layout.Key(label: "Tab back to the prompt", event: tab)]
+end

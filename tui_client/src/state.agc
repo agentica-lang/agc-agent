@@ -4,6 +4,7 @@ import Client from "pkg/client/client"
 import Protocol from "pkg/protocol/protocol"
 import TUI from "pkg/tui/tui"
 import Approvals from "approvals"
+import Questions from "questions"
 import Clipboard from "clipboard"
 import Args from "args"
 import Input from "input"
@@ -170,6 +171,7 @@ struct Model
   ## The frame of the spinner while a turn runs.
   spin: Int = 0
   approvals: Approvals.Panel
+  questions: Questions.Panel
   ## The colors of the screen.
   theme: Theme.Theme
   ## The `usage` of the session's last model call, the git branch of its folder and the home folder, for the footer.
@@ -288,6 +290,8 @@ enum Msg
   Signal(Optional[System.Signal])
   ## The items of the stream of a generation, so the messages of an old stream are dropped.
   Stream(Int, List[Client.Item])
+  ## The reply of the server to the answer of the questions with the id.
+  QuestionAnswered(String, Result[Void])
   ## The reply of the server to the answer of an approval.
   Answered(String, Result[Void])
   ## A note for the transcript (a compaction's end).
@@ -367,6 +371,7 @@ def seed(
     screen_width: width,
     thinking: options.thinking,
     approvals: Approvals.Panel(),
+    questions: Questions.Panel(),
     jobs: Jobs(),
     yolo: Yolo.Yolo(on: options.yolo),
     theme: Theme.default(),
@@ -473,6 +478,9 @@ def editor_of(visual: String, editor: String) -> String
 
   editor.strip
 end
+
+## Whether the panel under the prompt asks a question of the model: an approval goes first.
+def asks?(app: Model) -> Bool = app.approvals.pending.empty? and not app.questions.pending.empty?
 
 ## The children of the session that are currently running.
 def running_agents(agents: List[Protocol.AgentSummary]) -> List[Protocol.AgentSummary]

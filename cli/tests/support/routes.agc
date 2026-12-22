@@ -34,6 +34,10 @@ def answering(approval_id: String, reply: Fake.Reply) -> Fake.Route
   Fake.Route(method: "POST", path: Protocol.approval_path("s1", approval_id), replies: [reply])
 end
 
+def answering_question(reply: Fake.Reply) -> Fake.Route
+  Fake.Route(method: "POST", path: Protocol.question_path("s1", "q1"), replies: [reply])
+end
+
 ## A stop; a reply with no body answers that a turn was stopped.
 def stopping(reply: Fake.Reply) -> Fake.Route
   answer = reply
