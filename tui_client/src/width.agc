@@ -6,6 +6,7 @@ import Table from "width_table"
 
 FIRST_TABLED = 0x300
 TAB_STOP = 8
+FILL = String.from_code(0x1f)
 
 def char(c: String) -> Int
   code = c.code
@@ -32,7 +33,11 @@ def cut(s: String, columns: Int) -> List[String]
 end
 
 ## A line with each tab as the spaces to the next tab stop, since a tab is not drawn.
-def untabbed(line: String) -> String
+def untabbed(line: String) -> String = shown(tabbed(line))
+
+## A line with each tab followed by a FILL for every other column to the next tab stop, so a copy can give the tab back
+## (`copied`); it is drawn as `shown` gives it.
+def tabbed(line: String) -> String
   return line if not line.include?("\t")
 
   parts = line.split("\t")
@@ -40,12 +45,16 @@ def untabbed(line: String) -> String
   used = text(out)
   for part in parts.drop(1)
     gap = TAB_STOP - used % TAB_STOP
-    out = "#{out}#{" " * gap}#{part}"
+    out = "#{out}\t#{FILL * (gap - 1)}#{part}"
     used = used + gap + text(part)
   end
 
   out
 end
+
+def shown(text: String) -> String = text.replace("\t", " ").replace(FILL, " ")
+
+def copied(text: String) -> String = text.replace(FILL, "")
 
 private
 

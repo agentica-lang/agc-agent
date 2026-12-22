@@ -29,7 +29,7 @@ end
 def test_a_tab_is_the_spaces_to_its_stop() -> Result[Void]
   plain = ->(text: String) { Markdown.rows(text, 40).map { |row| Markdown.plain(row) } }
   try Test.eq(plain.call("```\nlint\tpass\t10s\t\n\t界\tx\n```"), ["lint    pass    10s     ", "        界      x"])
-  try Test.eq(Markdown.chunks("fail\t10s", 40), ["fail    10s"])
+  try Test.eq(Markdown.chunks("fail\t10s", 40).map { |row| Width.shown(row) }, ["fail    10s"])
   table = plain.call("| a | b |\n| --- | --- |\n| x\ty | 2 |")
   try Test.eq(table.last, " x y │ 2 ")
   Test.eq(Transcript.wrap("a\tb", 40), ["a       b"])

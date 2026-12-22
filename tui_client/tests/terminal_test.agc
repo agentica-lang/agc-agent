@@ -858,6 +858,24 @@ def long_word(rig: Rig) -> Result[Void]
   Test.eq(try rig.written.recv(2000), Tty.osc52("see https://example.com/a/very/long/path/to/file.txt ok"))
 end
 
+# The tabs of a code block are drawn as spaces and copied as tabs, also one that a cut of the row goes through.
+def test_a_copy_of_code_has_its_tabs() -> Result[Void]
+  answer = Protocol.Message(role: Protocol.Role.Assistant, text: "```\nall:\n\tcc -o a a.c\tx\n```\nend")
+  first = ->(model: App.Model) { model.with(entries: Transcript.from_history([answer])) }
+  within(22, 14, &tabbed_code, first: some(first))
+end
+
+def tabbed_code(rig: Rig) -> Result[Void]
+  start = try find(rig, "all:")
+  last = try find(rig, "end")
+  drawn = (try shows(rig, "cc -o"))[start[0] + 1]
+  try Test.assert(drawn.start_with?(" #{" " * 8}cc -o a a.c") and not drawn.include?("x"), drawn)
+  try press(rig, mouse(TUI.Mouse.Left, [start[1], start[0]]))
+  try press(rig, mouse(TUI.Mouse.Left, [last[1] + 5, last[0]], motion: true))
+  try press(rig, mouse(TUI.Mouse.Release, [last[1] + 5, last[0]]))
+  Test.eq(try rig.written.recv(2000), Tty.osc52("all:\n\tcc -o a a.c\tx\nend"))
+end
+
 def test_the_copy_is_the_literal_sequence_and_keeps_wide_characters() -> Result[Void]
   within(48, 8, &wide, first: some(said("héllo 日本")))
 end

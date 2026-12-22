@@ -39,10 +39,12 @@ struct Marked
   indent: Int = 0
 end
 
-## The rows of `text` in `width` columns, each a list of spans.
-def rows(text: String, width: Int) -> List[List[Span]] = marked(text, width).map { |row| row.spans }
+## The rows of `text` in `width` columns, each a list of spans as they are drawn.
+def rows(text: String, width: Int) -> List[List[Span]]
+  marked(text, width).map { |row| row.spans.map { |span| span.with(text: Width.shown(span.text)) } }
+end
 
-## The same rows, each with whether it goes on the one before.
+## The same rows, each with whether it goes on the one before; a code line has its tabs (`Width.tabbed`).
 def marked(text: String, width: Int) -> List[Marked]
   columns = [width, 1].max.unwrap!
   out: List[Marked] = []
@@ -50,7 +52,7 @@ def marked(text: String, width: Int) -> List[Marked]
   lines = text.split("\n")
   at = 0
   while at < lines.size
-    line = Width.untabbed(lines[at])
+    line = lines[at]
     at = at + 1
     if line.strip.start_with?(FENCE)
       code = not code
@@ -61,6 +63,7 @@ def marked(text: String, width: Int) -> List[Marked]
         (0...pieces.size).to_a.map { |i| Marked(spans: [Span(text: pieces[i], look: Look.Code)], join: if_cut(i)) }
       )
     else
+      line = Width.untabbed(line)
       table = table_at(line, lines, at, columns)
       if table.rows.empty?
         out = out + block(line, columns)
@@ -81,10 +84,10 @@ def if_cut(at: Int) -> Int
   JOIN_DIRECT
 end
 
-## A code line in rows of `columns`, cut at any character so its spaces stay.
+## A code line in rows of `columns`, cut at any character so its spaces and its tabs (`Width.tabbed`) stay.
 def chunks(line: String, columns: Int) -> List[String]
   out: List[String] = []
-  rest = Width.untabbed(line)
+  rest = Width.tabbed(line)
   while true
     parts = Width.cut(rest, columns)
     if parts[0] == "" and rest != ""

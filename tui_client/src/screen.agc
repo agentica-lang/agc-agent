@@ -460,7 +460,7 @@ def chosen_row(line: Transcript.Line, colors: Theme.TranscriptColors, mark: List
         shown = look.with(reverse: true)
       end
 
-      nodes = nodes.push(TUI.span(parts[at], shown))
+      nodes = nodes.push(TUI.span(Width.shown(parts[at]), shown))
     end
 
     col = col + Width.text(span.text)
@@ -470,7 +470,7 @@ def chosen_row(line: Transcript.Line, colors: Theme.TranscriptColors, mark: List
 end
 
 def transcript_row(line: Transcript.Line, colors: Theme.TranscriptColors) -> TUI.Node
-  TUI.line(line.spans.map { |span| TUI.span(span.text, style(line.kind, span.look, colors)) })
+  TUI.line(line.spans.map { |span| TUI.span(Width.shown(span.text), style(line.kind, span.look, colors)) })
 end
 
 def panel_style(look: Layout.Look, colors: Theme.PanelColors) -> TUI.Style

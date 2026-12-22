@@ -241,7 +241,7 @@ def height_of(side: Side, line: String, width: Int) -> Int
 end
 
 def wrapped_line(side: Side, line: String, width: Int) -> List[String]
-  return Markdown.chunks(line, width) if side.verbatim
+  return Markdown.chunks(line, width).map { |row| Width.shown(row) } if side.verbatim
 
   Transcript.wrap(line, width)
 end
