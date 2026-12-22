@@ -245,7 +245,7 @@ end
 
 def update(model: State.Model, msg: State.Msg) -> TUI.Step[State.Model, State.Msg]
   app = Sides.fit(handled(model.with(now: Time.monotonic_ms, clock_s: Time.now_ms / 1000), msg))
-  if State.asks?(app) and (not State.asks?(model) or app.questions.drafts.empty?)
+  if State.asks?(app) and (not State.asks?(model) or not app.questions.seen)
     busy = app.prompt != "" or Sides.active?(app)
     app = app.with(questions: Questions.appeared(app.questions, busy, app.now))
   end

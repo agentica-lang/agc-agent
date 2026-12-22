@@ -361,7 +361,7 @@ def status(app: State.Model, width: Int) -> List[Footer.Span]
 
   if not app.approvals.pending.empty?
     state = state.push("approval waiting")
-  elsif State.asks?(app)
+  elsif not app.questions.pending.empty?
     state = state.push("question waiting")
   end
 

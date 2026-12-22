@@ -20,8 +20,10 @@ struct Panel
   ## When the asked one last changed, in monotonic ms.
   shown_at: Int = 0
   guard_ms: Int = GUARD_MS
-  ## The question on the screen, and what the user gives each one that was shown, in order. With no drafts the panel was
-  ## never on the screen.
+  ## Whether the panel got its turn on the screen (`appeared`).
+  seen: Bool = false
+  ## The question on the screen, and what the user gives each one that was shown, in order: at least one while any
+  ## waits.
   at: Int = 0
   drafts: List[Draft] = []
   ## The questions whose answer is being sent.
@@ -58,19 +60,12 @@ def replaced(panel: Panel, pending: List[Protocol.QuestionAsked]) -> Panel
   after = pending.take(1).map { |p| p.question_id }
   return panel.with(pending: pending) if after == before
 
-  Panel(pending: pending, guard_ms: panel.guard_ms)
+  Panel(pending: pending, guard_ms: panel.guard_ms, drafts: [Draft()])
 end
 
-## The panel comes to the screen, for the first time or after an approval that hid it. `busy` says that the keys are in
-## use elsewhere (a prompt with text, a side panel), which keeps them until Tab.
-def appeared(panel: Panel, busy: Bool, now: Int) -> Panel
-  drafts = panel.drafts
-  if drafts.empty?
-    drafts = [Draft()]
-  end
-
-  panel.with(focused: not busy, shown_at: now, drafts: drafts)
-end
+## The panel comes to the screen, for the first time or after what hid it (an approval, a picker). `busy` says that the
+## keys are in use elsewhere (a prompt with text, a side panel), which keeps them until Tab.
+def appeared(panel: Panel, busy: Bool, now: Int) -> Panel = panel.with(focused: not busy, shown_at: now, seen: true)
 
 ## Whether the panel takes the key. With the focus it takes those that edit the prompt too, which it hides.
 def captures?(panel: Panel, event: TUI.Event) -> Bool
@@ -117,13 +112,14 @@ def pressed(panel: Panel, event: TUI.Event, now: Int) -> Outcome
     TUI.Event.Key(TUI.Key.Ctrl("w"), _) if own ->
       drafted(panel, draft.with(typed: draft.typed.slice(0, Prompt.word_left(draft.typed, draft.typed.length))))
     TUI.Event.Key(TUI.Key.Ctrl("u"), _) if own -> drafted(panel, draft.with(typed: ""))
-    TUI.Event.Paste(text) if own -> drafted(panel, draft.with(typed: "#{draft.typed}#{Client.printable(text)}"))
+    TUI.Event.Paste(text) -> typed(panel, Client.printable(text))
     TUI.Event.Char(_, mods) if mods.alt -> still
-    TUI.Event.Char(c, _) if own -> drafted(panel, draft.with(typed: "#{draft.typed}#{c}"))
+    TUI.Event.Char(c, _) if own -> typed(panel, c)
     TUI.Event.Char(" ", _) if question.multiple -> drafted(panel, toggled(draft, question))
     TUI.Event.Char(c, _) ->
       number = c.to_i.unwrap_or(0)
-      return still if number < 1 or number > question.options.size + 1
+      return still if c == " "
+      return typed(panel, c) if number < 1 or number > question.options.size + 1
 
       drafted(panel, draft.with(row: number - 1))
     _ -> still
@@ -168,6 +164,12 @@ def own_row?(draft: Draft, question: Protocol.Question) -> Bool = draft.row == q
 
 def drafted(panel: Panel, draft: Draft) -> Outcome
   Outcome(panel: panel.with(drafts: panel.drafts.take(panel.at).push(draft) + panel.drafts.drop(panel.at + 1)))
+end
+
+# Text goes to the user's own answer from any row, so Enter after it never picks an option.
+def typed(panel: Panel, text: String) -> Outcome
+  draft = panel.drafts[panel.at]
+  drafted(panel, draft.with(row: shown(panel).options.size, typed: "#{draft.typed}#{text}"))
 end
 
 def toggled(draft: Draft, question: Protocol.Question) -> Draft

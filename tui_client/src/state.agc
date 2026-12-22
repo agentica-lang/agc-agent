@@ -479,8 +479,12 @@ def editor_of(visual: String, editor: String) -> String
   editor.strip
 end
 
-## Whether the panel under the prompt asks a question of the model: an approval goes first.
-def asks?(app: Model) -> Bool = app.approvals.pending.empty? and not app.questions.pending.empty?
+## Whether the panel under the prompt asks a question of the model: an approval, a picker and a login go first.
+def asks?(app: Model) -> Bool
+  return false if app.picker.some? or app.key_for.some? or app.device.some?
+
+  app.approvals.pending.empty? and not app.questions.pending.empty?
+end
 
 ## The children of the session that are currently running.
 def running_agents(agents: List[Protocol.AgentSummary]) -> List[Protocol.AgentSummary]

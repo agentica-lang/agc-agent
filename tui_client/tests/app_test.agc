@@ -1533,14 +1533,14 @@ def test_the_command_list_follows_the_selection_on_a_small_screen() -> Result[Vo
   Test.eq(texts(App.update(tiny, enter()).model.outbox), ["/"])
 end
 
-def asked_model(prompt: String, replies: Channel[Protocol.AnswerQuestion]) -> App.Model
+def questions_asked() -> Protocol.QuestionAsked
   options = [
     Protocol.QuestionOption(label: "Postgres", description: "One server"),
     Protocol.QuestionOption(label: "SQLite"),
   ]
 
   checks = [Protocol.QuestionOption(label: "Lint"), Protocol.QuestionOption(label: "Tests")]
-  asked = Protocol.QuestionAsked(
+  Protocol.QuestionAsked(
     question_id: "q1",
     call_id: "c1",
     questions: [
@@ -1548,7 +1548,9 @@ def asked_model(prompt: String, replies: Channel[Protocol.AnswerQuestion]) -> Ap
       Protocol.Question(question: "Which checks?", header: "Checks", options: checks, multiple: true),
     ],
   )
+end
 
+def asked_model(prompt: String, replies: Channel[Protocol.AnswerQuestion]) -> App.Model
   start = model_of(70, 24)
   backend = start.backend.with(
     answer_question: ->(_id, _question, request) {
@@ -1558,7 +1560,7 @@ def asked_model(prompt: String, replies: Channel[Protocol.AnswerQuestion]) -> Ap
   )
 
   ready = start.with(id: "s1", backend: backend, prompt: prompt, cursor: prompt.length, turn: true)
-  shown = streamed(ready, 1, Protocol.Event.QuestionAsked(asked))
+  shown = streamed(ready, 1, Protocol.Event.QuestionAsked(questions_asked()))
   # The keys count at once: the guard has its own test.
   shown.with(questions: guarded(shown.questions, 0))
 end
@@ -1610,6 +1612,32 @@ def test_the_panel_answers_the_questions_of_the_model() -> Result[Void]
   stopped = App.update(asked_model("", replies), escape())
   _ = run(stopped.cmds[0])
   Test.eq(replies.recv(1000), ok(Protocol.AnswerQuestion(dismiss: some(true))))
+end
+
+# The first frame comes before any message. Letters typed over the options are the user's own answer, not lost
+# before an
+# Enter that would pick one.
+def test_a_session_opens_on_its_waiting_question_and_letters_answer_it() -> Result[Void]
+  session = Protocol.Session(
+    id: "s1",
+    cwd: ".",
+    model: "m",
+    last_event_id: 5,
+    turn_id: some("t1"),
+    turn_from_event_id: some(4),
+    pending_approvals: [],
+    history: [],
+    pending_questions: [questions_asked()],
+  )
+
+  start = model_of(70, 24)
+  opened = try Session.resume(start.with(backend: start.backend.with(session: ->(_id: String) { ok(session) })), "s1")
+  try Test.assert(rows(opened).join("\n").include?("question 1/2 · Database"), rows(opened).join("\n"))
+  shown = App.update(opened, App.Msg.StatusTick).model
+  try Test.eq(shown.questions.focused, true)
+  ready = shown.with(questions: guarded(shown.questions, 0))
+  typed = App.update(App.update(ready, key_char("n")).model, key_char("o")).model
+  Test.assert(rows(typed).join("\n").include?("Your own answer: no"), rows(typed).join("\n"))
 end
 
 # An approval hides the question; what the user types meanwhile keeps the keys when the question is back.
