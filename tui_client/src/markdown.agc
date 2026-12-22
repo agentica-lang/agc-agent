@@ -135,7 +135,7 @@ def linked(text: String) -> String
     label = found.groups[1].text
     address = found.groups[2].text
     out = "#{out}#{text.slice(at, found.start - at)}"
-    after_link = (after_link and at == found.start) or link_start?(text, found.start)
+    after_link = (after_link and at == found.start) or link_start?(text, found.start, address)
     after_link = after_link and Regex.match?(address, /[.\/#:]/) and not quoted?(text, found.start, found.stop)
     at = found.stop
     if not after_link
@@ -151,7 +151,14 @@ def linked(text: String) -> String
 end
 
 # `handlers[i](x.y)` and an image start no link.
-def link_start?(text: String, at: Int) -> Bool = at == 0 or not Regex.match?(text.slice(at - 1, 1), /[A-Za-z0-9!\])]/)
+def link_start?(text: String, at: Int, address: String) -> Bool
+  return true if at == 0
+
+  before = text.slice(at - 1, 1)
+  return before != "!" if address.include?("://")
+
+  not Regex.match?(before, /[A-Za-z0-9!\])]/)
+end
 
 # Whether the text from `start` to `stop` is inside a code span: one opened before it that closes after it.
 def quoted?(text: String, start: Int, stop: Int) -> Bool
@@ -170,7 +177,7 @@ def table_at(header: String, lines: List[String], at: Int, width: Int) -> Table
   body = [labels]
   after = at + 1
   while after < lines.size and lines[after].include?("|") and not lines[after].strip.start_with?(FENCE)
-    row = cells(lines[after])
+    row = cells(lines[after].replace("\t", " "))
     break if row.size != labels.size
 
     body = body.push(row)

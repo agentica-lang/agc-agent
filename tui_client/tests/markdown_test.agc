@@ -30,6 +30,8 @@ def test_a_tab_is_the_spaces_to_its_stop() -> Result[Void]
   plain = ->(text: String) { Markdown.rows(text, 40).map { |row| Markdown.plain(row) } }
   try Test.eq(plain.call("```\nlint\tpass\t10s\t\n\t界\tx\n```"), ["lint    pass    10s     ", "        界      x"])
   try Test.eq(Markdown.chunks("fail\t10s", 40), ["fail    10s"])
+  table = plain.call("| a | b |\n| --- | --- |\n| x\ty | 2 |")
+  try Test.eq(table.last, " x y │ 2 ")
   Test.eq(Transcript.wrap("a\tb", 40), ["a       b"])
 end
 
@@ -42,8 +44,8 @@ def test_a_link_shows_its_text_and_its_address() -> Result[Void]
 
   try Test.eq(plain.call("[https://a.dev](https://a.dev)"), "https://a.dev")
   try Test.eq(
-    plain.call("_[`a.agc`](https://a.dev \"A\")_ [b](b.md)[c](c.md)"),
-    "_`a.agc` (https://a.dev)_ b (b.md)c (c.md)",
+    plain.call("_[`a.agc`](https://a.dev \"A\")_ see[b](https://b.md)[c](c.md)"),
+    "_`a.agc` (https://a.dev)_ seeb (https://b.md)c (c.md)",
   )
 
   literal = "``[a](b.md)`` `[a](https://a.dev)` calls[i](x.y) [note](x) ![shot](a.png) [open](https://a"

@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-- In `finn`, a tab in the output of a command, an answer or the prompt shows as spaces. It showed as `�`.
+- In `finn`, a tab in the output of a command, an answer or the prompt shows as spaces. It showed as `�`. A copy from the screen has the spaces too, instead of the tabs.
 - In `finn`, a Markdown link shows as its text and its address, `PR #77 (https://…)`, instead of `[PR #77](https://…)`.
 
 ## [finn-20261222105727] - 2026-12-22
