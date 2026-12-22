@@ -177,7 +177,10 @@ def detail(text: String, width: Int, room: Int) -> List[Layout.Row]
     shown = lines.take(room - 1)
   end
 
-  rows = shown.map { |line| Layout.Row(text: Width.cut("  #{line}", width)[0], look: detail_look(line)) }
+  rows = shown.map { |line|
+    Layout.Row(text: Width.cut("  #{Width.untabbed(line)}", width)[0], look: detail_look(line))
+  }
+
   return rows if shown.size == lines.size
 
   rows.push(Layout.Row(text: Width.cut("  … #{lines.size - shown.size} more lines", width)[0]))

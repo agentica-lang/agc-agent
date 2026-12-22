@@ -410,7 +410,7 @@ def wrap_paragraph(paragraph: String, width: Int) -> List[Cut]
   rows: List[Cut] = []
   row = ""
   join = Markdown.JOIN_NEW
-  for word in paragraph.split(" ")
+  for word in Width.untabbed(paragraph).split(" ")
     candidate = word
     if row != ""
       candidate = "#{row} #{word}"

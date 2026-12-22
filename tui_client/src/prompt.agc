@@ -229,6 +229,8 @@ end
 # The rows of one line, each as wide as fits; a character wider than a row gets one of its own. A line of printable
 # ASCII is cut by length; another is read once, character by character.
 def cut_line(line: String, start: Int, columns: Int) -> List[Piece]
+  # A tab is drawn as one space, so the places in a row are still those of the text.
+  line = line.replace("\t", " ")
   return narrow_rows(line, start, columns) if Regex.match?(line, NARROW)
 
   out: List[Piece] = []

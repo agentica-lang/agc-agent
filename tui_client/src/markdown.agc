@@ -1,6 +1,7 @@
-## The markdown the transcript draws: headings, lists, fenced code, pipe tables and `**bold**`.
+## The markdown the transcript draws: headings, lists, fenced code, pipe tables, links and `**bold**`.
 ## Everything else is plain text. Pure.
 
+import Regex from "std/regex"
 import Width from "width"
 
 FENCE = "```"
@@ -49,7 +50,7 @@ def marked(text: String, width: Int) -> List[Marked]
   lines = text.split("\n")
   at = 0
   while at < lines.size
-    line = lines[at]
+    line = Width.untabbed(lines[at])
     at = at + 1
     if line.strip.start_with?(FENCE)
       code = not code
@@ -83,7 +84,7 @@ end
 ## A code line in rows of `columns`, cut at any character so its spaces stay.
 def chunks(line: String, columns: Int) -> List[String]
   out: List[String] = []
-  rest = line
+  rest = Width.untabbed(line)
   while true
     parts = Width.cut(rest, columns)
     if parts[0] == "" and rest != ""
@@ -102,9 +103,10 @@ end
 ## The text of a row.
 def plain(spans: List[Span]) -> String = spans.map { |span| span.text }.join("")
 
-## `text` split at `**` into plain and bold spans; an unclosed `**` makes the rest bold.
+## `text` split at `**` into plain and bold spans; an unclosed `**` makes the rest bold. A link shows its text and then
+## its address, which a terminal can open.
 def inline(text: String, look: Look) -> List[Span]
-  parts = text.split("**")
+  parts = linked(text).split("**")
   spans: List[Span] = []
   for i in 0...parts.size
     if parts[i] != ""
@@ -122,6 +124,48 @@ struct Table
   after: Int = 0
 end
 
+# The links of `text` as `label (address)`.
+def linked(text: String) -> String
+  return text if not text.include?("](")
+
+  out = ""
+  at = 0
+  after_link = false
+  for found in Regex.find_all(text, /\[([^\[\]]+)\]\(([^\s()]+(?:\([^\s()]*\)[^\s()]*)*)(?:\s+"[^"]*")?\)/)
+    label = found.groups[1].text
+    address = found.groups[2].text
+    out = "#{out}#{text.slice(at, found.start - at)}"
+    after_link = (after_link and at == found.start) or link_start?(text, found.start, address)
+    after_link = after_link and Regex.match?(address, /[.\/#:]/) and not quoted?(text, found.start, found.stop)
+    at = found.stop
+    if not after_link
+      out = "#{out}#{found.text}"
+    elsif label == address
+      out = "#{out}#{address}"
+    else
+      out = "#{out}#{label} (#{address})"
+    end
+  end
+
+  "#{out}#{text.slice(at, text.length - at)}"
+end
+
+# `handlers[i](x.y)` and an image start no link.
+def link_start?(text: String, at: Int, address: String) -> Bool
+  return true if at == 0
+
+  before = text.slice(at - 1, 1)
+  return before != "!" if address.include?("://")
+
+  not Regex.match?(before, /[A-Za-z0-9!\])]/)
+end
+
+# Whether the text from `start` to `stop` is inside a code span: one opened before it that closes after it.
+def quoted?(text: String, start: Int, stop: Int) -> Bool
+  opened = Regex.find_all(text.slice(0, start), /`+/).size % 2 == 1
+  opened and text.slice(stop, text.length - stop).include?("`")
+end
+
 # A header and a delimiter row distinguish a table from prose containing pipes.
 def table_at(header: String, lines: List[String], at: Int, width: Int) -> Table
   return Table() if at >= lines.size or not header.include?("|") or not lines[at].include?("|")
@@ -133,7 +177,7 @@ def table_at(header: String, lines: List[String], at: Int, width: Int) -> Table
   body = [labels]
   after = at + 1
   while after < lines.size and lines[after].include?("|") and not lines[after].strip.start_with?(FENCE)
-    row = cells(lines[after])
+    row = cells(lines[after].replace("\t", " "))
     break if row.size != labels.size
 
     body = body.push(row)

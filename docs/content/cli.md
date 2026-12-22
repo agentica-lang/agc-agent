@@ -341,9 +341,9 @@ The server log is read again every second while the panel follows its end. Scrol
 
 ## Copying text
 
-In `finn`, drag over the transcript to select text; letting go copies it and a note says what was done. The copy is the transcript's text, without the gutter and the breaks the screen made to fit its width. A double click selects a word, and any key clears the selection. The selection follows the text when the transcript scrolls or grows.
+In `finn`, drag over the transcript to select text; letting go copies it and a note says what was done. The copy is the transcript's text, without the gutter and the breaks the screen made to fit its width. A tab is copied as the spaces on the screen. A double click selects a word, and any key clears the selection. The selection follows the text when the transcript scrolls or grows.
 
-User messages draw one column further in than the rest, like a bubble; the extra column is part of the gutter, so a copy is still the exact text.
+User messages draw one column further in than the rest, like a bubble; the extra column is part of the gutter, so a copy leaves it out.
 
 `finn` picks where the copy goes the way Neovim does, over SSH or not:
 
@@ -375,6 +375,8 @@ The terminal's own selection still works with Shift+drag (Option+drag in iTerm2)
 ## Tables in the full-screen transcript
 
 Markdown pipe tables render with aligned columns, highlighted headers and box-drawing separators. Long cells wrap within their columns. If the terminal is too narrow even for the columns and separators, the table falls back to normal text wrapping. Tables inside fenced code blocks stay literal.
+
+A Markdown link shows its text and then its address in parentheses, so that your terminal can open it. A tab shows as spaces.
 
 ## Footer of the full screen
 
