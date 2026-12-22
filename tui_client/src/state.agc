@@ -403,6 +403,9 @@ end
 
 def cursor(app: Model) -> Int = Prompt.clamp(app.prompt, app.cursor)
 
+## Whether a dialog that takes every key is open.
+def dialog?(app: Model) -> Bool = app.mcp.some? or app.agents_panel.some? or app.popup.some?
+
 def escape?(event: TUI.Event) -> Bool
   case event
     TUI.Event.Key(TUI.Key.Escape, _) -> true
@@ -486,9 +489,9 @@ def editor_of(visual: String, editor: String) -> String
   editor.strip
 end
 
-## Whether the panel under the prompt asks a question of the model: an approval, a picker, a popup and a login go first.
+## Whether the panel under the prompt asks a question of the model: an approval, a picker and a login go first.
 def asks?(app: Model) -> Bool
-  return false if app.picker.some? or app.popup.some? or app.key_for.some? or app.device.some?
+  return false if app.picker.some? or app.key_for.some? or app.device.some?
 
   app.approvals.pending.empty? and not app.questions.pending.empty?
 end

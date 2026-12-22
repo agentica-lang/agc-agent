@@ -250,8 +250,7 @@ def update(model: State.Model, msg: State.Msg) -> TUI.Step[State.Model, State.Ms
     app = app.with(questions: Questions.appeared(app.questions, busy, app.now))
   elsif app.questions.focused and not model.questions.focused
     app = Sides.unfocused(app)
-  elsif app.prompt != model.prompt or (Sides.active?(app) and not Sides.active?(model))
-    # The question's own keys never change the prompt: the text came from an editor, an image or a message put back.
+  elsif taken?(model, app)
     app = app.with(questions: app.questions.with(focused: false))
   end
 
@@ -343,6 +342,15 @@ def subscriptions(model: State.Model) -> List[TUI.Sub[State.Msg]]
 end
 
 private
+
+# Whether something else took the keys from a question: a side panel or a dialog that opened, or text that came to the
+# prompt from elsewhere (an image, a message put back), but for a user who is writing an answer.
+def taken?(before: State.Model, app: State.Model) -> Bool
+  return true if Sides.active?(app) and not Sides.active?(before)
+  return true if State.dialog?(app) and not State.dialog?(before)
+
+  app.prompt != before.prompt and not Questions.writing?(app.questions)
+end
 
 def handled(app: State.Model, msg: State.Msg) -> State.Model
   case msg

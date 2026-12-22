@@ -1708,22 +1708,60 @@ def test_a_question_that_an_approval_hid_does_not_take_the_keys_of_a_prompt() ->
   Test.eq(sent.questions.sending, none)
 end
 
-# What covers the question takes the keys, and the question starts its guard again when it is back.
-def test_a_picker_or_a_popup_over_a_question_keeps_the_keys() -> Result[Void]
+# A picker over the question takes the keys, and the question starts its guard again when it is back. A dialog keeps
+# them until Tab, also on a narrow screen, where a side panel was open before it.
+def test_a_picker_or_a_dialog_over_a_question_keeps_the_keys() -> Result[Void]
   replies: Channel[Protocol.AnswerQuestion] = Channel.new(2)
   model = asked_model("", replies)
-  popup = State.Popup(title: "Note", lines: ["text"])
   waiting = model.with(questions: long_shown(model.questions))
-  for covered in [waiting.with(picker: some(Picker.Picker())), waiting.with(popup: some(popup))]
-    typed = App.update(covered, key(TUI.Key.Down, TUI.Mods())).model
-    try Test.eq(typed.questions.drafts[0].row, 0)
-    back = App.update(typed, escape()).model
-    try Test.eq([back.picker.none?, back.popup.none?, back.questions.focused], [true, true, true])
-    twice = App.update(App.update(back, escape()).model, enter()).model
-    try Test.eq([twice.questions.sending.none?, twice.stopping], [true, false])
-  end
+  typed = App.update(waiting.with(picker: some(Picker.Picker())), key(TUI.Key.Down, TUI.Mods())).model
+  try Test.eq(typed.questions.drafts[0].row, 0)
+  back = App.update(typed, escape()).model
+  try Test.eq([back.picker.none?, back.questions.focused], [true, true])
+  twice = App.update(App.update(back, escape()).model, enter()).model
+  try Test.eq([twice.questions.sending.none?, twice.stopping], [true, false])
 
-  ok()
+  tabbed = App.update(App.update(with_log(model), key(TUI.Key.Ctrl("p"), TUI.Mods())).model, tab()).model
+  try Test.eq(tabbed.questions.focused, true)
+  dialog = App.update(tabbed, key(TUI.Key.F(4), TUI.Mods())).model
+  try Test.eq([dialog.agents_panel.some?, dialog.questions.focused], [true, false])
+  closed = App.update(dialog, escape()).model
+  Test.eq([closed.agents_panel.none?, closed.questions.focused], [true, false])
+end
+
+# Two Enters in a row answer the first question only: the next one has its own guard.
+def test_the_next_question_has_its_guard() -> Result[Void]
+  replies: Channel[Protocol.AnswerQuestion] = Channel.new(2)
+  model = asked_model("", replies)
+  ready = model.with(questions: long_shown(model.questions))
+  twice = App.update(App.update(ready, enter()).model, enter()).model
+  Test.eq([twice.questions.at.to_s, twice.questions.sending.some?.to_s], ["1", "false"])
+end
+
+# The keys that the user gave to the prompt stay there after an approval, and an answer half written keeps them when a
+# message comes back to the prompt.
+def test_a_question_does_not_take_the_keys_back_nor_lose_them_while_writing() -> Result[Void]
+  replies: Channel[Protocol.AnswerQuestion] = Channel.new(2)
+  model = asked_model("", replies)
+  request = Protocol.ApprovalRequested(approval_id: "a1", call_id: "c2", tool: "bash", preview: "make", detail: "")
+  done = Protocol.ApprovalResolved(
+    approval_id: "a1",
+    decision: Protocol.Decision.Allow,
+    source: Protocol.ApprovalSource.Client,
+  )
+
+  away = App.update(model, tab()).model
+  asked = streamed(away, 2, Protocol.Event.ApprovalRequested(request))
+  back = streamed(asked, 3, Protocol.Event.ApprovalResolved(done))
+  try Test.eq(back.questions.focused, false)
+
+  returned = App.update(typing(model, "my").with(editing: true), App.Msg.Edited(ok("!make"))).model
+  Test.eq([returned.prompt, returned.questions.focused.to_s], ["!make", "true"])
+end
+
+def with_log(model: App.Model) -> App.Model
+  log = Protocol.ServerLog(lines: ["ready"], warnings: [], warning_count: 0)
+  model.with(backend: model.backend.with(server_log: ->(_lines: Int) { ok(log) }))
 end
 
 # The guard ran out long ago: only one that starts again holds the keys.
@@ -1742,6 +1780,12 @@ def test_a_click_takes_the_keys_from_a_question() -> Result[Void]
   try Test.eq([beside.questions.focused, beside.side.unwrap!.focused], [false, true])
   entered = App.update(beside, enter()).model
   try Test.eq(entered.questions.sending, none)
+
+  # One owner too when the screen was narrow at the Tab.
+  narrow = App.update(App.update(opened, App.Msg.Key(TUI.Event.Resize(70, 24))).model, tab()).model
+  widened = App.update(narrow, App.Msg.Key(TUI.Event.Resize(160, 24))).model
+  try Test.eq([widened.questions.focused, widened.side.unwrap!.focused], [true, false])
+  try Test.eq(App.update(widened, press_at(150, 5)).model.questions.focused, false)
 
   drawn = rows(model)
   # The prompt is the row between its rules, over the question.
