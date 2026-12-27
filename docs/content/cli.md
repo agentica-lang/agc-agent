@@ -262,8 +262,8 @@ The mouse answers the keys of a panel, opens a tool call or the thinking, and mo
 Ctrl+V puts a token `[Image 1]` in the prompt, then `[Image 2]` and so on. The text goes to the model with its tokens, so you can write "compare [Image 1] and [Image 2]", and the images follow in that order. Delete a token to remove its image.
 
 - The model must take images ([Sessions](sessions.md#images)). When the server refuses the message, the prompt and the images come back with the reason, so you can change the model or delete the token.
-- It reads the clipboard with `wl-paste` (`$WAYLAND_DISPLAY`) or `xclip` (`$DISPLAY`). Over SSH it does not, since those would read the other machine.
-- With no PNG image or no such program, on macOS and in WSL, name the file with `@path` instead.
+- It reads the clipboard with `wl-paste` (`$WAYLAND_DISPLAY`), `xclip` (`$DISPLAY`) or, on macOS, `osascript`, which macOS ships. Over SSH it does not, since those would read the other machine.
+- With no PNG image or no such program, in WSL, name the file with `@path` instead.
 - Alt+Enter, and a `/` or `!` command, do not take images.
 
 The terminal's own paste of text (Ctrl+Shift+V, Cmd+V) is not changed.

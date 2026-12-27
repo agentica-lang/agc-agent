@@ -205,7 +205,10 @@ def key_lines(bindings: Keys.Bindings) -> List[String]
     ),
     row("Delete", "delete the character after the cursor"),
     row("Ctrl+J / Alt+Enter", "a new line / a follow-up that waits for the turn"),
-    row("Ctrl+V", "attach the image of the clipboard (wl-paste or xclip); an @ image file is attached when sent"),
+    row(
+      "Ctrl+V",
+      "attach the clipboard image (wl-paste, xclip or osascript on macOS); an @ image file is attached when sent",
+    ),
     row(
       "Tab",
       "complete a / command or an @ file; with an approval or a question waiting, move to its panel and back",
