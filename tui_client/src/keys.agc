@@ -55,7 +55,8 @@ private
 
 SCROLL_STEP = 3
 NO_CLIPBOARD_TOOL = (
-  "no image can be read from the clipboard here (it needs wl-paste or xclip, not over SSH): name the file with @path"
+  "no image can be read from the clipboard here (it needs wl-paste or xclip, or osascript on macOS, not over SSH): " +
+  "name the file with @path"
 )
 
 # Esc with a selection shown and the side panel open only clears the selection; the next Esc closes the panel.

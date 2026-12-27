@@ -70,7 +70,7 @@ end
 ## What the machine offers, read from the environment and the `PATH`.
 def detect() -> Host
   path = System.env("PATH").unwrap_or("").split(":").select { |dir| dir != "" }
-  names = ["tmux", "wl-paste"] + tools().map { |method| method.argv[0] }
+  names = ["tmux", "wl-paste", "osascript"] + tools().map { |method| method.argv[0] }
   Host(
     tmux: set?("TMUX"),
     ssh: set?("SSH_TTY") or set?("SSH_CONNECTION") or set?("SSH_CLIENT"),
@@ -83,9 +83,42 @@ def detect() -> Host
 end
 
 ## The program that prints the PNG of the clipboard, as the tool of the local display that copies: none over SSH, where
-## the tool would read the remote machine's clipboard, and none on macOS and WSL, whose tools need a script.
+## the tool would read the remote machine's clipboard, and none on WSL, whose tool needs a script. On macOS it is
+## `osascript`, which macOS ships: a JXA script that writes the PNG to its output, converting a TIFF clipboard
+## when there is no PNG in it.
 def image_command(host: Host) -> Optional[List[String]]
   return none if host.ssh
+
+  if host.macos and host.tools.include?("osascript")
+    # The 4 is NSPNGFileType, which JXA does not expose by that name.
+    return some([
+      "osascript",
+      "-l",
+      "JavaScript",
+      "-e",
+      "ObjC.import('AppKit');",
+      "-e",
+      "ObjC.import('Foundation');",
+      "-e",
+      "var pb = $.NSPasteboard.generalPasteboard;",
+      "-e",
+      "var data = pb.dataForType('public.png');",
+      "-e",
+      "if (!data || !data.length) {",
+      "-e",
+      "  var tiff = pb.dataForType('public.tiff');",
+      "-e",
+      "  var rep = tiff && $.NSBitmapImageRep.imageRepWithData(tiff);",
+      "-e",
+      "  data = rep && rep.representationUsingTypeProperties(4, $.NSDictionary.dictionary);",
+      "-e",
+      "}",
+      "-e",
+      "if (!data || !data.length) { throw 'no PNG image in the clipboard'; }",
+      "-e",
+      "$.NSFileHandle.fileHandleWithStandardOutput.writeData(data);",
+    ])
+  end
 
   return some(["wl-paste", "--no-newline", "--type", "image/png"]) if host.wayland and host.tools.include?("wl-paste")
 
