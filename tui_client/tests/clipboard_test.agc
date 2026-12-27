@@ -80,7 +80,8 @@ def test_clip_exe_gets_utf16() -> Result[Void]
   Test.eq(Clipboard.input(plain, "aé").to_a, "aé".bytes.to_a)
 end
 
-# On macOS the image comes from `osascript` (which macOS ships), and not over SSH or without it.
+# On macOS the image comes from `osascript` (which macOS ships), and not over SSH or without it. macOS wins over
+# Wayland (XQuartz can set DISPLAY), and without `osascript` it falls through to the X11 tool.
 def test_the_image_command_on_macos_is_osascript() -> Result[Void]
   expected = [
     "osascript",
@@ -112,7 +113,18 @@ def test_the_image_command_on_macos_is_osascript() -> Result[Void]
 
   try Test.eq(Clipboard.image_command(Clipboard.Host(macos: true, tools: ["osascript"])), some(expected))
   try Test.eq(Clipboard.image_command(Clipboard.Host(macos: true)), none)
-  Test.eq(Clipboard.image_command(Clipboard.Host(macos: true, ssh: true, tools: ["osascript"])), none)
+  try Test.eq(Clipboard.image_command(Clipboard.Host(macos: true, ssh: true, tools: ["osascript"])), none)
+  try Test.eq(
+    Clipboard.image_command(Clipboard.Host(macos: true, wayland: true, tools: ["osascript", "wl-paste"])),
+    some(expected),
+  )
+
+  try Test.eq(
+    Clipboard.image_command(Clipboard.Host(macos: true, x11: true, tools: ["xclip"])),
+    some(["xclip", "-selection", "clipboard", "-target", "image/png", "-out"]),
+  )
+
+  Test.eq(Clipboard.image_command(Clipboard.Host(tools: ["osascript"])), none)
 end
 
 # The model with `text` selected, on a machine whose programs end as `result` says; what they were asked and what
